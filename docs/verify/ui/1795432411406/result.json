@@ -1,0 +1,1172 @@
+{
+  "run": "1795432411406",
+  "status": "done",
+  "screenshots": [
+    "E:\\ai-tool\\StoneMark\\docs\\verify\\ui\\1795432411406\\1440x900-home.png",
+    "E:\\ai-tool\\StoneMark\\docs\\verify\\ui\\1795432411406\\1440x900-homeimport.png",
+    "E:\\ai-tool\\StoneMark\\docs\\verify\\ui\\1795432411406\\1440x900-homestates.png",
+    "E:\\ai-tool\\StoneMark\\docs\\verify\\ui\\1795432411406\\1440x900-homeprojects.png",
+    "E:\\ai-tool\\StoneMark\\docs\\verify\\ui\\1795432411406\\1440x900-homeprojects-manage.png",
+    "E:\\ai-tool\\StoneMark\\docs\\verify\\ui\\1795432411406\\1440x900-homeprojects-trash.png",
+    "E:\\ai-tool\\StoneMark\\docs\\verify\\ui\\1795432411406\\1440x900-homeprojects-templates.png",
+    "E:\\ai-tool\\StoneMark\\docs\\verify\\ui\\1795432411406\\1440x900-homeshare-viewer_token_2ec7aa03-8934-42de-8dd7-cc74aeb48e45.png",
+    "E:\\ai-tool\\StoneMark\\docs\\verify\\ui\\1795432411406\\1440x900-homeworkbench.png",
+    "E:\\ai-tool\\StoneMark\\docs\\verify\\ui\\1795432411406\\1440x900-homeworkbench-annotate.png",
+    "E:\\ai-tool\\StoneMark\\docs\\verify\\ui\\1795432411406\\1440x900-homeworkbench-record.png",
+    "E:\\ai-tool\\StoneMark\\docs\\verify\\ui\\1795432411406\\1440x900-homepresent.png",
+    "E:\\ai-tool\\StoneMark\\docs\\verify\\ui\\1795432411406\\1440x900-homeboard.png",
+    "E:\\ai-tool\\StoneMark\\docs\\verify\\ui\\1795432411406\\1440x900-homeissues-%E9%97%AE%E9%A2%98-d905f7ef-0d4e-4d89-8303-1e60b18dad3b.png",
+    "E:\\ai-tool\\StoneMark\\docs\\verify\\ui\\1795432411406\\1440x900-homecompare_review_%E9%97%AE%E9%A2%98-d905f7ef-0d4e-4d89-8303-1e60b18dad3b_batch_batch-270d9492-4cf6-4da2-89db-bdf25cd91d9f_revision_R2.png",
+    "E:\\ai-tool\\StoneMark\\docs\\verify\\ui\\1795432411406\\1440x900-homeflows.png",
+    "E:\\ai-tool\\StoneMark\\docs\\verify\\ui\\1795432411406\\1440x900-homehandoff_batch_batch-270d9492-4cf6-4da2-89db-bdf25cd91d9f.png",
+    "E:\\ai-tool\\StoneMark\\docs\\verify\\ui\\1795432411406\\1440x900-homedelivery.png",
+    "E:\\ai-tool\\StoneMark\\docs\\verify\\ui\\1795432411406\\1440x900-homesettings.png",
+    "E:\\ai-tool\\StoneMark\\docs\\verify\\ui\\1795432411406\\1280x800-home.png",
+    "E:\\ai-tool\\StoneMark\\docs\\verify\\ui\\1795432411406\\1280x800-homeimport.png",
+    "E:\\ai-tool\\StoneMark\\docs\\verify\\ui\\1795432411406\\1280x800-homestates.png",
+    "E:\\ai-tool\\StoneMark\\docs\\verify\\ui\\1795432411406\\1280x800-homeprojects.png",
+    "E:\\ai-tool\\StoneMark\\docs\\verify\\ui\\1795432411406\\1280x800-homeprojects-manage.png",
+    "E:\\ai-tool\\StoneMark\\docs\\verify\\ui\\1795432411406\\1280x800-homeprojects-trash.png",
+    "E:\\ai-tool\\StoneMark\\docs\\verify\\ui\\1795432411406\\1280x800-homeprojects-templates.png",
+    "E:\\ai-tool\\StoneMark\\docs\\verify\\ui\\1795432411406\\1280x800-homeshare-viewer_token_2ec7aa03-8934-42de-8dd7-cc74aeb48e45.png",
+    "E:\\ai-tool\\StoneMark\\docs\\verify\\ui\\1795432411406\\1280x800-homeworkbench.png",
+    "E:\\ai-tool\\StoneMark\\docs\\verify\\ui\\1795432411406\\1280x800-homeworkbench-annotate.png",
+    "E:\\ai-tool\\StoneMark\\docs\\verify\\ui\\1795432411406\\1280x800-homeworkbench-record.png",
+    "E:\\ai-tool\\StoneMark\\docs\\verify\\ui\\1795432411406\\1280x800-homepresent.png",
+    "E:\\ai-tool\\StoneMark\\docs\\verify\\ui\\1795432411406\\1280x800-homeboard.png",
+    "E:\\ai-tool\\StoneMark\\docs\\verify\\ui\\1795432411406\\1280x800-homeissues-%E9%97%AE%E9%A2%98-d905f7ef-0d4e-4d89-8303-1e60b18dad3b.png",
+    "E:\\ai-tool\\StoneMark\\docs\\verify\\ui\\1795432411406\\1280x800-homecompare_review_%E9%97%AE%E9%A2%98-d905f7ef-0d4e-4d89-8303-1e60b18dad3b_batch_batch-270d9492-4cf6-4da2-89db-bdf25cd91d9f_revision_R2.png",
+    "E:\\ai-tool\\StoneMark\\docs\\verify\\ui\\1795432411406\\1280x800-homeflows.png",
+    "E:\\ai-tool\\StoneMark\\docs\\verify\\ui\\1795432411406\\1280x800-homehandoff_batch_batch-270d9492-4cf6-4da2-89db-bdf25cd91d9f.png",
+    "E:\\ai-tool\\StoneMark\\docs\\verify\\ui\\1795432411406\\1280x800-homedelivery.png",
+    "E:\\ai-tool\\StoneMark\\docs\\verify\\ui\\1795432411406\\1280x800-homesettings.png"
+  ],
+  "checks": [
+    {
+      "name": "真实对比修订",
+      "passed": true,
+      "detail": {
+        "snapshot": {
+          "context": {
+            "kind": "workspace",
+            "workspaceId": "ws-b301b56d-9d65-4559-b262-41b2a7d3b21a",
+            "instanceId": "stonemark-39616-1795432414780",
+            "project": {
+              "schemaVersion": 1,
+              "projectId": "orders-demo",
+              "name": "订单验收样例",
+              "entryPageId": "orders.list",
+              "defaultScenarioId": "review-failure",
+              "modules": [
+                {
+                  "id": "orders",
+                  "directory": "modules/orders",
+                  "pages": [
+                    {
+                      "id": "orders.list",
+                      "path": "list.html",
+                      "name": "订单列表"
+                    },
+                    {
+                      "id": "orders.detail",
+                      "path": "review/detail.html",
+                      "name": "订单详情"
+                    },
+                    {
+                      "id": "orders.audit",
+                      "path": "audit.html",
+                      "name": "审核记录"
+                    },
+                    {
+                      "id": "orders.archive",
+                      "path": "archive.html",
+                      "name": "归档订单"
+                    }
+                  ]
+                },
+                {
+                  "id": "operations",
+                  "directory": "modules/operations",
+                  "pages": [
+                    {
+                      "id": "operations.home",
+                      "path": "index.html",
+                      "name": "运营看板"
+                    }
+                  ]
+                }
+              ],
+              "resourceRoots": [
+                "shared",
+                "fixtures"
+              ],
+              "scenarios": [
+                {
+                  "id": "review-failure",
+                  "name": "审核失败",
+                  "entryPageId": "orders.list",
+                  "fixturePath": "fixtures/review-failure.json"
+                },
+                {
+                  "id": "review-success",
+                  "name": "审核成功",
+                  "entryPageId": "orders.list",
+                  "fixturePath": "fixtures/review-success.json"
+                }
+              ]
+            },
+            "revisionId": null,
+            "revisions": [],
+            "revisionStatus": {
+              "state": "scanning"
+            },
+            "storage": {
+              "sequence": 1,
+              "stableRevisionId": null,
+              "saving": true,
+              "objectCount": 0,
+              "evidenceCount": 0,
+              "batchCount": 0,
+              "activeAttemptId": null,
+              "recovery": {
+                "removedStagedFiles": 0,
+                "missingObjects": [],
+                "corruptObjects": [],
+                "orphanObjects": []
+              }
+            },
+            "directory": "E:\\ai-tool\\StoneMark\\docs\\verify\\ui\\1795432411406\\fixture"
+          },
+          "index": {
+            "project": {
+              "schemaVersion": 1,
+              "projectId": "orders-demo",
+              "name": "订单验收样例",
+              "entryPageId": "orders.list",
+              "defaultScenarioId": "review-failure",
+              "modules": [
+                {
+                  "id": "orders",
+                  "directory": "modules/orders",
+                  "pages": [
+                    {
+                      "id": "orders.list",
+                      "path": "list.html",
+                      "name": "订单列表"
+                    },
+                    {
+                      "id": "orders.detail",
+                      "path": "review/detail.html",
+                      "name": "订单详情"
+                    },
+                    {
+                      "id": "orders.audit",
+                      "path": "audit.html",
+                      "name": "审核记录"
+                    },
+                    {
+                      "id": "orders.archive",
+                      "path": "archive.html",
+                      "name": "归档订单"
+                    }
+                  ]
+                },
+                {
+                  "id": "operations",
+                  "directory": "modules/operations",
+                  "pages": [
+                    {
+                      "id": "operations.home",
+                      "path": "index.html",
+                      "name": "运营看板"
+                    }
+                  ]
+                }
+              ],
+              "resourceRoots": [
+                "shared",
+                "fixtures"
+              ],
+              "scenarios": [
+                {
+                  "id": "review-failure",
+                  "name": "审核失败",
+                  "entryPageId": "orders.list",
+                  "fixturePath": "fixtures/review-failure.json"
+                },
+                {
+                  "id": "review-success",
+                  "name": "审核成功",
+                  "entryPageId": "orders.list",
+                  "fixturePath": "fixtures/review-success.json"
+                }
+              ]
+            },
+            "manifestVersion": "e875068b29471d8f21c5df3e4b09e9d87813ba004660466f5675bee9e92ff2dd",
+            "pages": [
+              {
+                "pageId": "orders.list",
+                "moduleId": "orders",
+                "name": "订单列表",
+                "path": "modules/orders/list.html",
+                "status": "present"
+              },
+              {
+                "pageId": "orders.detail",
+                "moduleId": "orders",
+                "name": "订单详情",
+                "path": "modules/orders/review/detail.html",
+                "status": "present"
+              },
+              {
+                "pageId": "orders.audit",
+                "moduleId": "orders",
+                "name": "审核记录",
+                "path": "modules/orders/audit.html",
+                "status": "present"
+              },
+              {
+                "pageId": "orders.archive",
+                "moduleId": "orders",
+                "name": "归档订单",
+                "path": "modules/orders/archive.html",
+                "status": "present"
+              },
+              {
+                "pageId": "operations.home",
+                "moduleId": "operations",
+                "name": "运营看板",
+                "path": "modules/operations/index.html",
+                "status": "present"
+              }
+            ],
+            "candidates": [
+              {
+                "path": "modules/orders/unregistered.html",
+                "name": "unregistered",
+                "suggestedModuleDirectory": "modules/orders"
+              }
+            ],
+            "resources": [
+              {
+                "path": "shared",
+                "status": "present"
+              },
+              {
+                "path": "fixtures",
+                "status": "present"
+              }
+            ],
+            "scenarios": [
+              {
+                "scenarioId": "review-failure",
+                "name": "审核失败",
+                "entryPageId": "orders.list",
+                "fixturePath": "fixtures/review-failure.json",
+                "status": "present"
+              },
+              {
+                "scenarioId": "review-success",
+                "name": "审核成功",
+                "entryPageId": "orders.list",
+                "fixturePath": "fixtures/review-success.json",
+                "status": "present"
+              }
+            ]
+          },
+          "directory": "E:\\ai-tool\\StoneMark\\docs\\verify\\ui\\1795432411406\\fixture",
+          "preview": {
+            "workspaceId": "ws-b301b56d-9d65-4559-b262-41b2a7d3b21a",
+            "revisionId": "R2",
+            "scenarioId": null,
+            "pageId": "orders.list",
+            "pageName": "订单列表",
+            "pagePath": "modules/orders/list.html",
+            "canGoBack": false,
+            "canGoForward": false,
+            "entryPageId": "orders.list",
+            "hasUnsavedInput": false
+          },
+          "history": {
+            "latestRevisionId": "R1",
+            "baseline": {
+              "workspaceId": "ws-b301b56d-9d65-4559-b262-41b2a7d3b21a",
+              "revisionId": "R1",
+              "entryPageId": "orders.list",
+              "scenarioId": "review-failure"
+            },
+            "revisions": [
+              {
+                "revisionId": "R1",
+                "parentRevisionId": null,
+                "contentSha256": "e850bbc3a2103699933bd9b58bfe2fb10f434fbd44ddb02e9a70d611268603ff",
+                "createdAt": "2026-11-23T11:13:36.823Z",
+                "fileCount": 11
+              }
+            ],
+            "nextOffset": null,
+            "status": {
+              "state": "ready"
+            }
+          },
+          "project": {
+            "context": {
+              "kind": "workspace",
+              "workspaceId": "ws-b301b56d-9d65-4559-b262-41b2a7d3b21a",
+              "instanceId": "stonemark-39616-1795432414780",
+              "project": {
+                "schemaVersion": 1,
+                "projectId": "orders-demo",
+                "name": "订单验收样例",
+                "entryPageId": "orders.list",
+                "defaultScenarioId": "review-failure",
+                "modules": [
+                  {
+                    "id": "orders",
+                    "directory": "modules/orders",
+                    "pages": [
+                      {
+                        "id": "orders.list",
+                        "path": "list.html",
+                        "name": "订单列表"
+                      },
+                      {
+                        "id": "orders.detail",
+                        "path": "review/detail.html",
+                        "name": "订单详情"
+                      },
+                      {
+                        "id": "orders.audit",
+                        "path": "audit.html",
+                        "name": "审核记录"
+                      },
+                      {
+                        "id": "orders.archive",
+                        "path": "archive.html",
+                        "name": "归档订单"
+                      }
+                    ]
+                  },
+                  {
+                    "id": "operations",
+                    "directory": "modules/operations",
+                    "pages": [
+                      {
+                        "id": "operations.home",
+                        "path": "index.html",
+                        "name": "运营看板"
+                      }
+                    ]
+                  }
+                ],
+                "resourceRoots": [
+                  "shared",
+                  "fixtures"
+                ],
+                "scenarios": [
+                  {
+                    "id": "review-failure",
+                    "name": "审核失败",
+                    "entryPageId": "orders.list",
+                    "fixturePath": "fixtures/review-failure.json"
+                  },
+                  {
+                    "id": "review-success",
+                    "name": "审核成功",
+                    "entryPageId": "orders.list",
+                    "fixturePath": "fixtures/review-success.json"
+                  }
+                ]
+              },
+              "revisionId": null,
+              "revisions": [],
+              "revisionStatus": {
+                "state": "scanning"
+              },
+              "storage": {
+                "sequence": 1,
+                "stableRevisionId": null,
+                "saving": true,
+                "objectCount": 0,
+                "evidenceCount": 0,
+                "batchCount": 0,
+                "activeAttemptId": null,
+                "recovery": {
+                  "removedStagedFiles": 0,
+                  "missingObjects": [],
+                  "corruptObjects": [],
+                  "orphanObjects": []
+                }
+              },
+              "directory": "E:\\ai-tool\\StoneMark\\docs\\verify\\ui\\1795432411406\\fixture"
+            },
+            "index": {
+              "project": {
+                "schemaVersion": 1,
+                "projectId": "orders-demo",
+                "name": "订单验收样例",
+                "entryPageId": "orders.list",
+                "defaultScenarioId": "review-failure",
+                "modules": [
+                  {
+                    "id": "orders",
+                    "directory": "modules/orders",
+                    "pages": [
+                      {
+                        "id": "orders.list",
+                        "path": "list.html",
+                        "name": "订单列表"
+                      },
+                      {
+                        "id": "orders.detail",
+                        "path": "review/detail.html",
+                        "name": "订单详情"
+                      },
+                      {
+                        "id": "orders.audit",
+                        "path": "audit.html",
+                        "name": "审核记录"
+                      },
+                      {
+                        "id": "orders.archive",
+                        "path": "archive.html",
+                        "name": "归档订单"
+                      }
+                    ]
+                  },
+                  {
+                    "id": "operations",
+                    "directory": "modules/operations",
+                    "pages": [
+                      {
+                        "id": "operations.home",
+                        "path": "index.html",
+                        "name": "运营看板"
+                      }
+                    ]
+                  }
+                ],
+                "resourceRoots": [
+                  "shared",
+                  "fixtures"
+                ],
+                "scenarios": [
+                  {
+                    "id": "review-failure",
+                    "name": "审核失败",
+                    "entryPageId": "orders.list",
+                    "fixturePath": "fixtures/review-failure.json"
+                  },
+                  {
+                    "id": "review-success",
+                    "name": "审核成功",
+                    "entryPageId": "orders.list",
+                    "fixturePath": "fixtures/review-success.json"
+                  }
+                ]
+              },
+              "manifestVersion": "e875068b29471d8f21c5df3e4b09e9d87813ba004660466f5675bee9e92ff2dd",
+              "pages": [
+                {
+                  "pageId": "orders.list",
+                  "moduleId": "orders",
+                  "name": "订单列表",
+                  "path": "modules/orders/list.html",
+                  "status": "present"
+                },
+                {
+                  "pageId": "orders.detail",
+                  "moduleId": "orders",
+                  "name": "订单详情",
+                  "path": "modules/orders/review/detail.html",
+                  "status": "present"
+                },
+                {
+                  "pageId": "orders.audit",
+                  "moduleId": "orders",
+                  "name": "审核记录",
+                  "path": "modules/orders/audit.html",
+                  "status": "present"
+                },
+                {
+                  "pageId": "orders.archive",
+                  "moduleId": "orders",
+                  "name": "归档订单",
+                  "path": "modules/orders/archive.html",
+                  "status": "present"
+                },
+                {
+                  "pageId": "operations.home",
+                  "moduleId": "operations",
+                  "name": "运营看板",
+                  "path": "modules/operations/index.html",
+                  "status": "present"
+                }
+              ],
+              "candidates": [
+                {
+                  "path": "modules/orders/unregistered.html",
+                  "name": "unregistered",
+                  "suggestedModuleDirectory": "modules/orders"
+                }
+              ],
+              "resources": [
+                {
+                  "path": "shared",
+                  "status": "present"
+                },
+                {
+                  "path": "fixtures",
+                  "status": "present"
+                }
+              ],
+              "scenarios": [
+                {
+                  "scenarioId": "review-failure",
+                  "name": "审核失败",
+                  "entryPageId": "orders.list",
+                  "fixturePath": "fixtures/review-failure.json",
+                  "status": "present"
+                },
+                {
+                  "scenarioId": "review-success",
+                  "name": "审核成功",
+                  "entryPageId": "orders.list",
+                  "fixturePath": "fixtures/review-success.json",
+                  "status": "present"
+                }
+              ]
+            },
+            "directory": "E:\\ai-tool\\StoneMark\\docs\\verify\\ui\\1795432411406\\fixture"
+          },
+          "workspaceId": "ws-b301b56d-9d65-4559-b262-41b2a7d3b21a"
+        },
+        "file": "modules/orders/list.html",
+        "from": "R1",
+        "to": "R2",
+        "changes": [
+          {
+            "path": "modules/orders/list.html",
+            "kind": "modified",
+            "beforeSha256": "1446d14af2f7fb1b6af5489909b2029914cecdd5610ebcf554d39760e3c7e358",
+            "afterSha256": "a5f12c331946299d65bf478e6a8edcda4116de4d7df3fbaaf85598197763b7f1"
+          }
+        ]
+      }
+    },
+    {
+      "name": "真实工作区上下文",
+      "passed": true,
+      "workspaceId": "ws-b301b56d-9d65-4559-b262-41b2a7d3b21a"
+    },
+    {
+      "name": "三种问题状态",
+      "passed": true,
+      "statuses": [
+        "draft",
+        "unclaimed",
+        "readyForReview"
+      ]
+    },
+    {
+      "name": "截图前工作区与问题校验",
+      "passed": true,
+      "detail": {
+        "kind": "workspace",
+        "workspaceId": "ws-b301b56d-9d65-4559-b262-41b2a7d3b21a",
+        "issueStatuses": [
+          "readyForReview",
+          "unclaimed",
+          "draft"
+        ]
+      }
+    },
+    {
+      "route": "/",
+      "size": "1440x900",
+      "passed": true,
+      "detail": {
+        "visible": true,
+        "kind": "workspace",
+        "workspaceId": "ws-b301b56d-9d65-4559-b262-41b2a7d3b21a",
+        "issueCount": 3,
+        "compareActions": true,
+        "viewerValid": true,
+        "handoffProcessing": true
+      }
+    },
+    {
+      "route": "/import",
+      "size": "1440x900",
+      "passed": true,
+      "detail": {
+        "visible": true,
+        "kind": "workspace",
+        "workspaceId": "ws-b301b56d-9d65-4559-b262-41b2a7d3b21a",
+        "issueCount": 3,
+        "compareActions": true,
+        "viewerValid": true,
+        "handoffProcessing": true
+      }
+    },
+    {
+      "route": "/states",
+      "size": "1440x900",
+      "passed": true,
+      "detail": {
+        "visible": true,
+        "kind": "workspace",
+        "workspaceId": "ws-b301b56d-9d65-4559-b262-41b2a7d3b21a",
+        "issueCount": 3,
+        "compareActions": true,
+        "viewerValid": true,
+        "handoffProcessing": true
+      }
+    },
+    {
+      "route": "/projects",
+      "size": "1440x900",
+      "passed": true,
+      "detail": {
+        "visible": true,
+        "kind": "workspace",
+        "workspaceId": "ws-b301b56d-9d65-4559-b262-41b2a7d3b21a",
+        "issueCount": 3,
+        "compareActions": true,
+        "viewerValid": true,
+        "handoffProcessing": true
+      }
+    },
+    {
+      "route": "/projects/manage",
+      "size": "1440x900",
+      "passed": true,
+      "detail": {
+        "visible": true,
+        "kind": "workspace",
+        "workspaceId": "ws-b301b56d-9d65-4559-b262-41b2a7d3b21a",
+        "issueCount": 3,
+        "compareActions": true,
+        "viewerValid": true,
+        "handoffProcessing": true
+      }
+    },
+    {
+      "route": "/projects/trash",
+      "size": "1440x900",
+      "passed": true,
+      "detail": {
+        "visible": true,
+        "kind": "workspace",
+        "workspaceId": "ws-b301b56d-9d65-4559-b262-41b2a7d3b21a",
+        "issueCount": 3,
+        "compareActions": true,
+        "viewerValid": true,
+        "handoffProcessing": true
+      }
+    },
+    {
+      "route": "/projects/templates",
+      "size": "1440x900",
+      "passed": true,
+      "detail": {
+        "visible": true,
+        "kind": "workspace",
+        "workspaceId": "ws-b301b56d-9d65-4559-b262-41b2a7d3b21a",
+        "issueCount": 3,
+        "compareActions": true,
+        "viewerValid": true,
+        "handoffProcessing": true
+      }
+    },
+    {
+      "route": "/share/viewer?token=2ec7aa03-8934-42de-8dd7-cc74aeb48e45",
+      "size": "1440x900",
+      "passed": true,
+      "detail": {
+        "visible": true,
+        "kind": "workspace",
+        "workspaceId": "ws-b301b56d-9d65-4559-b262-41b2a7d3b21a",
+        "issueCount": 3,
+        "compareActions": true,
+        "viewerValid": true,
+        "handoffProcessing": true
+      }
+    },
+    {
+      "route": "/workbench",
+      "size": "1440x900",
+      "passed": true,
+      "detail": {
+        "visible": true,
+        "kind": "workspace",
+        "workspaceId": "ws-b301b56d-9d65-4559-b262-41b2a7d3b21a",
+        "issueCount": 3,
+        "compareActions": true,
+        "viewerValid": true,
+        "handoffProcessing": true
+      }
+    },
+    {
+      "route": "/workbench/annotate",
+      "size": "1440x900",
+      "passed": true,
+      "detail": {
+        "visible": true,
+        "kind": "workspace",
+        "workspaceId": "ws-b301b56d-9d65-4559-b262-41b2a7d3b21a",
+        "issueCount": 3,
+        "compareActions": true,
+        "viewerValid": true,
+        "handoffProcessing": true
+      }
+    },
+    {
+      "route": "/workbench/record",
+      "size": "1440x900",
+      "passed": true,
+      "detail": {
+        "visible": true,
+        "kind": "workspace",
+        "workspaceId": "ws-b301b56d-9d65-4559-b262-41b2a7d3b21a",
+        "issueCount": 3,
+        "compareActions": true,
+        "viewerValid": true,
+        "handoffProcessing": true
+      }
+    },
+    {
+      "route": "/present",
+      "size": "1440x900",
+      "passed": true,
+      "detail": {
+        "visible": true,
+        "kind": "workspace",
+        "workspaceId": "ws-b301b56d-9d65-4559-b262-41b2a7d3b21a",
+        "issueCount": 3,
+        "compareActions": true,
+        "viewerValid": true,
+        "handoffProcessing": true
+      }
+    },
+    {
+      "route": "/board",
+      "size": "1440x900",
+      "passed": true,
+      "detail": {
+        "visible": true,
+        "kind": "workspace",
+        "workspaceId": "ws-b301b56d-9d65-4559-b262-41b2a7d3b21a",
+        "issueCount": 3,
+        "compareActions": true,
+        "viewerValid": true,
+        "handoffProcessing": true
+      }
+    },
+    {
+      "route": "/issues/%E9%97%AE%E9%A2%98-d905f7ef-0d4e-4d89-8303-1e60b18dad3b",
+      "size": "1440x900",
+      "passed": true,
+      "detail": {
+        "visible": true,
+        "kind": "workspace",
+        "workspaceId": "ws-b301b56d-9d65-4559-b262-41b2a7d3b21a",
+        "issueCount": 3,
+        "compareActions": true,
+        "viewerValid": true,
+        "handoffProcessing": true
+      }
+    },
+    {
+      "route": "/compare?review=%E9%97%AE%E9%A2%98-d905f7ef-0d4e-4d89-8303-1e60b18dad3b&batch=batch-270d9492-4cf6-4da2-89db-bdf25cd91d9f&revision=R2",
+      "size": "1440x900",
+      "passed": true,
+      "detail": {
+        "visible": true,
+        "kind": "workspace",
+        "workspaceId": "ws-b301b56d-9d65-4559-b262-41b2a7d3b21a",
+        "issueCount": 3,
+        "compareActions": true,
+        "viewerValid": true,
+        "handoffProcessing": true,
+        "compareDiff": {
+          "ready": true,
+          "differentPixels": 142055,
+          "width": 1448,
+          "height": 933
+        }
+      }
+    },
+    {
+      "route": "/flows",
+      "size": "1440x900",
+      "passed": true,
+      "detail": {
+        "visible": true,
+        "kind": "workspace",
+        "workspaceId": "ws-b301b56d-9d65-4559-b262-41b2a7d3b21a",
+        "issueCount": 3,
+        "compareActions": true,
+        "viewerValid": true,
+        "handoffProcessing": true
+      }
+    },
+    {
+      "route": "/handoff?batch=batch-270d9492-4cf6-4da2-89db-bdf25cd91d9f",
+      "size": "1440x900",
+      "passed": true,
+      "detail": {
+        "visible": true,
+        "kind": "workspace",
+        "workspaceId": "ws-b301b56d-9d65-4559-b262-41b2a7d3b21a",
+        "issueCount": 3,
+        "compareActions": true,
+        "viewerValid": true,
+        "handoffProcessing": true
+      }
+    },
+    {
+      "route": "/delivery",
+      "size": "1440x900",
+      "passed": true,
+      "detail": {
+        "visible": true,
+        "kind": "workspace",
+        "workspaceId": "ws-b301b56d-9d65-4559-b262-41b2a7d3b21a",
+        "issueCount": 3,
+        "compareActions": true,
+        "viewerValid": true,
+        "handoffProcessing": true
+      }
+    },
+    {
+      "route": "/settings",
+      "size": "1440x900",
+      "passed": true,
+      "detail": {
+        "visible": true,
+        "kind": "workspace",
+        "workspaceId": "ws-b301b56d-9d65-4559-b262-41b2a7d3b21a",
+        "issueCount": 3,
+        "compareActions": true,
+        "viewerValid": true,
+        "handoffProcessing": true
+      }
+    },
+    {
+      "route": "/",
+      "size": "1280x800",
+      "passed": true,
+      "detail": {
+        "visible": true,
+        "kind": "workspace",
+        "workspaceId": "ws-b301b56d-9d65-4559-b262-41b2a7d3b21a",
+        "issueCount": 3,
+        "compareActions": true,
+        "viewerValid": true,
+        "handoffProcessing": true
+      }
+    },
+    {
+      "route": "/import",
+      "size": "1280x800",
+      "passed": true,
+      "detail": {
+        "visible": true,
+        "kind": "workspace",
+        "workspaceId": "ws-b301b56d-9d65-4559-b262-41b2a7d3b21a",
+        "issueCount": 3,
+        "compareActions": true,
+        "viewerValid": true,
+        "handoffProcessing": true
+      }
+    },
+    {
+      "route": "/states",
+      "size": "1280x800",
+      "passed": true,
+      "detail": {
+        "visible": true,
+        "kind": "workspace",
+        "workspaceId": "ws-b301b56d-9d65-4559-b262-41b2a7d3b21a",
+        "issueCount": 3,
+        "compareActions": true,
+        "viewerValid": true,
+        "handoffProcessing": true
+      }
+    },
+    {
+      "route": "/projects",
+      "size": "1280x800",
+      "passed": true,
+      "detail": {
+        "visible": true,
+        "kind": "workspace",
+        "workspaceId": "ws-b301b56d-9d65-4559-b262-41b2a7d3b21a",
+        "issueCount": 3,
+        "compareActions": true,
+        "viewerValid": true,
+        "handoffProcessing": true
+      }
+    },
+    {
+      "route": "/projects/manage",
+      "size": "1280x800",
+      "passed": true,
+      "detail": {
+        "visible": true,
+        "kind": "workspace",
+        "workspaceId": "ws-b301b56d-9d65-4559-b262-41b2a7d3b21a",
+        "issueCount": 3,
+        "compareActions": true,
+        "viewerValid": true,
+        "handoffProcessing": true
+      }
+    },
+    {
+      "route": "/projects/trash",
+      "size": "1280x800",
+      "passed": true,
+      "detail": {
+        "visible": true,
+        "kind": "workspace",
+        "workspaceId": "ws-b301b56d-9d65-4559-b262-41b2a7d3b21a",
+        "issueCount": 3,
+        "compareActions": true,
+        "viewerValid": true,
+        "handoffProcessing": true
+      }
+    },
+    {
+      "route": "/projects/templates",
+      "size": "1280x800",
+      "passed": true,
+      "detail": {
+        "visible": true,
+        "kind": "workspace",
+        "workspaceId": "ws-b301b56d-9d65-4559-b262-41b2a7d3b21a",
+        "issueCount": 3,
+        "compareActions": true,
+        "viewerValid": true,
+        "handoffProcessing": true
+      }
+    },
+    {
+      "route": "/share/viewer?token=2ec7aa03-8934-42de-8dd7-cc74aeb48e45",
+      "size": "1280x800",
+      "passed": true,
+      "detail": {
+        "visible": true,
+        "kind": "workspace",
+        "workspaceId": "ws-b301b56d-9d65-4559-b262-41b2a7d3b21a",
+        "issueCount": 3,
+        "compareActions": true,
+        "viewerValid": true,
+        "handoffProcessing": true
+      }
+    },
+    {
+      "route": "/workbench",
+      "size": "1280x800",
+      "passed": true,
+      "detail": {
+        "visible": true,
+        "kind": "workspace",
+        "workspaceId": "ws-b301b56d-9d65-4559-b262-41b2a7d3b21a",
+        "issueCount": 3,
+        "compareActions": true,
+        "viewerValid": true,
+        "handoffProcessing": true
+      }
+    },
+    {
+      "route": "/workbench/annotate",
+      "size": "1280x800",
+      "passed": true,
+      "detail": {
+        "visible": true,
+        "kind": "workspace",
+        "workspaceId": "ws-b301b56d-9d65-4559-b262-41b2a7d3b21a",
+        "issueCount": 3,
+        "compareActions": true,
+        "viewerValid": true,
+        "handoffProcessing": true
+      }
+    },
+    {
+      "route": "/workbench/record",
+      "size": "1280x800",
+      "passed": true,
+      "detail": {
+        "visible": true,
+        "kind": "workspace",
+        "workspaceId": "ws-b301b56d-9d65-4559-b262-41b2a7d3b21a",
+        "issueCount": 3,
+        "compareActions": true,
+        "viewerValid": true,
+        "handoffProcessing": true
+      }
+    },
+    {
+      "route": "/present",
+      "size": "1280x800",
+      "passed": true,
+      "detail": {
+        "visible": true,
+        "kind": "workspace",
+        "workspaceId": "ws-b301b56d-9d65-4559-b262-41b2a7d3b21a",
+        "issueCount": 3,
+        "compareActions": true,
+        "viewerValid": true,
+        "handoffProcessing": true
+      }
+    },
+    {
+      "route": "/board",
+      "size": "1280x800",
+      "passed": true,
+      "detail": {
+        "visible": true,
+        "kind": "workspace",
+        "workspaceId": "ws-b301b56d-9d65-4559-b262-41b2a7d3b21a",
+        "issueCount": 3,
+        "compareActions": true,
+        "viewerValid": true,
+        "handoffProcessing": true
+      }
+    },
+    {
+      "route": "/issues/%E9%97%AE%E9%A2%98-d905f7ef-0d4e-4d89-8303-1e60b18dad3b",
+      "size": "1280x800",
+      "passed": true,
+      "detail": {
+        "visible": true,
+        "kind": "workspace",
+        "workspaceId": "ws-b301b56d-9d65-4559-b262-41b2a7d3b21a",
+        "issueCount": 3,
+        "compareActions": true,
+        "viewerValid": true,
+        "handoffProcessing": true
+      }
+    },
+    {
+      "route": "/compare?review=%E9%97%AE%E9%A2%98-d905f7ef-0d4e-4d89-8303-1e60b18dad3b&batch=batch-270d9492-4cf6-4da2-89db-bdf25cd91d9f&revision=R2",
+      "size": "1280x800",
+      "passed": true,
+      "detail": {
+        "visible": true,
+        "kind": "workspace",
+        "workspaceId": "ws-b301b56d-9d65-4559-b262-41b2a7d3b21a",
+        "issueCount": 3,
+        "compareActions": true,
+        "viewerValid": true,
+        "handoffProcessing": true,
+        "compareDiff": {
+          "ready": true,
+          "differentPixels": 142055,
+          "width": 1448,
+          "height": 933
+        }
+      }
+    },
+    {
+      "route": "/flows",
+      "size": "1280x800",
+      "passed": true,
+      "detail": {
+        "visible": true,
+        "kind": "workspace",
+        "workspaceId": "ws-b301b56d-9d65-4559-b262-41b2a7d3b21a",
+        "issueCount": 3,
+        "compareActions": true,
+        "viewerValid": true,
+        "handoffProcessing": true
+      }
+    },
+    {
+      "route": "/handoff?batch=batch-270d9492-4cf6-4da2-89db-bdf25cd91d9f",
+      "size": "1280x800",
+      "passed": true,
+      "detail": {
+        "visible": true,
+        "kind": "workspace",
+        "workspaceId": "ws-b301b56d-9d65-4559-b262-41b2a7d3b21a",
+        "issueCount": 3,
+        "compareActions": true,
+        "viewerValid": true,
+        "handoffProcessing": true
+      }
+    },
+    {
+      "route": "/delivery",
+      "size": "1280x800",
+      "passed": true,
+      "detail": {
+        "visible": true,
+        "kind": "workspace",
+        "workspaceId": "ws-b301b56d-9d65-4559-b262-41b2a7d3b21a",
+        "issueCount": 3,
+        "compareActions": true,
+        "viewerValid": true,
+        "handoffProcessing": true
+      }
+    },
+    {
+      "route": "/settings",
+      "size": "1280x800",
+      "passed": true,
+      "detail": {
+        "visible": true,
+        "kind": "workspace",
+        "workspaceId": "ws-b301b56d-9d65-4559-b262-41b2a7d3b21a",
+        "issueCount": 3,
+        "compareActions": true,
+        "viewerValid": true,
+        "handoffProcessing": true
+      }
+    },
+    {
+      "name": "问题缺失空态 DOM",
+      "passed": true,
+      "detail": {
+        "empty": true,
+        "title": "问题详情暂不可用",
+        "action": "返回看板"
+      }
+    },
+    {
+      "name": "只读会话失效空态 DOM",
+      "passed": true,
+      "detail": {
+        "empty": true,
+        "action": "打开 StoneMark"
+      }
+    }
+  ],
+  "errors": [],
+  "comparisonChangedFile": "modules/orders/list.html",
+  "comparisonDifferentPixels": 142055,
+  "fixture": {
+    "directory": "E:\\ai-tool\\StoneMark\\docs\\verify\\ui\\1795432411406\\fixture",
+    "workspaceId": "ws-b301b56d-9d65-4559-b262-41b2a7d3b21a",
+    "issues": [
+      {
+        "reviewId": "问题-d905f7ef-0d4e-4d89-8303-1e60b18dad3b",
+        "status": "readyForReview"
+      },
+      {
+        "reviewId": "问题-078c038b-c4de-4a94-ad50-3b9f26fc0102",
+        "status": "unclaimed"
+      },
+      {
+        "reviewId": "问题-c22dc6d9-25e7-40a5-834b-27056e23afd5",
+        "status": "draft"
+      }
+    ]
+  },
+  "process": {
+    "stdout": "\r\n",
+    "stderr": "\r\nDevTools listening on ws://127.0.0.1:44010/devtools/browser/d640a9f8-8fcd-4766-9c32-b3f2e2da8863\r\n"
+  },
+  "output": "E:\\ai-tool\\StoneMark\\docs\\verify\\ui\\1795432411406\\result.json"
+}

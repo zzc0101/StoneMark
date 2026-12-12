@@ -1,0 +1,64 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+.artifacts/
+assets/runtimes/
+
+# Local scratch, verification profiles & workspace stores
+.dsh-import/
+_probe.txt
+docs/verify/manual-*/
+.stonemark/
+
+# Editors & IDEs
+.vscode/
+*.code-workspace
+.idea/
+*.iml
+*.iws
+*.ipr
+.vs/
+*.suo
+*.user
+*.sln.docstates
+.project
+.classpath
+.settings/
+*.sublime-project
+*.sublime-workspace
+*.swp
+*.swo
+*.swn
+*~
+.netrwhist
+
+# AI coding editors & agent local configs
+.cursor/
+.windsurf/
+.claude/
+.codex/
+.gemini/
+.trae/
+.kiro/
+
+# OS metadata
+.DS_Store
+._*
+.Spotlight-V100
+.Trashes
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+
+# Logs, temp files & local env
+*.log
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+*.tmp
+*.bak
+*.orig
+.env
+.env.local
+.env.*.local
+

@@ -1,0 +1,13 @@
+import type { Project } from './index.js';
+export type ProjectPathStatus='present'|'missing'|'unsafe'|'invalid';
+export type ProjectPageCandidate={path:string,name:string,suggestedModuleDirectory:string};
+export type ProjectIndex={project:Project,manifestVersion:string,pages:{pageId:string,moduleId:string,name:string,path:string,status:ProjectPathStatus}[],candidates:ProjectPageCandidate[],resources:{path:string,status:ProjectPathStatus}[],scenarios:{scenarioId:string,name:string,entryPageId:string,fixturePath:string,status:ProjectPathStatus}[]};
+export type ProjectScan={kind:'project',index:ProjectIndex}|{kind:'html',name:string,pages:ProjectPageCandidate[],suggestedEntryPath:string|null};
+export type ProjectInspection=ProjectScan & {directory:string,selectionToken:string};
+export type ProjectImportInput={name:string,entryPath:string,pages:{path:string,moduleDirectory:string}[]};
+export type ProjectRegisterInput={manifestVersion:string,path:string,moduleDirectory:string,name:string};
+export type WorkspaceLifecycle='active'|'archived'|'deleted';
+export type RegisteredWorkspace={workspaceId:string,projectId:string,directory:string,state:'available'|'missing'|'changed'|'unavailable',lifecycle?:WorkspaceLifecycle,archivedAt?:string|null,deletedAt?:string|null,name?:string};
+export type ProjectTemplate={templateId:string,name:string,description:string,createdAt:string,sourceProjectId:string,project:Project};
+export type ProjectTemplateInput={workspaceId:string,name:string,description?:string};
+export type ProjectTemplateInitializeInput={templateId:string,destinationDirectory:string,name?:string};

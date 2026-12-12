@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>石标 · StoneMark · 项目管理</title>
+<link rel="stylesheet" href="../styles/app.css" />
+<style>
+  .meta-row{display:flex;align-items:center;gap:8px;margin-top:10px;font-size:10.5px;color:var(--faint);flex-wrap:wrap}
+  .path-chip{font-family:var(--mono);font-size:9.5px;color:var(--ink-2);background:var(--paper-2);border:1px solid var(--line);border-radius:5px;padding:2px 7px}
+  .tree-head{display:flex;align-items:center;gap:8px;padding:0 2px 10px;font-size:11px;color:var(--muted)}
+  .tree-head .grow{flex:1}
+  .tree .more{width:22px;height:22px;border-radius:5px;display:grid;place-items:center;color:var(--faint);font-size:12px;background:transparent;border:0}
+  .tree .more:hover{background:var(--paper-2)}
+  .danger-note{font-size:10.5px;color:var(--faint);line-height:1.6;margin-top:6px}
+</style>
+</head>
+<body data-root="../../">
+<div class="app">
+  <div id="shell"></div>
+
+  <div class="page-head">
+    <div class="kicker">Projects / 项目管理</div>
+    <h1>商品运营原型</h1>
+    <div class="meta-row">
+      <span class="path-chip">E:\work\commerce-demo</span>
+      <span>3 个模块</span><span>·</span><span>12 个页面（已登记 10）</span><span>·</span>
+      <span>今天 10:12 扫描过</span>
+    </div>
+    <div class="actions">
+      <a class="btn primary" href="../workspace/workbench.html">在画布打开</a>
+      <button class="btn" data-modal="#archive">归档项目</button>
+      <div class="grow"></div>
+      <button class="btn danger" data-modal="#del">删除项目</button>
+    </div>
+  </div>
+
+  <div class="content">
+    <div class="grid" style="grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);align-items:start">
+
+      <div class="card pad">
+        <div class="section-title"><h2>页面与模块</h2><span class="count">12 页</span></div>
+        <div class="tree-head">
+          <span>已登记 10 · 待登记 2 · 缺失 0</span>
+          <div class="grow"></div>
+          <button class="btn sm ghost" data-toast="正在重新扫描目录…">重新扫描</button>
+        </div>
+
+        <div class="tree">
+          <div class="trow mod"><span class="cv">▾</span><span class="nm">订单</span><span class="meta">5 页</span></div>
+          <div class="trow"><span class="cv"></span><span class="ic"></span><span class="nm">订单列表</span><span class="meta">已登记 · 入口页</span><button class="more" data-toast="重命名 / 移动 / 从清单移除">⋯</button></div>
+          <div class="trow"><span class="cv"></span><span class="ic"></span><span class="nm">订单详情</span><span class="meta">已登记</span><button class="more" data-toast="重命名 / 移动 / 从清单移除">⋯</button></div>
+          <div class="trow"><span class="cv"></span><span class="ic"></span><span class="nm">审核记录</span><span class="meta">已登记</span><button class="more" data-toast="重命名 / 移动 / 从清单移除">⋯</button></div>
+          <div class="trow warn"><span class="cv"></span><span class="ic" style="border-style:dashed"></span><span class="nm">订单归档</span><span class="meta">待登记</span><button class="act2" data-toast="已登记「订单归档」">登记</button></div>
+          <div class="trow warn"><span class="cv"></span><span class="ic" style="border-style:dashed"></span><span class="nm">审核导出</span><span class="meta">待登记</span><button class="act2" data-toast="已登记「审核导出」">登记</button></div>
+
+          <div class="trow mod"><span class="cv">▾</span><span class="nm">商品</span><span class="meta">4 页</span></div>
+          <div class="trow"><span class="cv"></span><span class="ic"></span><span class="nm">商品列表</span><span class="meta">已登记</span><button class="more" data-toast="重命名 / 移动 / 从清单移除">⋯</button></div>
+          <div class="trow"><span class="cv"></span><span class="ic"></span><span class="nm">商品编辑</span><span class="meta">已登记</span><button class="more" data-toast="重命名 / 移动 / 从清单移除">⋯</button></div>
+          <div class="trow"><span class="cv"></span><span class="ic"></span><span class="nm">分类管理</span><span class="meta">已登记</span><button class="more" data-toast="重命名 / 移动 / 从清单移除">⋯</button></div>
+          <div class="trow"><span class="cv"></span><span class="ic"></span><span class="nm">库存同步</span><span class="meta">已登记</span><button class="more" data-toast="重命名 / 移动 / 从清单移除">⋯</button></div>
+
+          <div class="trow mod"><span class="cv">▾</span><span class="nm">数据看板</span><span class="meta">3 页</span></div>
+          <div class="trow"><span class="cv"></span><span class="ic"></span><span class="nm">总览</span><span class="meta">已登记</span><button class="more" data-toast="重命名 / 移动 / 从清单移除">⋯</button></div>
+          <div class="trow"><span class="cv"></span><span class="ic"></span><span class="nm">明细</span><span class="meta">已登记</span><button class="more" data-toast="重命名 / 移动 / 从清单移除">⋯</button></div>
+          <div class="trow"><span class="cv"></span><span class="ic"></span><span class="nm">导出</span><span class="meta">已登记</span><button class="more" data-toast="重命名 / 移动 / 从清单移除">⋯</button></div>
+        </div>
+
+        <div class="danger-note" style="margin-top:10px">新增、移动或删除页面后，记得让清单跟着更新；页面 ID 会保持不变，历史问题仍然对得上。</div>
+      </div>
+
+      <div>
+        <div class="card pad" style="margin-bottom:12px">
+          <div class="section-title"><h2>项目默认值</h2></div>
+          <div class="form-row">
+            <div class="label">项目名称</div>
+            <input class="input" value="商品运营原型" />
+          </div>
+          <div class="form-row">
+            <div class="label">默认入口</div>
+            <select class="select"><option>订单 / 订单列表</option><option>订单 / 订单详情</option><option>数据看板 / 总览</option></select>
+          </div>
+          <div class="form-row">
+            <div class="label">默认视口</div>
+            <select class="select"><option>桌面 · 1440 × 900</option><option>笔记本 · 1280 × 800</option><option>手机 · 390 × 844</option></select>
+          </div>
+          <div class="form-row">
+            <div class="label">默认场景</div>
+            <select class="select"><option>提交失败</option><option>正常流程</option><option>不使用场景</option></select>
+          </div>
+          <div class="row" style="justify-content:flex-end;margin-top:6px">
+            <button class="btn primary" data-toast="项目设置已保存">保存设置</button>
+          </div>
+        </div>
+
+        <div class="card pad" style="margin-bottom:12px">
+          <div class="section-title"><h2>存储</h2></div>
+          <div style="height:6px;border-radius:4px;background:#EAE1D0;overflow:hidden"><i style="display:block;height:100%;width:22%;background:var(--clay)"></i></div>
+          <div style="font-size:10.5px;color:var(--faint);margin-top:7px">截图和快照 1.2 GB，上限 10 GB</div>
+          <div class="row" style="margin-top:10px;gap:8px">
+            <button class="btn sm" data-toast="已清理 30 天前的截图">清理旧截图</button>
+            <a class="btn sm ghost" href="../settings/settings.html">备份与恢复</a>
+          </div>
+        </div>
+
+        <div class="card pad">
+          <div class="section-title"><h2>危险操作</h2></div>
+          <div style="font-size:11.5px">归档项目</div>
+          <div class="danger-note">从项目列表里收起来，随时可以恢复。不改动任何文件。</div>
+          <button class="btn sm" style="margin-top:8px" data-modal="#archive">归档</button>
+
+          <div style="font-size:11.5px;margin-top:14px">删除项目</div>
+          <div class="danger-note">只删除 石标 里的评审记录和截图，<b>不会删除你的源文件</b>。删除后历史不能恢复。</div>
+          <button class="btn sm danger" style="margin-top:8px" data-modal="#del">删除</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="modal-mask" id="archive">
+  <div class="modal">
+    <div class="mh">归档「商品运营原型」？</div>
+    <div class="mb">归档后会从项目列表移到「已归档」，数据都保留。随时可以恢复。</div>
+    <div class="mf">
+      <button class="btn" data-close>取消</button>
+      <button class="btn primary" onclick="App.toast('已归档');document.getElementById('archive').classList.remove('show')">归档</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-mask" id="del">
+  <div class="modal">
+    <div class="mh">删除「商品运营原型」？</div>
+    <div class="mb">
+      会删除这个项目的评审记录、截图和流程；<b>源文件不会被删除</b>。这个操作不能撤销。
+      <div class="form-row" style="margin-top:10px">
+        <div class="label">输入项目名确认</div>
+        <input class="input" placeholder="商品运营原型" />
+      </div>
+    </div>
+    <div class="mf">
+      <button class="btn" data-close>取消</button>
+      <button class="btn danger" onclick="App.toast('已删除评审记录，源文件没有动');document.getElementById('del').classList.remove('show')">确认删除</button>
+    </div>
+  </div>
+</div>
+
+<script src="../js/app.js"></script>
+<script>App.mount({ nav: 'projects' });</script>
+</body>
+</html>

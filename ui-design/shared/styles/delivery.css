@@ -1,0 +1,28 @@
+.c-ui .c-export-page{width:100%;max-width:none;margin:0}
+.c-ui .c-export-content{padding:20px 26px 30px}
+.c-ui .c-export-tabs{display:inline-flex;align-items:center;gap:3px;padding:3px;border:1px solid var(--line);border-radius:9px;background:var(--paper-2);margin-bottom:16px}
+.c-ui .c-export-tabs .c-btn{border:0;background:transparent;color:var(--ink-2);height:28px;padding:0 13px;box-shadow:none}
+.c-ui .c-export-tabs .c-btn.c-on{background:var(--card);color:var(--ink);font-weight:600;box-shadow:var(--shadow-sm)}
+.c-ui .c-export-layout{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(260px,.75fr);gap:16px;max-width:1120px;align-items:start}
+.c-ui .c-export-card{padding:20px 22px;max-width:none}
+.c-ui .c-export-card h2{font-size:16px;margin:0 0 6px}
+.c-ui .c-export-card label{display:block;font-size:11.5px;color:var(--ink-2);margin:12px 0 5px;font-weight:500}
+.c-ui .c-export-aside{padding:18px 20px}
+.c-ui .c-export-aside h3{font-size:13px;margin:0 0 10px;color:var(--ink)}
+.c-ui .c-export-tips{margin:0;padding-left:16px;display:flex;flex-direction:column;gap:7px;font-size:11.5px;color:var(--muted);line-height:1.55}
+.c-ui .c-select,.c-ui .c-input{width:100%;min-height:30px;border:1px solid var(--line-2);border-radius:8px;background-color:var(--card);padding:6px 9px;color:var(--ink)}
+.c-ui .c-select{padding-right:28px}
+.c-ui .c-check{display:flex!important;align-items:center;gap:7px;color:var(--ink)!important}
+.c-ui .c-check input{accent-color:var(--clay)}
+.c-ui .c-diagnostics{min-height:8px;margin:10px 0}
+.c-ui .c-diagnostics p{margin:5px 0}
+.c-ui .c-export-message{min-height:0;margin-top:10px;font-size:11.5px;color:var(--muted)}
+.c-ui .c-export-message:empty{display:none}
+.c-ui .c-export-message.c-error{color:var(--clay-deep)}
+.c-ui .c-export-result{display:flex;align-items:center;gap:10px;margin-top:12px;color:var(--ink);font-size:12px;font-weight:500}
+.c-ui .c-export-result:empty{display:none}
+.c-ui .c-import-preview{padding:12px;background:var(--paper-2);border:1px solid var(--line);border-radius:8px;margin:12px 0}
+.c-ui .c-import-preview p{margin:3px 0}
+.c-ui .c-error{color:var(--clay-deep)}
+@media(max-width:860px){.c-ui .c-export-layout{grid-template-columns:1fr}}
+@media(max-width:620px){.c-ui .c-export-content{padding:16px}.c-ui .c-export-tabs{flex-wrap:wrap}}

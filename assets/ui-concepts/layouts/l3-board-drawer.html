@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>StoneMark · 布局 3 看板与抽屉</title>
+<style>
+  :root{
+    --paper:#F5EFE2; --paper-2:#FAF5EA; --card:#FFFDF8;
+    --ink:#1F382C; --ink-2:#3B5245; --muted:#7E8D80; --faint:#A9B3A6;
+    --line:#E4D8C2; --line-2:#D8C9AE;
+    --clay:#AD6341; --clay-deep:#8F4E31; --clay-soft:#F2DED1; --clay-wash:rgba(173,99,65,.08);
+    --sage:#93A794; --sage-soft:#E7EDE4;
+    --sans:"PingFang SC","Microsoft YaHei UI","Microsoft YaHei","Noto Sans SC",system-ui,sans-serif;
+    --serif:"Songti SC","Noto Serif SC","Source Han Serif SC","SimSun",Georgia,serif;
+    --mono:"Cascadia Mono",Consolas,"SF Mono",monospace;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%}
+  body{font-family:var(--sans);font-size:12.5px;color:var(--ink);background:var(--paper);-webkit-font-smoothing:antialiased;overflow:hidden;
+    background-image:radial-gradient(1000px 520px at 6% -10%,#FBF6EA,rgba(251,246,234,0) 60%);}
+  .app{height:100vh;display:flex;flex-direction:column;position:relative}
+
+  /* 顶栏 */
+  .bar{height:48px;flex:none;display:flex;align-items:center;gap:12px;padding:0 14px;border-bottom:1px solid var(--line);background:rgba(252,248,239,.82);backdrop-filter:blur(8px);z-index:3}
+  .bar img{height:23px;display:block}
+  .proj{display:flex;align-items:center;gap:7px;height:26px;padding:0 9px;border-radius:8px;border:1px solid var(--line);background:var(--card);font-size:11.5px}
+  .proj .sq{width:11px;height:11px;border-radius:3px;background:var(--ink);opacity:.85}
+  .proj .cv{font-size:8px;color:var(--faint)}
+  .nav{display:flex;gap:2px;margin-left:8px}
+  .nav span{font-size:11.5px;padding:5px 11px;border-radius:7px;color:var(--ink-2)}
+  .nav .on{background:var(--card);border:1px solid var(--line);font-weight:600;color:var(--ink);box-shadow:0 1px 2px rgba(31,56,44,.05)}
+  .grow{flex:1}
+  .rev{display:flex;align-items:center;gap:6px;height:24px;padding:0 8px;border-radius:7px;background:var(--sage-soft);border:1px solid #D6E0D2;font-family:var(--mono);font-size:10px;color:#3F5A47}
+  .rev i{width:5px;height:5px;border-radius:50%;background:#6E8C74}
+  .scn{display:flex;align-items:center;gap:6px;height:24px;padding:0 8px;border-radius:7px;border:1px solid var(--line);background:var(--card);font-size:10.5px;color:var(--ink-2)}
+  .scn i{width:5px;height:5px;background:var(--clay);display:block}
+  .btn{height:28px;padding:0 11px;border-radius:8px;border:1px solid var(--line-2);background:var(--card);font:inherit;font-size:11.5px;color:var(--ink);cursor:pointer}
+  .btn.primary{background:linear-gradient(180deg,#B96C48,#A55837);border-color:#8F4B2C;color:#FFF9F1;font-weight:600;box-shadow:0 4px 12px -6px rgba(143,75,44,.9)}
+  .btn.dark{background:var(--ink);color:#F7F2E7;border-color:#182B21;font-weight:600}
+  .ava{width:26px;height:26px;border-radius:8px;background:var(--ink);color:#F5EFE2;display:grid;place-items:center;font-size:11px;font-weight:600}
+
+  /* 工具条 */
+  .toolbar{flex:none;display:flex;align-items:center;gap:8px;padding:10px 16px;border-bottom:1px solid var(--line);background:var(--paper-2)}
+  .toolbar .t{font-family:var(--serif);font-size:16px;font-weight:600;letter-spacing:.02em;margin-right:4px}
+  .chip{font-size:10.5px;padding:3px 8px;border-radius:6px;border:1px solid var(--line);background:var(--card);color:var(--ink-2)}
+  .chip.on{border-color:var(--ink);background:var(--ink);color:#F6F1E6;font-weight:600}
+  .search{flex:1;max-width:260px;height:26px;border-radius:7px;border:1px solid var(--line);background:var(--card);display:flex;align-items:center;padding:0 9px;gap:6px;font-size:10.5px;color:var(--faint);margin-left:6px}
+  .toolbar .sp{flex:1}
+
+  /* 看板 */
+  .board{flex:1;min-height:0;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;padding:14px 16px 16px;overflow:hidden;margin-right:442px}
+  .col{display:flex;flex-direction:column;min-height:0;background:rgba(255,253,248,.55);border:1px solid var(--line);border-radius:14px;overflow:hidden}
+  .col-h{flex:none;display:flex;align-items:center;gap:7px;padding:9px 11px;border-bottom:1px solid var(--line);background:var(--card)}
+  .col-h .d{width:6px;height:6px;border-radius:50%}
+  .col-h .n{font-size:11.5px;font-weight:600}
+  .col-h .c{font-family:var(--mono);font-size:9.5px;color:var(--faint);margin-left:auto}
+  .col-h .add{margin-left:6px;color:var(--faint);font-size:12px}
+  .cards{flex:1;min-height:0;overflow:auto;padding:8px;display:flex;flex-direction:column;gap:7px}
+  .card{border:1px solid var(--line);border-radius:10px;background:var(--card);padding:9px 10px;position:relative;box-shadow:0 1px 0 rgba(255,255,255,.8) inset}
+  .card.on{border-color:#D9B79F;box-shadow:0 8px 20px -16px rgba(31,56,44,.9),0 0 0 1px rgba(173,99,65,.15)}
+  .card .top{display:flex;align-items:center;gap:6px;font-family:var(--mono);font-size:8.5px;color:var(--faint)}
+  .p{font-family:var(--mono);font-size:8.5px;color:#96522F;background:#FBEDE3;border:1px solid #F0D6C3;border-radius:3px;padding:0 4px}
+  .card .t{font-size:11.5px;line-height:1.55;color:var(--ink);margin-top:5px;font-weight:500}
+  .card .m{display:flex;align-items:center;gap:6px;margin-top:7px;font-size:9px;color:var(--faint);font-family:var(--mono)}
+  .card .m .who{margin-left:auto;display:flex;align-items:center;gap:4px;color:var(--ink-2);font-family:var(--sans)}
+  .who .a{width:15px;height:15px;border-radius:50%;background:var(--sage-soft);border:1px solid #D5E0D1;display:grid;place-items:center;font-size:7.5px;color:#46614F}
+  .who .a.ai{background:var(--clay-soft);border-color:#E8CCBA;color:var(--clay-deep)}
+  .card .accent{position:absolute;left:-1px;top:9px;bottom:9px;width:2px;border-radius:2px;background:var(--line-2)}
+  .card.p1 .accent{background:var(--clay)}
+  .card .ev{display:flex;align-items:center;gap:3px}
+  .card .ev b{width:3px;height:3px;border-radius:50%;background:var(--sage)}
+  .col.done .card{opacity:.72}
+  .addcard{margin-top:auto;border:1px dashed rgba(31,56,44,.18);border-radius:8px;padding:7px;text-align:center;font-size:10px;color:var(--faint)}
+
+  /* 抽屉 */
+  .drawer{position:absolute;top:48px;right:0;bottom:0;width:430px;background:var(--card);border-left:1px solid var(--line-2);box-shadow:-24px 0 60px -34px rgba(31,56,44,.55);display:flex;flex-direction:column;z-index:2}
+  .dr-h{flex:none;padding:13px 15px 11px;border-bottom:1px solid var(--line)}
+  .dr-top{display:flex;align-items:center;gap:7px;font-family:var(--mono);font-size:9px;color:var(--faint)}
+  .dr-top .x{margin-left:auto;color:var(--faint);font-size:12px}
+  .dr-h h3{font-family:var(--serif);font-size:16px;font-weight:600;line-height:1.45;margin-top:6px;letter-spacing:.01em}
+  .dr-meta{display:flex;gap:8px;margin-top:7px;font-size:9.5px;color:var(--faint);font-family:var(--mono);flex-wrap:wrap}
+  .dr-body{flex:1;min-height:0;overflow:auto;padding:12px 15px}
+  .sec{margin-bottom:13px}
+  .sec .lb{font-family:var(--mono);font-size:8.5px;letter-spacing:.14em;color:var(--faint);margin-bottom:5px}
+  .exp{display:grid;grid-template-columns:1fr 1fr;gap:9px}
+  .quote{font-size:10.5px;line-height:1.65;color:var(--ink-2);border-left:2px solid #E3CDBC;padding-left:7px}
+  .quote.act{border-left-color:#D9C9B4;color:var(--muted)}
+  .thumbs{display:flex;gap:6px}
+  .th{flex:1;height:52px;border-radius:6px;border:1px solid var(--line-2);background:linear-gradient(135deg,#F3EADA,#E2D4BC);position:relative}
+  .th b{position:absolute;left:4px;bottom:3px;font-family:var(--mono);font-size:7.5px;color:#6B5B45;font-weight:500}
+  .th.dom{background:linear-gradient(135deg,#EAF0E6,#D6E2D3)}
+  .th.dom b{color:#42594A}
+  .th.vp{background:linear-gradient(135deg,#EDE7F0,#DCD3E4)}
+  .th.vp b{color:#4F4560}
+  .mini{position:relative;border-radius:8px;border:1px solid #E7DCC8;background:#FFFEFB;height:176px;overflow:hidden;box-shadow:0 12px 26px -22px rgba(31,56,44,.6)}
+  .mini .mnav{height:26px;display:flex;align-items:center;gap:10px;padding:0 10px;border-bottom:1px solid #EFEBE1;background:#fff;font-size:8px;color:#6B7A6F}
+  .mini .mnav b{font-size:9px;color:#22352A;font-weight:700}
+  .mini .mbody{padding:9px 10px}
+  .mini .mt{font-family:var(--serif);font-size:13px;color:#1E3027}
+  .mini .ms{font-size:8px;color:#7C8B81;margin-top:2px}
+  .mini .mrow{display:flex;gap:6px;margin-top:8px}
+  .mini .mc{flex:1;border:1px solid #EEEAE0;border-radius:5px;padding:5px 6px;font-size:7.5px;color:#8A978D;height:44px}
+  .mini .dim{position:absolute;inset:26px 0 0;background:rgba(30,48,39,.1)}
+  .mini .dlg{position:absolute;left:50%;top:58%;transform:translate(-50%,-50%);width:190px;background:#fff;border:1px solid #E7E2D6;border-radius:6px;box-shadow:0 12px 24px -14px rgba(20,40,30,.5);padding:7px 8px}
+  .mini .dlg b{font-size:9px;color:#22352A}
+  .mini .dlg .f{margin-top:5px;height:26px;border:1px solid #E5E0D4;border-radius:4px;background:#FCFBF8;font-size:7px;color:#9AA69C;padding:4px 5px}
+  .mini .dlg .btn2{display:flex;justify-content:flex-end;gap:4px;margin-top:6px}
+  .mini .dlg .btn2 span{font-size:7px;padding:2px 6px;border-radius:3px;border:1px solid #E4DED2;color:#5A6A60}
+  .mini .dlg .btn2 span.s{background:#243B2D;color:#F7F2E7;border-color:#1C3025}
+  .mini .pin{position:absolute;width:15px;height:15px;border-radius:50%;background:var(--clay);color:#FFF7EF;display:grid;place-items:center;font-family:var(--mono);font-size:7.5px;font-weight:700;box-shadow:0 0 0 2px #fff}
+  .mini .cap{position:absolute;left:8px;bottom:7px;font-family:var(--mono);font-size:7.5px;color:#A3AEA5}
+  .tl{display:flex;flex-direction:column;gap:0}
+  .tl .ev{display:flex;gap:8px;font-size:9.5px;color:var(--ink-2);padding:4px 0}
+  .tl .ev .tm{font-family:var(--mono);font-size:8.5px;color:var(--faint);width:30px;flex:none;padding-top:1px}
+  .tl .ev .dd{width:5px;height:5px;border-radius:50%;background:var(--sage);margin-top:5px;flex:none}
+  .tl .ev.now .dd{background:var(--clay)}
+  .dr-foot{flex:none;border-top:1px solid var(--line);padding:11px 15px;display:flex;align-items:center;gap:8px;background:var(--paper-2)}
+  .dr-foot .sp{flex:1}
+  .ghost{font-size:11px;color:var(--ink-2);padding:6px 10px;border-radius:7px;border:1px solid var(--line);background:var(--card)}
+</style>
+</head>
+<body>
+<div class="app">
+
+  <header class="bar">
+    <img src="../../branding/stonemark-logo.svg" alt="StoneMark" />
+    <div class="proj"><span class="sq"></span>商品运营原型<span class="cv">▾</span></div>
+    <div class="nav"><span class="on">问题看板</span><span>工作台</span><span>流程</span><span>交付</span></div>
+    <div class="grow"></div>
+    <div class="scn"><i></i>审核失败</div>
+    <div class="rev"><i></i>R18</div>
+    <button class="btn dark">＋ 新建标注</button>
+    <button class="btn primary">交给 AI</button>
+    <div class="ava">周</div>
+  </header>
+
+  <div class="toolbar">
+    <span class="t">问题看板</span>
+    <span class="chip on">本轮 5</span>
+    <span class="chip">全部 20</span>
+    <span class="chip">我的 3</span>
+    <span class="chip">P1 · P2</span>
+    <div class="search">⌕ 搜索问题、页面或元素</div>
+    <div class="sp"></div>
+    <span class="chip">按修订 R18 ▾</span>
+    <span class="chip">按负责人 ▾</span>
+  </div>
+
+  <div class="board">
+    <section class="col">
+      <div class="col-h"><span class="d" style="background:#B78A5E"></span><span class="n">待领取</span><span class="c">2</span><span class="add">＋</span></div>
+      <div class="cards">
+        <div class="card p1 on">
+          <span class="accent"></span>
+          <div class="top"><span class="p">P1</span><span>订单详情</span><span style="margin-left:auto">E-042</span></div>
+          <div class="t">审核失败后弹窗关闭，已填写的审核意见丢失</div>
+          <div class="m"><span class="ev"><b></b>3 证据</span><span>·</span><span>FIG 1</span><span class="who"><span class="a">周</span></span></div>
+        </div>
+        <div class="card">
+          <span class="accent"></span>
+          <div class="top"><span class="p">P3</span><span>订单列表</span><span style="margin-left:auto">E-051</span></div>
+          <div class="t">归档按钮二次确认文案与实际动作不一致</div>
+          <div class="m"><span class="ev"><b></b>1 证据</span><span class="who"><span class="a">周</span></span></div>
+        </div>
+        <div class="addcard">＋ 添加问题</div>
+      </div>
+    </section>
+
+    <section class="col">
+      <div class="col-h"><span class="d" style="background:#C9A25E"></span><span class="n">修改中</span><span class="c">1</span></div>
+      <div class="cards">
+        <div class="card">
+          <span class="accent" style="background:#C9A25E"></span>
+          <div class="top"><span class="p">P2</span><span>订单详情</span><span style="margin-left:auto">E-047</span></div>
+          <div class="t">明细合计与状态栏金额相差 ¥0.01</div>
+          <div class="m"><span class="ev"><b></b>1 证据</span><span>·</span><span>09:52 领取</span><span class="who"><span class="a ai">D</span>DSH</span></div>
+        </div>
+        <div class="addcard">＋ 添加问题</div>
+      </div>
+    </section>
+
+    <section class="col">
+      <div class="col-h"><span class="d" style="background:#7E9DB5"></span><span class="n">待复验</span><span class="c">2</span></div>
+      <div class="cards">
+        <div class="card">
+          <span class="accent" style="background:#8AAECB"></span>
+          <div class="top"><span class="p">P2</span><span>订单列表</span><span style="margin-left:auto">E-039</span></div>
+          <div class="t">筛选条件重置后页码未回到第 1 页</div>
+          <div class="m"><span class="ev"><b></b>2 证据</span><span>·</span><span>R18 已回报</span><span class="who"><span class="a">周</span></span></div>
+        </div>
+        <div class="card">
+          <span class="accent" style="background:#8AAECB"></span>
+          <div class="top"><span class="p">P3</span><span>订单列表</span><span style="margin-left:auto">E-050</span></div>
+          <div class="t">批量导出文件名缺少批次号，无法对账</div>
+          <div class="m"><span class="ev"><b></b>1 证据</span><span>·</span><span>R18 已回报</span><span class="who"><span class="a">周</span></span></div>
+        </div>
+        <div class="addcard">＋ 添加问题</div>
+      </div>
+    </section>
+
+    <section class="col done">
+      <div class="col-h"><span class="d" style="background:#8FA48F"></span><span class="n">已通过</span><span class="c">8</span></div>
+      <div class="cards">
+        <div class="card">
+          <span class="accent" style="background:#B7C6B4"></span>
+          <div class="top"><span class="p" style="color:#7E8D80;background:#F2F5EF;border-color:#DDE5D8">P3</span><span>订单列表</span><span style="margin-left:auto">R16</span></div>
+          <div class="t">批量操作后工具栏计数未刷新</div>
+          <div class="m"><span>09-12 通过</span><span class="who"><span class="a">周</span></span></div>
+        </div>
+        <div class="card">
+          <span class="accent" style="background:#B7C6B4"></span>
+          <div class="top"><span class="p" style="color:#7E8D80;background:#F2F5EF;border-color:#DDE5D8">P2</span><span>订单详情</span><span style="margin-left:auto">R14</span></div>
+          <div class="t">金额输入框未限制两位小数</div>
+          <div class="m"><span>09-10 通过</span><span class="who"><span class="a">周</span></span></div>
+        </div>
+        <div class="card">
+          <span class="accent" style="background:#B7C6B4"></span>
+          <div class="top"><span class="p" style="color:#7E8D80;background:#F2F5EF;border-color:#DDE5D8">P3</span><span>审核记录</span><span style="margin-left:auto">R14</span></div>
+          <div class="t">附件预览在 Safari 下空白</div>
+          <div class="m"><span>09-09 通过</span><span class="who"><span class="a">周</span></span></div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- 详情抽屉 -->
+  <aside class="drawer">
+    <div class="dr-h">
+      <div class="dr-top"><span class="p">P1</span><span>E-042</span><span>·</span><span>订单详情 / 元素</span><span class="x">✕</span></div>
+      <h3>审核失败后弹窗关闭，已填写的审核意见丢失</h3>
+      <div class="dr-meta"><span>待领取</span><span>·</span><span>创建 09:13</span><span>·</span><span>证据修订 R17</span><span>·</span><span>P1</span></div>
+    </div>
+
+    <div class="dr-body">
+      <div class="sec">
+        <div class="exp">
+          <div><div class="lb">EXPECTED</div><div class="quote">失败后留在弹窗、保留输入，并在弹窗内提示原因。</div></div>
+          <div><div class="lb">ACTUAL</div><div class="quote act">弹窗关闭、输入清空，列表页无提示。</div></div>
+        </div>
+      </div>
+
+      <div class="sec">
+        <div class="lb">证据 / 3</div>
+        <div class="thumbs">
+          <div class="th"><b>截图</b></div>
+          <div class="th dom"><b>DOM</b></div>
+          <div class="th vp"><b>视口</b></div>
+        </div>
+      </div>
+
+      <div class="sec">
+        <div class="lb">现场</div>
+        <div class="mini">
+          <div class="mnav"><b>商品运营</b><span>订单</span><span>商品</span><span>库存</span></div>
+          <div class="mbody">
+            <div class="mt">订单 SO-20261118-0427</div>
+            <div class="ms">杭州青野贸易 · 待审核</div>
+            <div class="mrow"><div class="mc">商品明细</div><div class="mc">审核信息</div></div>
+          </div>
+          <div class="dim"></div>
+          <div class="dlg">
+            <b>审核订单</b>
+            <div class="f">客户要求分两批发货…</div>
+            <div class="btn2"><span>取消</span><span class="s">提交审核</span></div>
+            <span class="pin" style="right:-10px;bottom:4px">01</span>
+          </div>
+          <div class="cap">R17 · 1440×900 · scroll 0</div>
+        </div>
+      </div>
+
+      <div class="sec">
+        <div class="lb">状态历史</div>
+        <div class="tl">
+          <div class="ev"><span class="tm">09:13</span><span class="dd"></span><span>周（评审者）创建标注，附 3 条证据</span></div>
+          <div class="ev"><span class="tm">09:20</span><span class="dd"></span><span>加入批次 R-024</span></div>
+          <div class="ev now"><span class="tm">09:35</span><span class="dd"></span><span>等待 AI 领取</span></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="dr-foot">
+      <span class="ghost">退回</span>
+      <span class="sp"></span>
+      <button class="btn">打开工作台</button>
+      <button class="btn primary">交给 AI</button>
+    </div>
+  </aside>
+</div>
+</body>
+</html>

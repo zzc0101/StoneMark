@@ -1,0 +1,148 @@
+{
+  "schemaVersion": 1,
+  "projectId": "stonemark-ui-design",
+  "name": "StoneMark 产品 UI 设计",
+  "entryPageId": "home.index",
+  "resourceRoots": [
+    "shared"
+  ],
+  "modules": [
+    {
+      "id": "mod-home",
+      "directory": "modules/01-首页与入口",
+      "pages": [
+        {
+          "id": "home.index",
+          "path": "home.html",
+          "name": "首页"
+        },
+        {
+          "id": "home.import",
+          "path": "import.html",
+          "name": "导入项目"
+        },
+        {
+          "id": "home.share-viewer",
+          "path": "share-viewer.html",
+          "name": "只读评审"
+        }
+      ]
+    },
+    {
+      "id": "mod-projects",
+      "directory": "modules/02-项目管理",
+      "pages": [
+        {
+          "id": "projects.list",
+          "path": "projects-list.html",
+          "name": "我的项目"
+        },
+        {
+          "id": "projects.manage",
+          "path": "projects-manage.html",
+          "name": "项目管理"
+        },
+        {
+          "id": "projects.templates",
+          "path": "projects-templates.html",
+          "name": "项目模板"
+        },
+        {
+          "id": "projects.trash",
+          "path": "projects-trash.html",
+          "name": "回收站"
+        }
+      ]
+    },
+    {
+      "id": "mod-workbench",
+      "directory": "modules/03-工作台与评审",
+      "pages": [
+        {
+          "id": "workbench.browse",
+          "path": "workbench.html",
+          "name": "工作台"
+        },
+        {
+          "id": "workbench.annotate",
+          "path": "annotate.html",
+          "name": "标注"
+        },
+        {
+          "id": "workbench.recording",
+          "path": "recording.html",
+          "name": "录制流程"
+        },
+        {
+          "id": "workbench.present",
+          "path": "present.html",
+          "name": "演示模式"
+        }
+      ]
+    },
+    {
+      "id": "mod-issues",
+      "directory": "modules/04-问题与验收",
+      "pages": [
+        {
+          "id": "issues.board",
+          "path": "board.html",
+          "name": "问题看板"
+        },
+        {
+          "id": "issues.detail",
+          "path": "issue-detail.html",
+          "name": "问题详情"
+        },
+        {
+          "id": "issues.compare",
+          "path": "compare.html",
+          "name": "验收对比"
+        }
+      ]
+    },
+    {
+      "id": "mod-flows",
+      "directory": "modules/05-流程与回放",
+      "pages": [
+        {
+          "id": "flows.index",
+          "path": "flows.html",
+          "name": "流程与回放"
+        }
+      ]
+    },
+    {
+      "id": "mod-handoff-delivery",
+      "directory": "modules/06-AI交接与交付",
+      "pages": [
+        {
+          "id": "handoff.index",
+          "path": "handoff.html",
+          "name": "交给 AI"
+        },
+        {
+          "id": "delivery.index",
+          "path": "delivery.html",
+          "name": "导出与评审包"
+        }
+      ]
+    },
+    {
+      "id": "mod-settings-states",
+      "directory": "modules/07-设置与状态",
+      "pages": [
+        {
+          "id": "settings.index",
+          "path": "settings.html",
+          "name": "设置与诊断"
+        },
+        {
+          "id": "states.index",
+          "path": "states.html",
+          "name": "状态与异常"
+        }
+      ]
+    }
+  ]
+}

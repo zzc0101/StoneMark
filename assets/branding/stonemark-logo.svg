@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="280" height="72" viewBox="0 0 280 72" fill="none" role="img" aria-labelledby="title desc">
+  <title id="title">StoneMark</title>
+  <desc id="desc">StoneMark wordmark with the StoneMark layered-stone symbol on a transparent background.</desc>
+  <g aria-hidden="true">
+    <path fill="#BB6443" d="M23.5 18.2 C21.8 12.6 29.8 5.2 41.2 2.4 C50.5 0.1 58.2 2.6 59.3 8.2 C60.4 13.9 52.8 21.1 41.0 23.6 C31.4 25.6 25.0 23.2 23.5 18.2 Z"/>
+    <path fill="#1F382C" d="M17.4 31.4 C20.4 28.8 39.0 24.8 54.6 23.8 C59.4 23.5 62.2 26.4 64.4 31.2 C66.0 34.7 66.0 37.9 63.8 41.3 C61.5 44.8 58.6 46.4 54.0 46.3 L16.2 44.6 C11.6 44.4 10.1 41.1 12.2 37.3 C13.5 34.9 15.4 33.1 17.4 31.4 Z"/>
+    <path fill="#1F382C" d="M16.5 47.4 C29.5 47.7 51.5 49.4 64.2 51.4 C68.0 52.0 70.1 54.0 71.8 57.6 C73.8 61.5 74.1 63.6 71.6 66.8 C69.4 69.5 67.2 70.3 62.6 70.4 L12.0 70.6 C6.5 70.6 2.1 66.8 2.0 62.1 C1.9 59.2 3.4 56.5 6.4 53.0 C9.8 49.0 12.4 47.3 16.5 47.4 Z"/>
+  </g>
+  <text x="88" y="49" fill="#1F382C" font-family="'Segoe UI', 'PingFang SC', 'Avenir Next', Arial, sans-serif" font-size="36" font-weight="700" letter-spacing="-0.8">StoneMark</text>
+</svg>

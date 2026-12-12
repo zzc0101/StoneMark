@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>石标 · StoneMark · 交给 AI</title>
+<link rel="stylesheet" href="../styles/app.css" />
+<style>
+  .banner{display:flex;align-items:center;gap:12px;padding:12px 14px;border:1px solid #EAD9B6;background:#FBF3E1;border-radius:10px;margin-bottom:14px;font-size:11.5px;color:#7A5C22}
+  .banner b{display:block;font-size:12px;color:#6B4E18;margin-bottom:2px}
+  .rowitem{display:flex;align-items:flex-start;gap:10px;padding:11px 0;border-bottom:1px solid var(--line)}
+  .rowitem:last-child{border-bottom:0}
+  .rowitem .idx{width:20px;height:20px;border-radius:50%;background:var(--paper-2);border:1px solid var(--line);display:grid;place-items:center;font-size:9px;color:var(--muted);flex:none;margin-top:1px}
+  .rowitem .body{flex:1;min-width:0}
+  .rowitem .t{font-size:11.5px;color:var(--ink);font-weight:500}
+  .rowitem .m{margin-top:3px;font-size:10px;color:var(--faint)}
+  .progress{height:5px;border-radius:3px;background:#EAE1D0;overflow:hidden;margin:8px 0 6px}
+  .progress i{display:block;height:100%;background:var(--clay);border-radius:3px}
+</style>
+</head>
+<body data-root="../../">
+<div class="app">
+  <div id="shell"></div>
+
+  <div class="page-head">
+    <div class="kicker">Handoff / 交给 AI</div>
+    <h1>这次交给了 AI 5 条问题</h1>
+    <div class="lead">AI 在同一个项目目录里改源文件，改完逐条回报。你可以关掉窗口去忙别的，回来再看结果。</div>
+    <div class="actions">
+      <a class="btn" href="../workspace/workbench.html">回到工作台</a>
+      <div class="grow"></div>
+      <button class="btn" data-modal="#stop">结束本次</button>
+      <button class="btn primary" data-toast="已打开 AI 对话">打开 AI 对话</button>
+    </div>
+  </div>
+
+  <div class="content">
+    <div class="banner">
+      <div class="grow">
+        <b>DSH 需要你确认一次文件写入权限</b>
+        它要修改订单详情、订单列表这两个页面。确认后才会开始改。
+      </div>
+      <button class="btn sm" data-toast="已允许本次写入">去确认</button>
+      <button class="btn sm ghost" data-toast="已跳过，AI 会在你确认前暂停">稍后</button>
+    </div>
+
+    <div class="grid" style="grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);align-items:start">
+      <div class="card pad">
+        <div class="section-title"><h2>逐条进度</h2><span class="count">1 已改好 · 1 处理中 · 3 排队</span></div>
+        <div class="rowitem">
+          <span class="idx">1</span>
+          <div class="body">
+            <div class="t">审核失败后弹窗关闭，已填写内容丢失</div>
+            <div class="m">刚交给 AI · 排在第一位</div>
+          </div>
+          <span class="status draft"><i></i>排队中</span>
+        </div>
+        <div class="rowitem">
+          <span class="idx">2</span>
+          <div class="body">
+            <div class="t">明细合计与状态栏金额相差一分钱</div>
+            <div class="m">DSH 正在改 · 已经开始 2 分钟</div>
+          </div>
+          <span class="status ai"><i></i>处理中</span>
+        </div>
+        <div class="rowitem">
+          <span class="idx">3</span>
+          <div class="body">
+            <div class="t">筛选条件重置后页码没有回到第一页</div>
+            <div class="m">10:12 改完 · 附了修改说明，等你验收</div>
+          </div>
+          <span class="status review"><i></i>已改好</span>
+        </div>
+        <div class="rowitem">
+          <span class="idx">4</span>
+          <div class="body">
+            <div class="t">归档按钮的二次确认文案与实际动作不一致</div>
+            <div class="m">刚交给 AI · 排在第三位</div>
+          </div>
+          <span class="status draft"><i></i>排队中</span>
+        </div>
+        <div class="rowitem">
+          <span class="idx">5</span>
+          <div class="body">
+            <div class="t">批量导出的文件名缺少批次号</div>
+            <div class="m">刚交给 AI · 排在第四位</div>
+          </div>
+          <span class="status draft"><i></i>排队中</span>
+        </div>
+      </div>
+
+      <div>
+        <div class="card pad" style="margin-bottom:12px">
+          <div class="row"><span style="font-size:12px;font-weight:600">DSH 正在处理</span><div class="grow"></div><span class="status done"><i></i>运行中</span></div>
+          <div class="progress"><i style="width:26%"></i></div>
+          <div style="font-size:10px;color:var(--faint)">1 / 5 已完成 · 今天的第 1 次交接</div>
+          <div style="margin-top:10px;font-size:11px;color:var(--muted)">它在你本机的项目目录里改文件，不需要把源码上传。</div>
+        </div>
+
+        <div class="card pad" style="margin-bottom:12px">
+          <div style="font-size:12px;font-weight:600">中途断开了怎么办</div>
+          <div class="sub" style="margin-top:4px">已经回报的不会丢。等 AI 退出后，你可以只处理剩下的问题，不会重复改已经改好的页面。</div>
+          <button class="btn sm" style="margin-top:10px" data-toast="已切到「继续剩余」：只处理还没开始的问题">继续剩余 3 条</button>
+        </div>
+
+        <div class="card pad">
+          <div style="font-size:12px;font-weight:600">改完之后</div>
+          <div class="sub" style="margin-top:4px">每条都有修改说明和截图，逐条点「通过」或「退回」。全部通过后可以导出给客户看。</div>
+          <a class="btn sm" style="margin-top:10px" href="../issues/board.html">去问题看板</a>
+        </div>
+      </div>
+    </div>
+
+    <div class="card pad" style="margin-top:14px">
+      <div class="section-title"><h2>这次交接的记录</h2></div>
+      <div class="tl">
+        <div class="ev"><span class="tm">09:35</span><span class="dd"></span><span class="txt">你把 5 条问题交给了 DSH</span></div>
+        <div class="ev"><span class="tm">09:36</span><span class="dd"></span><span class="txt">DSH 请求修改两个页面，等你确认权限</span></div>
+        <div class="ev"><span class="tm">09:52</span><span class="dd"></span><span class="txt">第 2 条开始处理</span></div>
+        <div class="ev now"><span class="tm">10:12</span><span class="dd"></span><span class="txt">第 3 条改完，等你验收</span></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="modal-mask" id="stop">
+  <div class="modal">
+    <div class="mh">结束本次交接？</div>
+    <div class="mb">
+      还有 3 条没开始。结束后它们会回到「待处理」，可以之后再交给 AI。
+    </div>
+    <div class="mf">
+      <button class="btn" data-close>继续等</button>
+      <button class="btn primary" onclick="App.toast('已结束本次，3 条回到待处理');document.getElementById('stop').classList.remove('show')">结束本次</button>
+    </div>
+  </div>
+</div>
+
+<script src="../js/app.js"></script>
+<script>App.mount({ nav: 'workbench' });</script>
+</body>
+</html>

@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>StoneMark · 布局 1 上下分栏</title>
+<style>
+  :root{
+    --paper:#F5EFE2; --paper-2:#FAF5EA; --card:#FFFDF8;
+    --ink:#1F382C; --ink-2:#3B5245; --muted:#7E8D80; --faint:#A9B3A6;
+    --line:#E4D8C2; --line-2:#D8C9AE;
+    --clay:#AD6341; --clay-deep:#8F4E31; --clay-soft:#F2DED1;
+    --sage:#93A794; --sage-soft:#E7EDE4;
+    --sans:"PingFang SC","Microsoft YaHei UI","Microsoft YaHei","Noto Sans SC",system-ui,sans-serif;
+    --serif:"Songti SC","Noto Serif SC","Source Han Serif SC","SimSun",Georgia,serif;
+    --mono:"Cascadia Mono",Consolas,"SF Mono",monospace;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%}
+  body{font-family:var(--sans);font-size:12.5px;color:var(--ink);background:var(--paper);-webkit-font-smoothing:antialiased;overflow:hidden;
+    background-image:radial-gradient(900px 500px at 10% -12%,#FBF6EA,rgba(251,246,234,0) 60%);}
+  .app{height:100vh;display:flex;flex-direction:column}
+
+  /* 顶栏 + 页面标签 */
+  .bar{height:44px;display:flex;align-items:center;gap:10px;padding:0 12px;border-bottom:1px solid var(--line);background:rgba(252,248,239,.8);backdrop-filter:blur(8px);flex:none}
+  .bar img{height:22px;display:block}
+  .proj{display:flex;align-items:center;gap:7px;height:26px;padding:0 9px;border-radius:8px;border:1px solid var(--line);background:var(--card);font-size:11.5px}
+  .proj .sq{width:11px;height:11px;border-radius:3px;background:var(--ink);opacity:.85}
+  .proj .cv{font-size:8px;color:var(--faint)}
+  .tabs{display:flex;align-items:center;gap:2px;margin-left:6px;height:100%}
+  .tab{display:flex;align-items:center;gap:7px;height:27px;padding:0 11px;border-radius:7px;font-size:11.5px;color:var(--ink-2);border:1px solid transparent}
+  .tab .x{font-size:9px;color:var(--faint)}
+  .tab.on{background:var(--card);border-color:var(--line);box-shadow:0 1px 2px rgba(31,56,44,.06);color:var(--ink);font-weight:600}
+  .tab.on::before{content:"";width:5px;height:5px;border-radius:50%;background:var(--clay)}
+  .tab.add{color:var(--faint);font-size:14px;padding:0 8px}
+  .grow{flex:1}
+  .seg{display:flex;padding:2px;border-radius:8px;background:#EDE4D3;border:1px solid #E2D5BC}
+  .seg span{padding:3px 11px;border-radius:6px;font-size:11.5px;color:var(--ink-2)}
+  .seg .on{background:var(--card);box-shadow:0 1px 3px -1px rgba(31,56,44,.3);font-weight:600;color:var(--ink)}
+  .rev{display:flex;align-items:center;gap:6px;height:24px;padding:0 8px;border-radius:7px;background:var(--sage-soft);border:1px solid #D6E0D2;font-family:var(--mono);font-size:10px;color:#3F5A47}
+  .rev i{width:5px;height:5px;border-radius:50%;background:#6E8C74}
+  .btn{height:28px;padding:0 11px;border-radius:8px;border:1px solid var(--line-2);background:var(--card);font:inherit;font-size:11.5px;color:var(--ink);cursor:pointer}
+  .btn.primary{background:linear-gradient(180deg,#B96C48,#A55837);border-color:#8F4B2C;color:#FFF9F1;font-weight:600;box-shadow:0 4px 12px -6px rgba(143,75,44,.9)}
+  .btn.primary .n{font-family:var(--mono);font-size:9.5px;background:rgba(255,255,255,.2);border-radius:4px;padding:0 4px;margin-left:5px}
+  .ava{width:26px;height:26px;border-radius:8px;background:var(--ink);color:#F5EFE2;display:grid;place-items:center;font-size:11px;font-weight:600}
+
+  /* 画布区 */
+  .stage{height:560px;flex:none;padding:8px 14px 0;display:flex;flex-direction:column;min-height:0}
+  .strip{height:30px;display:flex;align-items:center;gap:7px;padding:0 2px}
+  .nb{width:24px;height:24px;border-radius:6px;display:grid;place-items:center;color:var(--ink-2);font-size:11px;border:1px solid transparent}
+  .nb:hover{background:var(--card);border-color:var(--line)}
+  .url{flex:1;display:flex;align-items:center;gap:7px;height:24px;padding:0 9px;border-radius:6px;background:var(--card);border:1px solid var(--line);font-family:var(--mono);font-size:10px;color:#5C6F60;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .url .lk{width:5px;height:5px;border-radius:50%;background:#7E9A84;flex:none}
+  .url b{color:var(--clay-deep);font-weight:600}
+  .vps{display:flex;padding:2px;border-radius:6px;background:#EDE4D3;border:1px solid #E2D5BC;font-size:10px}
+  .vps span{padding:1px 7px;border-radius:4px;color:var(--ink-2)}
+  .vps .on{background:var(--card);font-weight:600;box-shadow:0 1px 2px rgba(31,56,44,.16)}
+  .zoom{font-family:var(--mono);font-size:10px;color:var(--muted);padding:0 4px}
+  .rec{display:flex;align-items:center;gap:5px;font-family:var(--mono);font-size:9px;color:var(--clay-deep);padding:0 5px}
+  .rec i{width:5px;height:5px;border-radius:50%;background:var(--clay)}
+
+  .browser{flex:1;min-height:0;position:relative;border-radius:12px 12px 0 0;background:#FFFEFB;border:1px solid #E7DCC8;border-bottom:0;box-shadow:0 -1px 0 #fff inset,0 18px 40px -30px rgba(31,56,44,.55);overflow:hidden}
+  .proto{height:100%;display:flex;flex-direction:column;font-size:12px;color:#2A3A31}
+  .pnav{height:42px;display:flex;align-items:center;gap:18px;padding:0 20px;border-bottom:1px solid #EFEBE1;background:#fff;flex:none}
+  .pbrand{font-weight:700;font-size:12.5px;color:#22352A}
+  .pnav a{font-size:11px;color:#6B7A6F}
+  .pnav a.on{color:#22352A;font-weight:600;position:relative}
+  .pnav a.on::after{content:"";position:absolute;left:0;right:0;bottom:-14px;height:2px;background:#22352A;border-radius:2px}
+  .pnav .rt{margin-left:auto;display:flex;gap:8px;align-items:center}
+  .tag{font-size:10px;padding:1px 6px;border-radius:4px;background:#F1EEE6;color:#6C7A70;border:1px solid #E7E3D8}
+  .tag.warn{background:#FBEDE3;border-color:#F0D6C3;color:#96522F}
+  .pbody{padding:14px 20px 16px;flex:1;min-height:0;overflow:hidden;display:flex;flex-direction:column}
+  .pcrumb{font-size:10px;color:#93A097}
+  .ptitle{font-family:var(--serif);font-size:21px;color:#1E3027;margin-top:4px}
+  .psub{display:flex;align-items:center;gap:8px;margin-top:5px;font-size:11px;color:#7C8B81}
+  .pgrid{display:grid;grid-template-columns:1.1fr 1fr 1fr;gap:12px;margin-top:12px;flex:1;min-height:0}
+  .cb{border:1px solid #EEEAE0;border-radius:9px;padding:10px 11px;background:#fff;display:flex;flex-direction:column}
+  .cb h4{font-size:10px;color:#8B978D;font-weight:600;letter-spacing:.04em;margin-bottom:6px}
+  .kv{display:flex;justify-content:space-between;padding:4px 0;font-size:11px;color:#4A5A50;border-bottom:1px dashed #F1EEE5}
+  .kv:last-child{border-bottom:0}
+  .kv span:last-child{font-family:var(--mono);font-size:10.5px;color:#8A978D}
+  .ln{display:flex;justify-content:space-between;font-size:10.5px;color:#6E7C72;padding:3px 0}
+  .ln b{color:#2A3A31;font-weight:600}
+  .pact{display:flex;justify-content:flex-end;gap:6px;margin-top:9px}
+  .mbtn{font:inherit;font-size:10.5px;padding:4px 10px;border-radius:6px;border:1px solid #E4DED2;background:#fff;color:#5A6A60}
+  .mbtn.solid{background:#243B2D;border-color:#1C3025;color:#F7F2E7;font-weight:600}
+  .pfoot{margin-top:auto;display:flex;align-items:center;gap:14px;padding-top:12px;border-top:1px solid #F0EDE4}
+  .sum{display:flex;align-items:baseline;gap:8px;font-size:10.5px;color:#8A978D;flex:none}
+  .sum b{font-family:var(--mono);font-size:18px;color:#1E3027;letter-spacing:-.01em}
+  .pnote{font-size:10.5px;color:#7C8B81;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+  .dim{position:absolute;inset:0;background:rgba(30,48,39,.1)}
+  .dialog{position:absolute;left:47%;top:50%;transform:translate(-50%,-50%);width:400px;background:#fff;border-radius:11px;border:1px solid #E7E2D6;box-shadow:0 24px 54px -24px rgba(20,40,30,.45);outline:1px solid rgba(173,99,65,.35);outline-offset:6px}
+  .dh{display:flex;justify-content:space-between;align-items:center;padding:11px 14px;border-bottom:1px solid #F0ECE2}
+  .dh b{font-size:12px;color:#22352A}
+  .dh .x{color:#A9B3A9;font-size:11px}
+  .db{padding:11px 14px 4px}
+  .db .hint{font-size:10px;color:#93A097;margin-bottom:5px}
+  .ta{border:1px solid #E5E0D4;border-radius:7px;padding:8px 9px;font-size:11px;color:#3D4E44;background:#FCFBF8;min-height:54px;line-height:1.6}
+  .rr{display:flex;gap:13px;margin:9px 0 3px;font-size:10.5px;color:#5C6C62}
+  .rr i{width:9px;height:9px;border-radius:50%;border:1.3px solid #C9CFC4;display:inline-block;vertical-align:-1px;margin-right:4px}
+  .rr .sel i{border-color:#2F4A3A;background:radial-gradient(circle,#2F4A3A 0 40%,transparent 45%)}
+  .df{display:flex;justify-content:flex-end;gap:7px;padding:9px 14px 12px}
+  .pin{position:absolute;width:22px;height:22px;border-radius:50%;background:var(--clay);color:#FFF7EF;display:grid;place-items:center;font-family:var(--mono);font-size:9.5px;font-weight:700;box-shadow:0 0 0 3px rgba(255,253,248,.9),0 5px 12px -5px rgba(143,75,44,.9)}
+
+  /* 拖动分隔 */
+  .split{height:12px;flex:none;display:flex;align-items:center;gap:10px;padding:0 16px;cursor:row-resize}
+  .split .grip{width:38px;height:3px;border-radius:3px;background:var(--line-2)}
+  .split .lb{font-family:var(--mono);font-size:8.5px;letter-spacing:.14em;color:var(--faint)}
+  .split .grow{flex:1}
+  .split .cv{font-size:9px;color:var(--faint)}
+
+  /* 底部工作台 */
+  .workbench{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1.18fr) minmax(0,1fr);border-top:1px solid var(--line);background:var(--paper-2)}
+  .editor{border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0;padding:12px 14px 10px;gap:9px}
+  .ehead{display:flex;align-items:center;gap:9px}
+  .dn{width:24px;height:24px;border-radius:50% 50% 48% 52%/50% 52% 48% 50%;background:var(--clay);color:#FFF7EF;display:grid;place-items:center;font-family:var(--mono);font-size:10px;font-weight:700;flex:none;box-shadow:0 4px 10px -5px rgba(143,75,44,.9)}
+  .etitle{font-size:12px;font-weight:600}
+  .etarget{font-family:var(--mono);font-size:9.5px;color:var(--faint)}
+  .chips{margin-left:auto;display:flex;gap:3px}
+  .chips span{font-size:10px;padding:2px 8px;border-radius:6px;color:var(--muted);border:1px solid transparent}
+  .chips .on{background:var(--card);border-color:var(--line);color:var(--ink);font-weight:600;box-shadow:0 1px 2px rgba(31,56,44,.06)}
+  .ebody{display:flex;gap:10px;flex:1;min-height:0}
+  .field{flex:1;display:flex;flex-direction:column;min-width:0}
+  .lb{font-size:9.5px;color:var(--faint);letter-spacing:.06em;margin-bottom:4px;font-family:var(--mono)}
+  .etext{border:1px solid var(--line);border-radius:9px;background:var(--card);padding:9px 11px;font-size:12.5px;line-height:1.75;color:var(--ink-2);box-shadow:0 1px 0 #fff inset;flex:1;min-height:96px;overflow:auto}
+  .evd{width:236px;display:flex;flex-direction:column;flex:none}
+  .evd-row{display:flex;gap:6px}
+  .th{flex:1;height:70px;border-radius:6px;border:1px solid var(--line-2);background:linear-gradient(135deg,#F3EADA,#E2D4BC);position:relative;overflow:hidden}
+  .th b{position:absolute;left:4px;bottom:3px;font-family:var(--mono);font-size:7.5px;color:#6B5B45;font-weight:500;letter-spacing:.04em}
+  .th.dom{background:linear-gradient(135deg,#EAF0E6,#D6E2D3)}
+  .th.dom b{color:#42594A}
+  .th.vp{background:linear-gradient(135deg,#EDE7F0,#DCD3E4)}
+  .th.vp b{color:#4F4560}
+  .evd .meta{font-family:var(--mono);font-size:8.5px;color:var(--faint);letter-spacing:.02em;margin-top:5px}
+  .evlink{font-size:10px;color:var(--clay-deep);margin-top:auto}
+  .einfo{display:flex;gap:18px;font-size:9.5px;color:var(--faint);font-family:var(--mono)}
+  .einfo b{color:var(--ink-2);font-weight:500;margin-right:5px;font-family:var(--sans)}
+  .efoot{display:flex;align-items:center;gap:8px;margin-top:auto}
+  .efoot .hint{font-size:10px;color:var(--faint);font-family:var(--mono)}
+  .efoot .sp{flex:1}
+  .ghost{font-size:11px;color:var(--ink-2);padding:5px 10px;border-radius:7px;border:1px solid transparent}
+  .ok{font-size:11.5px;background:var(--ink);color:#F7F2E7;padding:6px 13px;border-radius:8px;font-weight:600}
+
+  .queue{display:flex;flex-direction:column;min-height:0;padding:11px 12px 10px;gap:7px}
+  .qhead{display:flex;align-items:center;gap:7px}
+  .qhead .t{font-size:12px;font-weight:600}
+  .qhead .n{font-family:var(--mono);font-size:9px;color:var(--clay-deep);background:var(--clay-soft);border:1px solid #EAD0BF;border-radius:4px;padding:0 4px}
+  .qhead .r{margin-left:auto;font-size:9.5px;color:var(--faint);font-family:var(--mono)}
+  .filters{display:flex;gap:3px}
+  .filters span{font-size:10px;padding:2px 7px;border-radius:5px;color:var(--muted);border:1px solid var(--line);background:var(--card)}
+  .filters .on{background:var(--ink);color:#F6F1E6;font-weight:600;border-color:var(--ink)}
+  .qlist{flex:1;min-height:0;display:flex;flex-direction:column;gap:4px;overflow:hidden}
+  .qi{display:flex;align-items:center;gap:7px;padding:6px 8px;border-radius:8px;border:1px solid transparent}
+  .qi.on{background:var(--card);border-color:#DDBBA4;box-shadow:0 1px 2px rgba(31,56,44,.05)}
+  .qi .p{font-family:var(--mono);font-size:8.5px;color:#96522F;background:#FBEDE3;border:1px solid #F0D6C3;border-radius:3px;padding:0 3px;flex:none;height:14px;line-height:14px}
+  .qi .tt{font-size:11px;color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .qi.on .tt{color:var(--ink);font-weight:600}
+  .qi .s{margin-left:auto;font-size:9px;padding:0 5px;border-radius:4px;border:1px solid;font-family:var(--mono);flex:none}
+  .s.todo{color:#6A7B6F;border-color:#E0E7DD;background:#F3F6F2}
+  .s.doing{color:#8A5A22;border-color:#EFDDBB;background:#FBF0DC}
+  .s.ver{color:#3B5E7A;border-color:#D4E2EC;background:#EAF1F6}
+  .qfoot{display:flex;align-items:center;gap:8px;padding-top:7px;border-top:1px solid var(--line);font-family:var(--mono);font-size:9px;color:var(--faint)}
+  .qfoot .bar{width:70px;height:3px;background:#EAE1D0;border-radius:2px;overflow:hidden}
+  .qfoot .bar i{display:block;height:100%;width:60%;background:var(--clay);border-radius:2px}
+  .qfoot .sp{flex:1}
+</style>
+</head>
+<body>
+<div class="app">
+
+  <header class="bar">
+    <img src="../../branding/stonemark-logo.svg" alt="StoneMark" />
+    <div class="proj"><span class="sq"></span>商品运营原型<span class="cv">▾</span></div>
+    <div class="tabs">
+      <div class="tab">订单列表<span class="x">✕</span></div>
+      <div class="tab on">订单详情<span class="x">✕</span></div>
+      <div class="tab">审核记录<span class="x">✕</span></div>
+      <div class="tab add">＋</div>
+    </div>
+    <div class="grow"></div>
+    <div class="seg"><span>演示</span><span class="on">标注</span></div>
+    <div class="rev"><i></i>R18</div>
+    <button class="btn">系统浏览器</button>
+    <button class="btn primary">交给 AI<span class="n">05</span></button>
+    <div class="ava">周</div>
+  </header>
+
+  <!-- 上：画布 -->
+  <section class="stage">
+    <div class="strip">
+      <div class="nb">‹</div><div class="nb">›</div><div class="nb">↻</div>
+      <div class="url"><span class="lk"></span>stonemark.preview/orders.detail?scenario=<b>review-failure</b></div>
+      <div class="vps"><span class="on">1440</span><span>390</span></div>
+      <span class="zoom">100%</span>
+      <div class="rec"><i></i>REC 00:18</div>
+    </div>
+
+    <div class="browser">
+      <div class="proto">
+        <div class="pnav">
+          <div class="pbrand">商品运营</div>
+          <a class="on">订单</a><a>商品</a><a>库存</a><a>数据</a>
+          <div class="rt"><span class="tag">场景 · 审核失败</span><div style="width:20px;height:20px;border-radius:50%;background:#E8E4D9"></div></div>
+        </div>
+        <div class="pbody">
+          <div class="pcrumb">订单 / 订单详情</div>
+          <div class="ptitle">订单 SO-20261118-0427</div>
+          <div class="psub"><span>杭州青野贸易</span><span>·</span><span>下单 11-18 09:12</span><span class="tag warn">待审核</span></div>
+          <div class="pgrid">
+            <div class="cb">
+              <h4>商品明细</h4>
+              <div class="kv"><span>云纹陶瓷杯 · 米白</span><span>× 12</span></div>
+              <div class="kv"><span>亚麻桌旗 · 原色</span><span>× 6</span></div>
+              <div class="kv"><span>竹制餐盘 · 两件</span><span>× 2</span></div>
+              <div class="kv"><span>运费</span><span>¥ 0.00</span></div>
+              <div class="ln" style="margin-top:auto;padding-top:8px;border-top:1px solid #F0EDE4;font-size:9.5px;color:#A3AEA5">税率 13% · 含税价</div>
+            </div>
+            <div class="cb">
+              <h4>审核信息</h4>
+              <div class="ln"><span>提交人</span><b>李珂</b></div>
+              <div class="ln"><span>风控结果</span><b>正常</b></div>
+              <div class="ln"><span>上次审核</span><b>—</b></div>
+              <div class="ln"><span>状态</span><b>待审核</b></div>
+              <div class="pact" style="margin-top:auto"><button class="mbtn">暂存</button><button class="mbtn solid">审核</button></div>
+            </div>
+            <div class="cb">
+              <h4>操作记录</h4>
+              <div class="ln"><span>09:12 打开订单详情</span></div>
+              <div class="ln"><span>09:13 提交审核失败 500</span></div>
+              <div class="ln"><span>09:13 弹窗关闭，输入丢失</span></div>
+              <div class="ln"><span>09:15 返回订单列表</span></div>
+              <div class="ln" style="margin-top:auto;padding-top:8px;border-top:1px solid #F0EDE4;font-size:9.5px;color:#A3AEA5">关联证据 E-042 · 修订 R17</div>
+            </div>
+          </div>
+
+          <div class="pfoot">
+            <div class="sum"><span>合计</span><b>¥ 4,286.00</b></div>
+            <span class="pnote">备注：客户要求分两批发货，第二批 11-22 前发出，已与客户确认。</span>
+            <div class="pact" style="margin:0"><button class="mbtn">保存草稿</button><button class="mbtn solid">审核</button></div>
+          </div>
+        </div>
+
+        <div class="dim"></div>
+        <div class="dialog">
+          <div class="dh"><b>审核订单</b><span class="x">✕</span></div>
+          <div class="db">
+            <div class="hint">审核意见</div>
+            <div class="ta">客户要求分两批发货，第二批 11-22 前发出。已与客户确认。</div>
+            <div class="rr"><span class="sel"><i></i>通过</span><span><i></i>驳回</span><span><i></i>转交风控</span></div>
+          </div>
+          <div class="df"><button class="mbtn">取消</button><button class="mbtn solid">提交审核</button></div>
+          <div class="pin" style="right:-24px;bottom:10px">01</div>
+          <div class="pin" style="right:-24px;top:52px;width:18px;height:18px;font-size:8.5px">02</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <div class="split">
+    <span class="grip"></span>
+    <span class="lb">WORKBENCH · 标注工作台</span>
+    <span class="grow"></span>
+    <span class="cv">收起 ▾</span>
+  </div>
+
+  <!-- 下：工作台 -->
+  <section class="workbench">
+    <div class="editor">
+      <div class="ehead">
+        <span class="dn">01</span>
+        <div>
+          <div class="etitle">想怎么改</div>
+          <div class="etarget">元素 · button.submit · 订单详情</div>
+        </div>
+        <div class="chips"><span class="on">元素</span><span>文字</span><span>区域</span><span>整页</span></div>
+      </div>
+
+      <div class="ebody">
+        <div class="field">
+          <div class="lb">期望结果 / EXPECTED</div>
+          <div class="etext">提交失败时不要关闭弹窗，保留已填写的审核意见，并在弹窗内提示失败原因；用户可以直接重试。</div>
+        </div>
+        <div class="evd">
+          <div class="lb">证据 / EVIDENCE 3</div>
+          <div class="evd-row">
+            <div class="th"><b>截图</b></div>
+            <div class="th dom"><b>DOM</b></div>
+            <div class="th vp"><b>视口</b></div>
+          </div>
+          <div class="meta">R17 · 1440×900 · 滚动 0 · E-042</div>
+          <div class="evlink">查看原证据 →</div>
+        </div>
+      </div>
+
+      <div class="einfo">
+        <span><b>关联流程</b>审核失败复现 · 3 步</span>
+        <span><b>证据修订</b>R17</span>
+        <span><b>定位置信度</b>高</span>
+      </div>
+
+      <div class="efoot">
+        <span class="hint">⌘↩ 保存并继续标注</span>
+        <span class="sp"></span>
+        <span class="ghost">存为草稿</span>
+        <span class="ghost">再圈一处</span>
+        <span class="ok">加入本轮 · 5 项</span>
+      </div>
+    </div>
+
+    <div class="queue">
+      <div class="qhead"><span class="t">问题</span><span class="n">5</span><span class="r">待复验 2</span></div>
+      <div class="filters"><span class="on">全部</span><span>待领取 2</span><span>修改中 1</span><span>待复验 2</span></div>
+      <div class="qlist">
+        <div class="qi on"><span class="p">P1</span><span class="tt">审核失败后弹窗关闭，已填写内容丢失</span><span class="s todo">待领取</span></div>
+        <div class="qi"><span class="p">P2</span><span class="tt">明细合计与状态栏金额相差 ¥0.01</span><span class="s doing">修改中</span></div>
+        <div class="qi"><span class="p">P2</span><span class="tt">筛选重置后页码未回到第 1 页</span><span class="s ver">待复验</span></div>
+        <div class="qi"><span class="p">P3</span><span class="tt">归档按钮二次确认文案与实际动作不一致</span><span class="s todo">待领取</span></div>
+        <div class="qi"><span class="p">P3</span><span class="tt">批量导出文件名缺少批次号</span><span class="s todo">待领取</span></div>
+      </div>
+      <div class="qfoot">
+        <span>批次 R-024</span><span class="bar"><i></i></span><span>3/5 已回报</span>
+        <span class="sp"></span><span>交给 AI →</span>
+      </div>
+    </div>
+  </section>
+</div>
+</body>
+</html>

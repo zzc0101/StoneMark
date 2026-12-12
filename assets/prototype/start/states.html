@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>石标 · StoneMark · 状态与异常</title>
+<link rel="stylesheet" href="../styles/app.css" />
+</head>
+<body data-root="../../">
+<div class="app">
+  <div id="shell"></div>
+
+  <div class="page-head">
+    <div class="kicker">States / 状态与异常</div>
+    <h1>每一种“不对劲”，都说清发生了什么、下一步做什么</h1>
+    <div class="lead">这些界面最容易被漏掉，但用户真正卡住的时候就在这些页面里。原则：不出现错误码，给一个能点的下一步。</div>
+  </div>
+
+  <div class="content">
+    <div class="states">
+      <div class="statecard">
+        <div class="thumb2"><b>还没有项目</b><span>先从文件夹开始</span></div>
+        <div class="t">第一次打开</div>
+        <div class="d">还没有打开过项目。选一个 HTML 目录，或者在最近项目里继续。</div>
+        <div class="row"><a class="btn sm" href="import.html">打开项目</a><a class="btn sm ghost" href="home.html">看最近项目</a></div>
+      </div>
+
+      <div class="statecard">
+        <div class="thumb2"><b>这个目录不在了</b><span>可能被移动或改了名字</span></div>
+        <div class="t">项目找不到</div>
+        <div class="d">原来的目录被移动或重命名。重新选一次位置，评审记录和页面都会保留。</div>
+        <div class="row"><button class="btn sm" data-toast="请选择新的位置">重新定位</button><button class="btn sm ghost" data-toast="已从列表移除，文件没有动">移除记录</button></div>
+      </div>
+
+      <div class="statecard">
+        <div class="thumb2"><b>本机服务没有启动</b><span>评审记录暂时不能保存</span></div>
+        <div class="t">服务断开</div>
+        <div class="d">画布还能看，但标注和验收需要服务在运行。重启后会回到刚才的位置。</div>
+        <div class="row"><button class="btn sm" data-toast="正在重启服务…">重启服务</button><a class="btn sm ghost" href="../settings/settings.html">看诊断</a></div>
+      </div>
+
+      <div class="statecard">
+        <div class="thumb2"><b>有 2 个页面文件不见了</b><span>订单归档 / 审核导出</span></div>
+        <div class="t">页面缺失</div>
+        <div class="d">清单里登记过，但文件被删了。可以补回去，也可以从清单里去掉，历史记录会保留。</div>
+        <div class="row"><button class="btn sm" data-toast="已列出缺失的文件">查看缺失清单</button><button class="btn sm ghost" data-toast="已从清单移除，历史保留">从清单移除</button></div>
+      </div>
+
+      <div class="statecard">
+        <div class="thumb2"><b>AI 中途退出了</b><span>3 条已回报，2 条没开始</span></div>
+        <div class="t">交接中断</div>
+        <div class="d">已经回报的结果不会丢。确认原任务结束后，可以只处理剩下的两条。</div>
+        <div class="row"><a class="btn sm" href="../handoff/handoff.html">继续剩余</a><button class="btn sm ghost" data-toast="已结束本次交接">结束本次</button></div>
+      </div>
+
+      <div class="statecard">
+        <div class="thumb2"><b>有个接口被拦住了</b><span>https://api.example.com</span></div>
+        <div class="t">网络被拦截</div>
+        <div class="d">原型要访问的地址不在允许列表里。确实需要的话，加进白名单再刷新画布。</div>
+        <div class="row"><a class="btn sm" href="../settings/settings.html">去设置</a><button class="btn sm ghost" data-toast="已忽略这个请求，页面继续加载">忽略</button></div>
+      </div>
+    </div>
+
+    <div class="card pad" style="margin-top:16px;background:var(--paper-2)">
+      <div class="row" style="gap:10px">
+        <div style="font-size:11.5px;font-weight:600">统一的写法</div>
+        <div class="grow"></div>
+        <span class="chip">发生了什么</span>
+        <span class="chip">会影响什么</span>
+        <span class="chip">下一步做什么</span>
+      </div>
+      <div class="sub" style="margin-top:8px">错误提示里不出现端口、哈希、内部编号；技术细节收进「查看详情」，只有需要排查的人点开。</div>
+    </div>
+  </div>
+</div>
+
+<script src="../js/app.js"></script>
+<script>App.mount({ nav: '' });</script>
+</body>
+</html>

@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>石标 · StoneMark · 我的项目</title>
+<link rel="stylesheet" href="../styles/app.css" />
+</head>
+<body data-root="../../">
+<div class="app">
+  <div id="shell"></div>
+
+  <div class="page-head">
+    <div class="kicker">Projects / 项目</div>
+    <h1>我的项目</h1>
+    <div class="lead">每个项目对应一个本地目录。源码留在你的目录里，评审记录、截图和历史放在项目的 .stonemark 里，随时可以带走。</div>
+    <div class="actions">
+      <a class="btn primary" href="../start/import.html">导入项目</a>
+      <a class="btn" href="../start/import.html#tpl">从模板新建</a>
+      <button class="btn" data-toast="请选择备份文件">从备份恢复</button>
+    </div>
+  </div>
+
+  <div class="content">
+    <div class="toolbar2">
+      <div class="search">⌕ 搜索项目名或路径</div>
+      <span class="chip on">全部 3</span>
+      <span class="chip">最近打开</span>
+      <span class="chip">已归档 1</span>
+      <div class="grow"></div>
+      <a class="chip" href="trash.html">回收站 3</a>
+      <span class="chip">按最近打开 ▾</span>
+    </div>
+
+    <div class="projects">
+      <div class="pcard">
+        <a class="nm" href="manage.html"><span class="dot"></span>商品运营原型</a>
+        <div class="path">E:\work\commerce-demo</div>
+        <div class="meta">3 个模块 · 12 页 · 今天 10:12 打开</div>
+        <div class="row" style="gap:5px;flex-wrap:wrap">
+          <span class="status draft"><i></i>3 条待提交</span>
+          <span class="status ai"><i></i>1 条 AI 处理中</span>
+          <span class="status review"><i></i>1 条待验收</span>
+        </div>
+        <div class="acts">
+          <a class="btn sm primary" href="../workspace/workbench.html">打开画布</a>
+          <a class="btn sm" href="manage.html">项目管理</a>
+        </div>
+      </div>
+
+      <div class="pcard">
+        <a class="nm" href="manage.html"><span class="dot"></span>会员中心原型</a>
+        <div class="path">D:\work\member-center</div>
+        <div class="meta">2 个模块 · 8 页 · 昨天 16:40 打开</div>
+        <div class="row" style="gap:5px;flex-wrap:wrap">
+          <span class="status review"><i></i>2 条待验收</span>
+        </div>
+        <div class="acts">
+          <a class="btn sm primary" href="../workspace/workbench.html">打开画布</a>
+          <a class="btn sm" href="manage.html">项目管理</a>
+        </div>
+      </div>
+
+      <div class="pcard">
+        <a class="nm" href="manage.html"><span class="dot"></span>数据看板改版</a>
+        <div class="path">E:\work\dashboard</div>
+        <div class="meta">1 个模块 · 5 页 · 11 月 18 日打开</div>
+        <div class="row" style="gap:5px;flex-wrap:wrap">
+          <span class="status done"><i></i>已全部通过</span>
+        </div>
+        <div class="acts">
+          <a class="btn sm primary" href="../workspace/workbench.html">打开画布</a>
+          <a class="btn sm" href="manage.html">项目管理</a>
+        </div>
+      </div>
+    </div>
+
+    <div class="section-title" style="margin-top:26px"><h2>已归档</h2><span class="count">1</span></div>
+    <div class="card" style="padding:10px 12px;display:flex;align-items:center;gap:12px">
+      <div style="width:30px;height:30px;border-radius:8px;background:#EFE7D8;display:grid;place-items:center;font-size:11px;color:#8A7C63">旧</div>
+      <div class="grow">
+        <div style="font-size:12px;font-weight:600">旧版订单原型</div>
+        <div class="faint" style="font-size:10px">E:\work\legacy-orders · 10 月 28 日归档</div>
+      </div>
+      <button class="btn sm" data-toast="已恢复到项目列表">恢复</button>
+      <button class="btn sm ghost" data-modal="#del">删除</button>
+    </div>
+
+    <div class="card pad" style="margin-top:18px;background:var(--paper-2)">
+      <div style="font-size:11.5px;font-weight:600">项目里都存了什么</div>
+      <div class="sub" style="margin-top:5px;line-height:1.8">
+        你的 HTML、CSS、JS 始终在原来的目录里，石标不改它们的位置；评审记录、截图、流程和截图快照放在项目的 <span class="mono">.stonemark</span> 目录。
+        移动项目时把整个目录一起移走，重新定位一次就能继续用。
+      </div>
+    </div>
+
+    <div class="grid three" style="margin-top:14px">
+      <div class="card pad">
+        <div style="font-size:11.5px;font-weight:600">目录被移动了？</div>
+        <div class="sub" style="margin-top:4px">在项目管理里重新定位一次，问题和历史都还在。</div>
+        <a class="btn sm ghost" style="margin-top:8px;padding:0" href="manage.html">重新定位 →</a>
+      </div>
+      <div class="card pad">
+        <div style="font-size:11.5px;font-weight:600">想换电脑？</div>
+        <div class="sub" style="margin-top:4px">先导出备份，到新机器上恢复，项目和截图一起带走。</div>
+        <a class="btn sm ghost" style="margin-top:8px;padding:0" href="../settings/settings.html">备份与恢复 →</a>
+      </div>
+      <div class="card pad">
+        <div style="font-size:11.5px;font-weight:600">想多人一起评？</div>
+        <div class="sub" style="margin-top:4px">链接邀请和只读评审在后续版本开放，现在可以先导出评审包。</div>
+        <a class="btn sm ghost" style="margin-top:8px;padding:0" href="../delivery/export.html">导出评审包 →</a>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="modal-mask" id="del">
+  <div class="modal">
+    <div class="mh">删除这个项目？</div>
+    <div class="mb">删除只会移除这里的记录，不会动你目录里的源文件。删除后评审历史不能再恢复。</div>
+    <div class="mf">
+      <button class="btn" data-close>取消</button>
+      <button class="btn primary" onclick="App.toast('已删除记录，源文件没有动');document.getElementById('del').classList.remove('show')">删除记录</button>
+    </div>
+  </div>
+</div>
+
+<script src="../js/app.js"></script>
+<script>App.mount({ nav: 'projects' });</script>
+</body>
+</html>

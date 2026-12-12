@@ -1,0 +1,283 @@
+{
+  "run": "20261126-package-smoke",
+  "startedAt": "2026-12-03T16:14:37.003Z",
+  "status": "passed",
+  "packageExe": "E:\\ai-tool\\StoneMark\\.artifacts\\d01\\package\\StoneMark-win32-x64\\StoneMark.exe",
+  "evidenceDir": "E:\\ai-tool\\StoneMark\\docs\\verify\\package\\20261126-package-smoke",
+  "pipe": "\\\\.\\pipe\\stonemark-pkg-smoke-1796314477003-46c5d3",
+  "steps": [
+    {
+      "index": 0,
+      "name": "校验打包产物（StoneMark.exe、workspace-service、pipe helper、随包运行时）",
+      "passed": true,
+      "detail": {
+        "exeBytes": 250093056,
+        "pipeHelper": "stonemark-pipe-a399811d47f0a0cf-32408901b7c54900dbce2e36dd7dedee74c6d3d38c9625bdf4ad0d4d7721c493.exe",
+        "bundledNodeBytes": 93944648
+      },
+      "at": "2026-12-03T16:14:37.018Z"
+    },
+    {
+      "index": 1,
+      "name": "打开项目",
+      "passed": true,
+      "screenshot": "01-open-project.png",
+      "detail": {
+        "workspaceId": "ws-c61e3232-e3f0-48b6-8267-e3a61fd9add2",
+        "projectName": "订单验收样例 R18"
+      },
+      "at": "2026-12-03T16:14:41.642Z"
+    },
+    {
+      "index": 2,
+      "name": "工作台",
+      "passed": true,
+      "screenshot": "02-workbench.png",
+      "detail": {
+        "revisionId": "R1",
+        "pageId": "orders.list",
+        "pagePath": "modules/orders/list.html",
+        "composited": true,
+        "controls": {
+          "hasAllPages": true,
+          "hasViewport": true,
+          "hasScenario": true,
+          "hasRecord": true
+        }
+      },
+      "at": "2026-12-03T16:14:42.953Z"
+    },
+    {
+      "index": 3,
+      "name": "标注保存一条",
+      "passed": true,
+      "screenshot": "03-annotate.png",
+      "detail": {
+        "reviewId": "问题-f9d8d3f1-1f3c-4203-9a22-68f190f88726",
+        "candidate": "1. ◆ 石标 订单评审样例 · R18",
+        "pagePath": "modules/orders/list.html"
+      },
+      "at": "2026-12-03T16:14:43.718Z"
+    },
+    {
+      "index": 4,
+      "name": "看板",
+      "passed": true,
+      "screenshot": "04-board.png",
+      "detail": {
+        "status": "readyForReview",
+        "column": "待验收",
+        "reviewRevisionId": "R2",
+        "pagerHidden": true,
+        "noDragCopy": true
+      },
+      "at": "2026-12-03T16:14:45.036Z"
+    },
+    {
+      "index": 5,
+      "name": "详情",
+      "passed": true,
+      "screenshot": "05-issue-detail.png",
+      "detail": {
+        "reviewId": "问题-f9d8d3f1-1f3c-4203-9a22-68f190f88726",
+        "hasEvidenceImage": true,
+        "commentSaved": true
+      },
+      "at": "2026-12-03T16:14:45.755Z"
+    },
+    {
+      "index": 6,
+      "name": "对比通过",
+      "passed": true,
+      "screenshot": "06-compare.png",
+      "detail": {
+        "finalStatus": "passed",
+        "passedBoardScreenshot": "06b-compare-passed.png"
+      },
+      "at": "2026-12-03T16:14:46.738Z"
+    },
+    {
+      "index": 7,
+      "name": "演示全屏",
+      "passed": true,
+      "screenshot": "07-present-fullscreen.png",
+      "detail": {
+        "enteredFullscreen": true,
+        "exitedFullscreen": true,
+        "chromeUnoccluded": true,
+        "composited": true
+      },
+      "at": "2026-12-03T16:14:48.226Z"
+    },
+    {
+      "index": 8,
+      "name": "分享只读",
+      "passed": true,
+      "screenshot": "08-share-readonly.png",
+      "detail": {
+        "openedIn": "popup",
+        "readOnlyLabel": "只读评审",
+        "hasPreviewImage": true,
+        "publishedIssueCount": 1
+      },
+      "at": "2026-12-03T16:14:48.740Z"
+    },
+    {
+      "index": 9,
+      "name": "导出",
+      "passed": true,
+      "screenshot": "09-export.png",
+      "detail": {
+        "fileName": "StoneMark-smoke-export.zip",
+        "bytes": 37735639,
+        "openExportFolderVerified": true
+      },
+      "at": "2026-12-03T16:14:55.411Z"
+    },
+    {
+      "index": 10,
+      "name": "设置切深色",
+      "passed": true,
+      "screenshot": "10-settings-dark.png",
+      "detail": {
+        "theme": "dark",
+        "backgroundColor": "rgb(14, 24, 19)",
+        "persisted": "dark",
+        "aiTabScreenshot": "10b-settings-ai-dark.png",
+        "recordingCanvasVisible": true,
+        "recordingScreenshot": "10c-recording-dark.png",
+        "homeRealStats": true,
+        "homeDarkScreenshot": "10d-home-dark.png",
+        "archivedTabPresent": true
+      },
+      "at": "2026-12-03T16:14:57.238Z"
+    }
+  ],
+  "screenshots": [
+    {
+      "file": "01-open-project.png",
+      "bytes": 76054,
+      "width": 1424,
+      "height": 835,
+      "pngValid": true,
+      "composited": false
+    },
+    {
+      "file": "02-workbench.png",
+      "bytes": 122594,
+      "width": 1424,
+      "height": 835,
+      "pngValid": true,
+      "composited": true
+    },
+    {
+      "file": "03-annotate.png",
+      "bytes": 117612,
+      "width": 1424,
+      "height": 835,
+      "pngValid": true,
+      "composited": false
+    },
+    {
+      "file": "04-board.png",
+      "bytes": 57336,
+      "width": 1424,
+      "height": 835,
+      "pngValid": true,
+      "composited": false
+    },
+    {
+      "file": "05-issue-detail.png",
+      "bytes": 105995,
+      "width": 1424,
+      "height": 835,
+      "pngValid": true,
+      "composited": false
+    },
+    {
+      "file": "06-compare.png",
+      "bytes": 106428,
+      "width": 1424,
+      "height": 835,
+      "pngValid": true,
+      "composited": false
+    },
+    {
+      "file": "06b-compare-passed.png",
+      "bytes": 57058,
+      "width": 1424,
+      "height": 835,
+      "pngValid": true,
+      "composited": false
+    },
+    {
+      "file": "07-present-fullscreen.png",
+      "bytes": 189849,
+      "width": 2560,
+      "height": 1440,
+      "pngValid": true,
+      "composited": true
+    },
+    {
+      "file": "08-share-readonly.png",
+      "bytes": 65279,
+      "width": 1280,
+      "height": 840,
+      "pngValid": true,
+      "composited": false
+    },
+    {
+      "file": "09-export.png",
+      "bytes": 68048,
+      "width": 1424,
+      "height": 835,
+      "pngValid": true,
+      "composited": false
+    },
+    {
+      "file": "10-settings-dark.png",
+      "bytes": 57266,
+      "width": 1424,
+      "height": 835,
+      "pngValid": true,
+      "composited": false
+    },
+    {
+      "file": "10b-settings-ai-dark.png",
+      "bytes": 70971,
+      "width": 1424,
+      "height": 835,
+      "pngValid": true,
+      "composited": false
+    },
+    {
+      "file": "10c-recording-dark.png",
+      "bytes": 108470,
+      "width": 1424,
+      "height": 835,
+      "pngValid": true,
+      "composited": true
+    },
+    {
+      "file": "10d-home-dark.png",
+      "bytes": 83067,
+      "width": 1424,
+      "height": 835,
+      "pngValid": true,
+      "composited": false
+    }
+  ],
+  "serviceInstanceId": "stonemark-5580-1796314480293",
+  "workspaceId": "ws-c61e3232-e3f0-48b6-8267-e3a61fd9add2",
+  "revisions": {
+    "initial": "R1",
+    "updated": "R2"
+  },
+  "reviewId": "问题-f9d8d3f1-1f3c-4203-9a22-68f190f88726",
+  "batchId": "batch-549eff4e-f307-47ad-9a87-fef5410bb51e",
+  "exportZip": {
+    "path": "E:\\ai-tool\\StoneMark\\.artifacts\\d01\\package-smoke-run\\1796314477003-9f9835\\exports\\StoneMark-smoke-export.zip",
+    "bytes": 37735639
+  },
+  "finishedAt": "2026-12-03T16:14:57.239Z"
+}

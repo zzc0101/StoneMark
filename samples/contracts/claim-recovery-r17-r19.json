@@ -1,0 +1,108 @@
+{
+  "workspaceId": "orders-workspace",
+  "batchId": "batch-orders-r17",
+  "claim": {
+    "requestId": "claim-first-001",
+    "attemptId": "attempt-first-001",
+    "baseRevisionId": "R18",
+    "status": "active"
+  },
+  "items": [
+    {
+      "reviewId": "review-modal",
+      "evidenceId": "evidence-r17-modal",
+      "evidenceRevisionId": "R17",
+      "targetRevisionId": "R17",
+      "pageId": "orders.detail",
+      "locator": { "stonemarkId": "review.dialog" }
+    },
+    {
+      "reviewId": "review-old-target",
+      "evidenceId": "evidence-r17-old",
+      "evidenceRevisionId": "R17",
+      "targetRevisionId": "R17",
+      "pageId": "orders.detail",
+      "locator": { "stonemarkId": "review.submit" }
+    }
+  ],
+  "fixedChanges": [
+    { "path": "modules/orders/review/detail.html", "state": "present", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+    { "path": "shared/old-dialog.js", "state": "deleted" }
+  ],
+  "observedRevisions": [
+    {
+      "revisionId": "R18",
+      "files": [
+        { "path": "modules/orders/review/detail.html", "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" },
+        { "path": "shared/old-dialog.js", "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc" }
+      ]
+    },
+    {
+      "revisionId": "R19",
+      "files": [
+        { "path": "modules/orders/review/detail.html", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
+      ]
+    }
+  ],
+  "reports": [
+    {
+      "reviewId": "review-modal",
+      "result": "fixed",
+      "targetCheck": {
+        "checkedRevisionId": "R18",
+        "evidenceRevisionId": "R17",
+        "targetRevisionId": "R17",
+        "outcome": "manuallyConfirmed",
+        "rationale": "用户在 R18 确认页面移动后的同一弹窗目标"
+      },
+      "note": "修复失败后关闭弹窗的问题",
+      "retestMethod": "在审核失败场景输入原因并提交，检查弹窗和输入值",
+      "changes": [
+        { "path": "modules/orders/review/detail.html", "state": "present", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+        { "path": "shared/old-dialog.js", "state": "deleted" }
+      ]
+    },
+    {
+      "reviewId": "review-old-target",
+      "result": "needsRelocation",
+      "reason": "ambiguous",
+      "evidenceRevisionId": "R17",
+      "note": "原按钮在新修订出现两个候选，保留 R17 原证据并等待重新定位"
+    }
+  ],
+  "acceptedSubmit": {
+    "workspaceId": "orders-workspace",
+    "batchId": "batch-orders-r17",
+    "attemptId": "attempt-first-001",
+    "requestId": "submit-request-001",
+    "items": [],
+    "finishAttempt": true
+  },
+  "continuation": {
+    "claimRequestId": "claim-continue-002",
+    "attemptId": "attempt-continue-002",
+    "baseRevisionId": "R19",
+    "itemIds": ["review-old-target", "review-pending"],
+    "confirmedTargetRevisionId": "R19"
+  },
+  "relocationBeforeConfirmation": {
+    "reviewId": "review-old-target",
+    "status": "needsRelocation",
+    "evidenceId": "evidence-r17-old",
+    "evidenceRevisionId": "R17",
+    "targetRevisionId": "R17"
+  },
+  "relocationAfterConfirmation": {
+    "reviewId": "review-old-target",
+    "status": "pending",
+    "evidenceId": "evidence-r17-old",
+    "evidenceRevisionId": "R17",
+    "targetRevisionId": "R19"
+  },
+  "progress": [
+    { "reviewId": "review-modal", "status": "linked", "evidenceId": "evidence-r17-modal", "evidenceRevisionId": "R17", "targetRevisionId": "R17", "linkedRevisionId": "R19" },
+    { "reviewId": "review-old-target", "status": "pending", "evidenceId": "evidence-r17-old", "evidenceRevisionId": "R17", "targetRevisionId": "R19" },
+    { "reviewId": "review-pending", "status": "pending", "evidenceId": "evidence-r17-pending", "evidenceRevisionId": "R17", "targetRevisionId": "R17" },
+    { "reviewId": "review-waiting", "status": "waitingRevision", "evidenceId": "evidence-r17-waiting", "evidenceRevisionId": "R17", "targetRevisionId": "R18" }
+  ]
+}

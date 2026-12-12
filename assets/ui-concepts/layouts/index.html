@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>StoneMark · 布局方向对比</title>
+<style>
+  :root{
+    --paper:#F4F1E8; --card:#FFFDF8; --ink:#1F382C; --ink-2:#3C5346; --muted:#7E8D80; --faint:#A7B2A5;
+    --line:#E2D8C4; --clay:#AD6341; --sage:#E7EDE3;
+    --sans:"PingFang SC","Microsoft YaHei UI","Microsoft YaHei","Noto Sans SC",system-ui,sans-serif;
+    --serif:"Songti SC","Noto Serif SC","Source Han Serif SC","SimSun",Georgia,serif;
+    --mono:"Cascadia Mono","SF Mono",Consolas,monospace;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:var(--paper);color:var(--ink);font-family:var(--sans);font-size:13px;line-height:1.7;-webkit-font-smoothing:antialiased;
+    background-image:radial-gradient(1100px 540px at 8% -8%,#FBF7EC,rgba(251,247,236,0) 60%),
+                     radial-gradient(900px 500px at 100% 100%,#EFE7D5,rgba(239,231,213,0) 62%);}
+  .wrap{max-width:1180px;margin:0 auto;padding:44px 32px 72px}
+  header.top{display:flex;align-items:flex-end;gap:20px;padding-bottom:22px;border-bottom:1px solid var(--line)}
+  header.top img{height:38px;display:block}
+  .head-meta{margin-left:auto;text-align:right;font-family:var(--mono);font-size:10px;letter-spacing:.12em;color:var(--faint);line-height:1.9}
+  .kicker{font-family:var(--mono);font-size:10px;letter-spacing:.2em;color:var(--clay);margin-bottom:10px}
+  h1{font-family:var(--serif);font-size:34px;letter-spacing:.02em;font-weight:600;line-height:1.25}
+  .lead{max-width:790px;margin-top:12px;color:var(--ink-2);font-size:13.5px}
+  .lead b{color:var(--ink)}
+  .axis{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:26px 0 4px}
+  .ax{border:1px solid var(--line);background:rgba(255,253,248,.72);padding:14px 16px}
+  .ax .k{font-family:var(--mono);font-size:9.5px;letter-spacing:.16em;color:var(--faint)}
+  .ax h4{font-size:13.5px;font-weight:600;margin:5px 0 5px}
+  .ax p{font-size:12px;color:var(--muted);line-height:1.65}
+  .ax .files{font-family:var(--mono);font-size:10px;color:var(--faint);margin-top:8px}
+  .ax .files a{color:var(--clay);text-decoration:none}
+
+  section.dir{margin-top:42px;border-top:1px solid var(--line);padding-top:22px}
+  .dir-head{display:flex;align-items:baseline;gap:12px;margin-bottom:14px}
+  .dir-no{font-family:var(--mono);font-size:11px;color:var(--clay);letter-spacing:.12em}
+  .dir-head h2{font-family:var(--serif);font-size:24px;font-weight:600;letter-spacing:.02em}
+  .dir-head .en{font-family:var(--mono);font-size:10px;letter-spacing:.16em;color:var(--faint);text-transform:uppercase}
+  .dir-head .tags{margin-left:auto;display:flex;gap:6px}
+  .tag{font-size:11px;color:var(--ink-2);border:1px solid var(--line);background:rgba(255,253,248,.8);padding:1px 8px}
+  .dir-body{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:22px;align-items:start}
+  .shot{position:relative;border:1px solid var(--line);background:#fff;overflow:hidden;box-shadow:0 24px 44px -32px rgba(31,56,44,.6)}
+  .shot .view{position:relative;width:100%;padding-top:62.5%;overflow:hidden}
+  .shot img{position:absolute;left:0;top:0;width:100%}
+  .shot .open{position:absolute;right:8px;bottom:8px;font-family:var(--mono);font-size:9.5px;letter-spacing:.1em;
+    background:rgba(31,56,44,.86);color:#F6F1E6;padding:4px 8px;text-decoration:none}
+  .shot .open:hover{background:var(--clay)}
+  .side h3{font-size:13px;font-weight:600}
+  .side p{font-size:12.5px;color:var(--ink-2);margin-top:6px}
+  .anat{margin-top:14px;border-top:1px solid var(--line)}
+  .anat div{display:flex;gap:10px;padding:6px 0;border-bottom:1px dotted rgba(31,56,44,.14);font-size:11.5px}
+  .anat .k{font-family:var(--mono);font-size:9px;letter-spacing:.08em;color:var(--faint);min-width:62px;padding-top:3px}
+  .anat .v{color:var(--ink-2)}
+  .tradeoff{margin-top:14px;padding:11px 12px;background:rgba(31,56,44,.045);border-left:2px solid var(--clay);font-size:11.5px;color:var(--ink-2)}
+  .tradeoff b{color:var(--ink)}
+
+  table.cmp{width:100%;border-collapse:collapse;margin-top:34px;font-size:11.5px}
+  table.cmp th,table.cmp td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+  table.cmp thead th{font-family:var(--mono);font-size:9px;letter-spacing:.14em;color:var(--faint);font-weight:500;border-bottom:1px solid var(--ink)}
+  table.cmp td:first-child{font-family:var(--mono);font-size:9px;letter-spacing:.08em;color:var(--faint);width:104px;padding-top:11px}
+  table.cmp td b{color:var(--ink)}
+
+  .rec{margin-top:36px;border:1px solid var(--line);background:var(--card);padding:22px 24px}
+  .rec h2{font-family:var(--serif);font-size:20px;font-weight:600}
+  .rec p{font-size:12.5px;color:var(--ink-2);margin-top:8px}
+  .rec .note{font-size:11.5px;color:var(--muted);margin-top:10px;line-height:1.9;font-family:var(--mono)}
+  footer{margin-top:32px;padding-top:16px;border-top:1px solid var(--line);display:flex;justify-content:space-between;
+    font-family:var(--mono);font-size:9.5px;letter-spacing:.1em;color:var(--faint)}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header class="top">
+    <img src="../../branding/stonemark-logo.svg" alt="StoneMark" />
+    <div class="head-meta">
+      LAYOUT DIRECTIONS · 2026-11-20<br />
+      SAME SKIN · SAME SCENARIO · DIFFERENT IA
+    </div>
+  </header>
+
+  <div style="margin-top:26px">
+    <div class="kicker">LAYOUT / 布局方向</div>
+    <h1>换个结构，不只是换个颜色</h1>
+    <p class="lead">
+      这三份稿子<b>皮肤完全一样</b>（同一套品牌色、字体、控件），<b>场景与数据也完全一样</b>（订单审核失败）。
+      唯一变化的是信息架构：画布占多少、项目树在哪、问题栏在哪、标注编辑器是浮层还是底座、默认先看到什么。
+      之前的 A/B/C 是“皮肤”，放在 <a href="../skins" style="color:var(--clay)">skins/</a> 作为视觉参考；这一组是“布局”。
+    </p>
+  </div>
+
+  <div class="axis">
+    <div class="ax">
+      <div class="k">AXIS 01 / 主题</div>
+      <h4>同一布局下的皮肤</h4>
+      <p>浅色纸感、深色仪器、校样批注三种质感。适合做成产品里的“主题”开关，随环境或偏好切换。</p>
+      <div class="files">skins/skin-a-warm.png · skin-b-dark.png · skin-c-proof.png</div>
+    </div>
+    <div class="ax">
+      <div class="k">AXIS 02 / 布局</div>
+      <h4>同一皮肤下的结构</h4>
+      <p>下面三套。决定用户先看画布、先看问题、还是先看队列，以及标注时手放在哪里。</p>
+      <div class="files">本页 · l1 / l2 / l3</div>
+    </div>
+  </div>
+
+  <!-- L1 -->
+  <section class="dir">
+    <div class="dir-head">
+      <span class="dir-no">L1</span>
+      <h2>上下分栏 · 画布在上，工作台在下</h2>
+      <span class="en">Canvas over Workbench</span>
+      <span class="tags"><span class="tag">画布优先</span><span class="tag">沉浸</span><span class="tag">标注即编辑</span></span>
+    </div>
+    <div class="dir-body">
+      <div class="shot">
+        <div class="view"><img src="previews/l1.png" alt="布局 1" /></div>
+        <a class="open" href="l1-canvas-workbench.html">打开全屏稿 →</a>
+      </div>
+      <div class="side">
+        <h3>像剪辑软件：上面是画面，下面是操作台</h3>
+        <p>画布占 60% 高度、横向铺满，页面用标签页切换而不是项目树；项目树与流程收进抽屉。底部工作台左边是标注编辑器（目标、期望、证据、动作），右边是同屏的问题队列，两者永远同时可见。</p>
+        <div class="anat">
+          <div><span class="k">画布</span><span class="v">60% 高度 · 全宽</span></div>
+          <div><span class="k">项目树</span><span class="v">收进抽屉，顶部用页面标签</span></div>
+          <div><span class="k">问题栏</span><span class="v">底部工作台右侧</span></div>
+          <div><span class="k">标注编辑</span><span class="v">底部工作台左侧，边看边写</span></div>
+        </div>
+        <div class="tradeoff"><b>取舍：</b>标注时视线不用在左右栏之间跳，画布也最大；代价是纵向空间被切掉一半，高页面要滚动，页面树变成二级入口。</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- L2 -->
+  <section class="dir">
+    <div class="dir-head">
+      <span class="dir-no">L2</span>
+      <h2>左右分栏 · 问题在前，画布在后</h2>
+      <span class="en">Review First</span>
+      <span class="tags"><span class="tag">逐条处理</span><span class="tag">证据对照</span><span class="tag">高效收敛</span></span>
+    </div>
+    <div class="dir-body">
+      <div class="shot">
+        <div class="view"><img src="previews/l2.png" alt="布局 2" /></div>
+        <a class="open" href="l2-review-split.html">打开全屏稿 →</a>
+      </div>
+      <div class="side">
+        <h3>像代码评审：左边是清单，右边是现场</h3>
+        <p>左栏比画布更宽，问题按队列展开——选中一条就地展开期望/实际、证据与动作；右侧画布是“证据现场”，标注点、修订号、回放步骤都跟着当前问题走。项目树不常驻，靠顶部面包屑切换。</p>
+        <div class="anat">
+          <div><span class="k">画布</span><span class="v">48% 宽 · 证据预览器</span></div>
+          <div><span class="k">项目树</span><span class="v">不常驻，顶部面包屑</span></div>
+          <div><span class="k">问题栏</span><span class="v">左主栏，行内展开</span></div>
+          <div><span class="k">标注编辑</span><span class="v">问题行内的详情区</span></div>
+        </div>
+        <div class="tradeoff"><b>取舍：</b>最适合“一堆问题要逐条过”的场景，AI 回报后复验效率最高；代价是不适合“先随便玩玩找问题”的自由探索，画布偏小。</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- L3 -->
+  <section class="dir">
+    <div class="dir-head">
+      <span class="dir-no">L3</span>
+      <h2>看板 + 抽屉 · 队列驱动</h2>
+      <span class="en">Board &amp; Drawer</span>
+      <span class="tags"><span class="tag">状态一目了然</span><span class="tag">批量分派</span><span class="tag">管理视角</span></span>
+    </div>
+    <div class="dir-body">
+      <div class="shot">
+        <div class="view"><img src="previews/l3.png" alt="布局 3" /></div>
+        <a class="open" href="l3-board-drawer.html">打开全屏稿 →</a>
+      </div>
+      <div class="side">
+        <h3>像 issue 看板：先进队列，再进现场</h3>
+        <p>默认页是四列看板（待领取 / 修改中 / 待复验 / 已通过），卡片直接体现负责人、证据数与修订。点卡片从右侧推出详情抽屉，里面有期望、证据、现场缩略图、状态历史，再一键“打开工作台”。</p>
+        <div class="anat">
+          <div><span class="k">画布</span><span class="v">不在首屏，抽屉内缩略</span></div>
+          <div><span class="k">项目树</span><span class="v">首页无，进入工作台后才有</span></div>
+          <div><span class="k">问题栏</span><span class="v">首屏就是问题本体</span></div>
+          <div><span class="k">标注编辑</span><span class="v">工作台内完成</span></div>
+        </div>
+        <div class="tradeoff"><b>取舍：</b>多人协作和交接最清楚，适合每天先“分派与收尾”；代价是发现问题的动线变长，标注前要先进入工作台。</div>
+      </div>
+    </div>
+  </section>
+
+  <table class="cmp">
+    <thead>
+      <tr><th></th><th>L1 上下分栏</th><th>L2 左右分栏</th><th>L3 看板与抽屉</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>首屏主角</td><td><b>画布</b></td><td><b>问题队列</b></td><td><b>状态看板</b></td></tr>
+      <tr><td>画布占比</td><td>高度 60%，全宽</td><td>宽度 48%</td><td>不在首屏</td></tr>
+      <tr><td>项目树</td><td>抽屉 + 顶部页面标签</td><td>顶部面包屑</td><td>进入工作台后</td></tr>
+      <tr><td>标注入口</td><td>底部坞，边看边写</td><td>问题行内展开</td><td>工作台内</td></tr>
+      <tr><td>适合节奏</td><td>发现 → 标注 → 再发现</td><td>逐条复验 / 收敛</td><td>分派 → 跟踪 → 收尾</td></tr>
+      <tr><td>主要风险</td><td>纵向空间紧、树被藏</td><td>画布小、探索弱</td><td>发现动线长、首屏无画面</td></tr>
+    </tbody>
+  </table>
+
+  <div class="rec">
+    <h2>怎么选</h2>
+    <p>如果产品是“评审者本人在电脑前边点边标”，选 <b>L1</b>：画布最大、标注不打断动作，最贴合你文档里“演示与标注切换沿用当前会话”的写法。<br />
+    如果核心价值是“AI 改完，人快速逐条验收”，选 <b>L2</b>：问题与证据同屏，复验最快。<br />
+    如果团队里还有“分派、跟踪、周会过进度”的角色，选 <b>L3</b>，但建议它作为“看板视图”，而不是唯一主界面。</p>
+    <p class="note">也可以组合：L1 作为主工作台 + L3 作为问题清单视图（同一数据，两种视图）。这只是布局；主题皮肤另外定。</p>
+  </div>
+
+  <footer>
+    <span>STONEMARK · LAYOUT CONCEPTS · 1440×900</span>
+    <span>3 STRUCTURES · ONE SKIN · LOGO LOCKED</span>
+  </footer>
+</div>
+</body>
+</html>

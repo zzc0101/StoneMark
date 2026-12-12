@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>标注 · 石标 StoneMark</title>
+  <link rel="stylesheet" href="../../shared/styles/app.css">
+  <link rel="stylesheet" href="../../shared/styles/shell.css">
+  <link rel="stylesheet" href="../../shared/styles/workbench.css">
+  <link rel="stylesheet" href="../../shared/styles/issues.css">
+  <link rel="stylesheet" href="../../shared/styles/projects.css">
+  <link rel="stylesheet" href="../../shared/styles/flows.css">
+  <link rel="stylesheet" href="../../shared/styles/handoff.css">
+  <link rel="stylesheet" href="../../shared/styles/delivery.css">
+  <link rel="stylesheet" href="../../shared/styles/viewer.css">
+  <link rel="stylesheet" href="../../shared/styles/settings.css">
+  <link rel="stylesheet" href="../../shared/styles/quality.css">
+  <link rel="stylesheet" href="../../shared/styles/ui-design.css">
+</head>
+<body class="c-product-mode">
+  <div class="c-ui c-canvas-route" data-theme="light">
+    <div class="c-app">
+      <aside class="c-sidebar" aria-label="主侧栏" data-stonemark-id="sidebar">
+        <div class="c-sidebar-head">
+          <a class="c-brand" href="../01-首页与入口/home.html" aria-label="石标 StoneMark 首页" title="石标 StoneMark 首页" data-stonemark-id="brand-logo">
+            <svg class="c-brand-mark" viewBox="0 0 76 72" fill="none" aria-hidden="true">
+              <path class="c-brand-stone-top" d="M23.5 18.2 C21.8 12.6 29.8 5.2 41.2 2.4 C50.5 0.1 58.2 2.6 59.3 8.2 C60.4 13.9 52.8 21.1 41.0 23.6 C31.4 25.6 25.0 23.2 23.5 18.2 Z"/>
+              <path class="c-brand-stone-base" d="M17.4 31.4 C20.4 28.8 39.0 24.8 54.6 23.8 C59.4 23.5 62.2 26.4 64.4 31.2 C66.0 34.7 66.0 37.9 63.8 41.3 C61.5 44.8 58.6 46.4 54.0 46.3 L16.2 44.6 C11.6 44.4 10.1 41.1 12.2 37.3 C13.5 34.9 15.4 33.1 17.4 31.4 Z"/>
+              <path class="c-brand-stone-base" d="M16.5 47.4 C29.5 47.7 51.5 49.4 64.2 51.4 C68.0 52.0 70.1 54.0 71.8 57.6 C73.8 61.5 74.1 63.6 71.6 66.8 C69.4 69.5 67.2 70.3 62.6 70.4 L12.0 70.6 C6.5 70.6 2.1 66.8 2.0 62.1 C1.9 59.2 3.4 56.5 6.4 53.0 C9.8 49.0 12.4 47.3 16.5 47.4 Z"/>
+            </svg>
+            <span class="c-brand-wordmark">StoneMark</span>
+          </a>
+          <button class="c-sidebar-toggle" type="button" data-sidebar-toggle aria-expanded="true" aria-label="收起侧边栏" title="收起侧边栏" data-stonemark-id="sidebar-toggle">
+            <svg class="c-sidebar-toggle-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="2" y="2.5" width="12" height="11" rx="2"/>
+              <path d="M6 2.5v11"/>
+            </svg>
+          </button>
+        </div>
+
+        <div class="c-sidebar-search">
+          <button class="c-cmdk-btn" type="button" data-search aria-label="全局搜索" title="全局搜索 (Ctrl+K)" data-toast="快捷键 Ctrl+K 可全局搜索页面与问题" data-stonemark-id="topbar-search">
+            <svg class="c-cmdk-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="7.2" cy="7.2" r="4.7"/>
+              <path d="m10.8 10.8 2.8 2.8"/>
+            </svg>
+            <span class="c-cmdk-label">搜索</span>
+            <kbd>Ctrl+K</kbd>
+          </button>
+        </div>
+
+        <nav class="c-mainnav c-sidebar-nav" aria-label="主导航" data-stonemark-id="main-nav">
+          <a href="../02-项目管理/projects-list.html" title="项目">
+            <svg class="c-nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M2.2 4.5a1.3 1.3 0 0 1 1.3-1.3h2.9l1.3 1.4h4.8a1.3 1.3 0 0 1 1.3 1.3v5.6a1.3 1.3 0 0 1-1.3 1.3H3.5a1.3 1.3 0 0 1-1.3-1.3V4.5Z"/>
+            </svg>
+            <span>项目</span>
+          </a>
+          <a class="c-on" aria-current="page" href="./workbench.html" title="工作台">
+            <svg class="c-nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="2" y="2.5" width="12" height="11" rx="1.5"/>
+              <path d="M2 6h12M6.2 6v7.5"/>
+            </svg>
+            <span>工作台</span>
+          </a>
+          <a href="../04-问题与验收/board.html" title="问题看板">
+            <svg class="c-nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="2" y="2.5" width="3.2" height="10.5" rx="0.9"/>
+              <rect x="6.4" y="2.5" width="3.2" height="7.2" rx="0.9"/>
+              <rect x="10.8" y="2.5" width="3.2" height="9" rx="0.9"/>
+            </svg>
+            <span>问题看板</span>
+          </a>
+          <a href="../05-流程与回放/flows.html" title="流程">
+            <svg class="c-nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="4" cy="4" r="1.7"/>
+              <circle cx="12" cy="8" r="1.7"/>
+              <circle cx="4" cy="12" r="1.7"/>
+              <path d="M5.7 4.6 10.3 7.2M5.7 11.4 10.3 8.8"/>
+            </svg>
+            <span>流程</span>
+          </a>
+          <a href="../06-AI交接与交付/delivery.html" title="交付">
+            <svg class="c-nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M8 2.2 13.4 5v6L8 13.8 2.6 11V5L8 2.2Z"/>
+              <path d="M2.6 5 8 7.8 13.4 5M8 7.8v6"/>
+            </svg>
+            <span>交付</span>
+          </a>
+        </nav>
+
+        <div class="c-sidebar-foot">
+          <nav class="c-sidebar-nav-secondary" aria-label="系统导航">
+            <a href="../07-设置与状态/settings.html" title="设置">
+              <svg class="c-nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/>
+                <circle cx="5.5" cy="4.5" r="1.4" fill="var(--card)"/>
+                <circle cx="10.5" cy="8" r="1.4" fill="var(--card)"/>
+                <circle cx="6.8" cy="11.5" r="1.4" fill="var(--card)"/>
+              </svg>
+              <span>设置</span>
+            </a>
+          </nav>
+
+          <div class="c-sidebar-utils">
+            <a class="c-topbar-icon-btn" href="../01-首页与入口/share-viewer.html" aria-label="分享" title="分享" data-share-trigger data-stonemark-id="topbar-share">
+              <svg class="c-topbar-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M8 2.3v7.2"/>
+                <path d="M5.3 5 8 2.3 10.7 5"/>
+                <path d="M3 9v3.2A1.8 1.8 0 0 0 4.8 14h6.4a1.8 1.8 0 0 0 1.8-1.8V9"/>
+              </svg>
+            </a>
+            <button class="c-topbar-account-slot" type="button" aria-label="账户设置（当前版本预留，暂未开放用户管理）" aria-disabled="true" title="账号入口（当前版本暂未开放用户管理，预留）" data-toast="当前版本暂未开放用户管理，此处为账号入口预留" data-stonemark-id="topbar-account">
+              <svg class="c-topbar-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="8" cy="5.5" r="2.6"/>
+                <path d="M3.2 13.4c.55-2.3 2.4-3.7 4.8-3.7s4.25 1.4 4.8 3.7"/>
+              </svg>
+            </button>
+            <button class="c-iconbtn" type="button" data-more aria-label="更多" aria-haspopup="menu" aria-expanded="false" title="更多操作" data-states-href="../07-设置与状态/states.html" data-home-href="../01-首页与入口/home.html" data-stonemark-id="sidebar-more">⋯</button>
+          </div>
+        </div>
+      </aside>
+
+      <main class="c-content">
+        <div id="c-view-host">
+          <section class="c-view" id="view-annotate">
+            <div class="c-annotate-view">
+              <div class="c-tabstrip c-annotate-pages" role="tablist" aria-label="页面标签" data-stonemark-id="annotate-tabs">
+                <button class="c-btn c-tab c-on" type="button">工作台</button>
+                <button class="c-btn c-tab" type="button">首页</button>
+                <button class="c-btn c-tab" type="button">我的项目</button>
+                <button class="c-btn c-tab" type="button">问题看板</button>
+              </div>
+
+              <div class="c-annotate-toolbar" data-stonemark-id="annotate-toolbar">
+                <strong>标注目标</strong>
+                <button class="c-btn c-annotate-kind c-on" type="button" data-annotate-kind="element">元素</button>
+                <button class="c-btn c-annotate-kind" type="button" data-annotate-kind="text">文字</button>
+                <button class="c-btn c-annotate-kind" type="button" data-annotate-kind="region">区域</button>
+                <button class="c-btn c-annotate-kind" type="button" data-annotate-kind="page">整页</button>
+                <span class="c-wb-sep" aria-hidden="true"></span>
+                <button class="c-btn c-annotate-kind" type="button" data-annotate-kind="brush">画笔</button>
+                <button class="c-btn c-sm" type="button" data-toast="2 秒后自动冻结取证">延迟 2s 捕获</button>
+                <span class="c-annotate-hint" data-annotate-hint role="status">已选中：顶部工具栏 · 全部页面下拉框</span>
+              </div>
+
+              <div class="c-annotate-body">
+                <section class="c-annotate-shot-stage" data-stonemark-id="annotate-stage">
+                  <div class="c-annotate-shot" role="group" aria-label="取证画面">
+                    <div class="sm-mock-canvas">
+                      <div class="sm-mock-nav">
+                        <strong>StoneMark 工作台截图</strong>
+                        <span class="sm-on">首页</span>
+                        <span>导入项目</span>
+                        <span>我的项目</span>
+                        <span>全部页面 (19) ▾</span>
+                        <div class="sm-right"><span class="c-chip c-clay">浏览 / 标注 / 录制 / 演示</span></div>
+                      </div>
+                      <div class="sm-mock-body">
+                        <div class="sm-mock-head">
+                          <h2>待评审页面截图区域</h2>
+                          <span class="c-chip">1440 × 900</span>
+                        </div>
+                        <div class="sm-mock-grid">
+                          <div class="sm-mock-box"><h4>模块概览</h4><div class="sm-mock-kv"><span>目录模块</span><b>7</b></div></div>
+                          <div class="sm-mock-box"><h4>候选元素</h4><div class="sm-mock-kv"><span>可定位节点</span><b>24</b></div></div>
+                          <div class="sm-mock-box"><h4>当前选区</h4><div class="sm-mock-kv"><span>定位方式</span><b>元素</b></div></div>
+                        </div>
+                      </div>
+                    </div>
+                    <div class="c-selection-outline" style="left:28%;top:2%;width:21%;height:9%" aria-hidden="true"></div>
+                    <div class="c-pin" style="left:26%;top:3%">1</div>
+                  </div>
+                </section>
+
+                <div class="c-workbench c-annotate-workbench" data-stonemark-id="annotate-sidebar">
+                  <section class="c-wb-left c-annotate-editor">
+                    <div class="c-evidence-strip" aria-label="现场证据与附件">
+                      <figure>
+                        <div class="c-evidence-placeholder" style="background:linear-gradient(135deg,#F3EADA,#E2D4BC);color:#6B5B45">
+                          <span class="c-evidence-placeholder-icon">▧</span>
+                          <span class="c-evidence-placeholder-text">已捕获</span>
+                        </div>
+                        <figcaption>当前取证画面</figcaption>
+                      </figure>
+                      <div class="c-annotate-attach">
+                        <button class="c-btn c-sm" type="button" data-toast="选择本地附件">＋ 添加附件</button>
+                        <span class="c-muted">可附加日志或补充截图</span>
+                      </div>
+                    </div>
+
+                    <div class="c-head">
+                      <strong class="c-t">想改成什么样</strong>
+                      <span class="c-target">按钮 · 全部页面 (19)</span>
+                    </div>
+
+                    <form class="c-annotate-form" data-stonemark-id="annotate-form">
+                      <label class="c-annotate-field">
+                        <span>期望结果</span>
+                        <textarea class="c-input" rows="3" placeholder="期望结果">希望将全部页面下拉框按功能模块分组显示，并在每项中保留 HTML 文件名，方便按模块逐页评审。</textarea>
+                      </label>
+
+                      <details class="c-annotate-details" open>
+                        <summary>更多字段</summary>
+                        <label class="c-annotate-field">
+                          <span>实际情况</span>
+                          <input class="c-input" type="text" value="当前下拉框为平铺列表，页面超过 10 个后很难定位所属模块。">
+                        </label>
+                        <label for="ann-sev">严重程度</label>
+                        <select id="ann-sev" class="c-input">
+                          <option value="low">低</option>
+                          <option value="normal">普通</option>
+                          <option value="high" selected>高</option>
+                          <option value="blocking">阻塞</option>
+                        </select>
+                        <label for="ann-repro">复现步骤</label>
+                        <textarea id="ann-repro" class="c-input" rows="2">打开包含多个模块文件夹的 UI 设计目录，进入工作台查看顶部页面切换器。</textarea>
+                      </details>
+                    </form>
+
+                    <div class="c-annotate-actions">
+                      <a class="c-btn" href="./workbench.html">取消</a>
+                      <a class="c-btn c-primary" href="./workbench.html">保存</a>
+                    </div>
+                  </section>
+
+                  <section class="c-wb-right c-annotate-queue">
+                    <div class="c-qhead"><strong>本次问题</strong></div>
+                    <div class="c-annotate-issue">
+                      <span class="c-status c-draft"><i></i>草稿</span>
+                      <span>标注工具栏按钮间距在 1280 宽度下偏紧凑</span>
+                    </div>
+                    <div class="c-annotate-issue">
+                      <span class="c-status c-draft"><i></i>草稿</span>
+                      <span>项目管理页点击 HTML 页面可直接跳转到画布</span>
+                    </div>
+                    <div class="c-annotate-queue-actions">
+                      <button class="c-btn c-sm" type="button" data-toast="重新捕获当前画面">再标一处</button>
+                      <div class="c-annotate-host-group">
+                        <select class="c-wb-select c-host-select" aria-label="选择 AI 宿主">
+                          <option value="codex" selected>Codex</option>
+                          <option value="claude-code">Claude Code</option>
+                          <option value="dsh">DSH</option>
+                          <option value="antigravity">Antigravity</option>
+                        </select>
+                        <a class="c-btn c-sm c-annotate-ai-button" href="../06-AI交接与交付/handoff.html">交给 Codex（2）</a>
+                      </div>
+                    </div>
+                    <details class="c-candidate-details">
+                      <summary>选择目标</summary>
+                      <div class="c-candidate-list" role="listbox" aria-label="可定位目标">
+                        <button class="c-btn c-candidate c-on" type="button">1. 下拉框 · 全部页面 (19)</button>
+                        <button class="c-btn c-candidate" type="button">2. 页签 · 工作台</button>
+                        <button class="c-btn c-candidate" type="button">3. 按钮 · 交给 Codex（2）</button>
+                      </div>
+                    </details>
+                  </section>
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+      </main>
+    </div>
+  </div>
+  <script src="../../shared/ui-design.js"></script>
+</body>
+</html>

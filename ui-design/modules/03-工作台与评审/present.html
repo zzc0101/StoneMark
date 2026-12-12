@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>演示模式 · 石标 StoneMark</title>
+  <link rel="stylesheet" href="../../shared/styles/app.css">
+  <link rel="stylesheet" href="../../shared/styles/shell.css">
+  <link rel="stylesheet" href="../../shared/styles/workbench.css">
+  <link rel="stylesheet" href="../../shared/styles/issues.css">
+  <link rel="stylesheet" href="../../shared/styles/projects.css">
+  <link rel="stylesheet" href="../../shared/styles/flows.css">
+  <link rel="stylesheet" href="../../shared/styles/handoff.css">
+  <link rel="stylesheet" href="../../shared/styles/delivery.css">
+  <link rel="stylesheet" href="../../shared/styles/viewer.css">
+  <link rel="stylesheet" href="../../shared/styles/settings.css">
+  <link rel="stylesheet" href="../../shared/styles/quality.css">
+  <link rel="stylesheet" href="../../shared/styles/ui-design.css">
+</head>
+<body class="c-product-mode">
+  <div class="c-ui c-canvas-route c-present" data-theme="light">
+    <div class="c-app">
+      <main class="c-content">
+        <div id="c-view-host">
+          <section class="c-view" id="view-present">
+            <div class="c-present-screen" data-stonemark-id="present-stage">
+              <div class="c-present-demo" id="c-present-canvas">
+                <div class="sm-mock-canvas">
+                  <div class="sm-mock-nav">
+                    <strong>订单审批后台 · 全屏演示</strong>
+                    <span class="sm-on">订单列表</span>
+                    <span>订单详情</span>
+                    <span>审核记录</span>
+                    <span>运营看板</span>
+                    <div class="sm-right"><span class="c-chip c-sage">演示基线 R12</span></div>
+                  </div>
+                  <div class="sm-mock-body" style="max-width:1120px;margin:20px auto;width:100%">
+                    <div class="sm-mock-head">
+                      <div>
+                        <div class="c-muted">演示模式 · 全屏无干扰预览</div>
+                        <h2>核心审批流原型演示</h2>
+                      </div>
+                      <span class="c-chip c-clay">按 Esc 退出演示</span>
+                    </div>
+                    <div class="sm-mock-grid">
+                      <div class="sm-mock-box">
+                        <h4>步骤 1 · 发起评审</h4>
+                        <div class="sm-mock-kv"><span>入口页面</span><b>订单列表</b></div>
+                        <div class="sm-mock-kv"><span>测试场景</span><b>默认演示</b></div>
+                      </div>
+                      <div class="sm-mock-box">
+                        <h4>步骤 2 · 快速批注</h4>
+                        <div class="sm-mock-kv"><span>快捷键</span><b>Ctrl+Shift+K</b></div>
+                        <div class="sm-mock-kv"><span>自动截屏</span><b>已开启</b></div>
+                      </div>
+                      <div class="sm-mock-box">
+                        <h4>步骤 3 · 验收闭环</h4>
+                        <div class="sm-mock-kv"><span>对比方式</span><b>并排 / 叠加</b></div>
+                        <div class="sm-mock-kv"><span>导出交付</span><b>离线 ZIP</b></div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="c-present-chrome" data-stonemark-id="present-chrome">
+              <span>演示模式</span>
+              <span class="c-vsep"></span>
+              <span class="c-present-scene">默认演示</span>
+              <span class="c-grow"></span>
+              <button class="c-btn c-sm" type="button" data-toast="上一页">上一页</button>
+              <span class="c-dots" role="tablist" aria-label="演示页面">
+                <button class="c-dot c-on" type="button" aria-label="第 1 页"></button>
+                <button class="c-dot" type="button" aria-label="第 2 页"></button>
+                <button class="c-dot" type="button" aria-label="第 3 页"></button>
+                <button class="c-dot" type="button" aria-label="第 4 页"></button>
+                <button class="c-dot" type="button" aria-label="第 5 页"></button>
+              </span>
+              <span class="c-count">1 / 19</span>
+              <button class="c-btn c-sm" type="button" data-toast="下一页">下一页</button>
+              <a class="c-btn" href="./annotate.html">标注</a>
+              <a class="c-btn c-primary" href="./workbench.html">退出演示</a>
+            </div>
+          </section>
+        </div>
+      </main>
+    </div>
+  </div>
+  <script src="../../shared/ui-design.js"></script>
+</body>
+</html>

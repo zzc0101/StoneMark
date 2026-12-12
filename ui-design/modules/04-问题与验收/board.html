@@ -1,0 +1,337 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>问题看板 · 石标 StoneMark</title>
+  <link rel="stylesheet" href="../../shared/styles/app.css">
+  <link rel="stylesheet" href="../../shared/styles/shell.css">
+  <link rel="stylesheet" href="../../shared/styles/workbench.css">
+  <link rel="stylesheet" href="../../shared/styles/issues.css">
+  <link rel="stylesheet" href="../../shared/styles/projects.css">
+  <link rel="stylesheet" href="../../shared/styles/flows.css">
+  <link rel="stylesheet" href="../../shared/styles/handoff.css">
+  <link rel="stylesheet" href="../../shared/styles/delivery.css">
+  <link rel="stylesheet" href="../../shared/styles/viewer.css">
+  <link rel="stylesheet" href="../../shared/styles/settings.css">
+  <link rel="stylesheet" href="../../shared/styles/quality.css">
+  <link rel="stylesheet" href="../../shared/styles/ui-design.css">
+</head>
+<body class="c-product-mode">
+  <div class="c-ui" data-theme="light">
+    <div class="c-app">
+      <aside class="c-sidebar" aria-label="主侧栏" data-stonemark-id="sidebar">
+        <div class="c-sidebar-head">
+          <a class="c-brand" href="../01-首页与入口/home.html" aria-label="石标 StoneMark 首页" title="石标 StoneMark 首页" data-stonemark-id="brand-logo">
+            <svg class="c-brand-mark" viewBox="0 0 76 72" fill="none" aria-hidden="true">
+              <path class="c-brand-stone-top" d="M23.5 18.2 C21.8 12.6 29.8 5.2 41.2 2.4 C50.5 0.1 58.2 2.6 59.3 8.2 C60.4 13.9 52.8 21.1 41.0 23.6 C31.4 25.6 25.0 23.2 23.5 18.2 Z"/>
+              <path class="c-brand-stone-base" d="M17.4 31.4 C20.4 28.8 39.0 24.8 54.6 23.8 C59.4 23.5 62.2 26.4 64.4 31.2 C66.0 34.7 66.0 37.9 63.8 41.3 C61.5 44.8 58.6 46.4 54.0 46.3 L16.2 44.6 C11.6 44.4 10.1 41.1 12.2 37.3 C13.5 34.9 15.4 33.1 17.4 31.4 Z"/>
+              <path class="c-brand-stone-base" d="M16.5 47.4 C29.5 47.7 51.5 49.4 64.2 51.4 C68.0 52.0 70.1 54.0 71.8 57.6 C73.8 61.5 74.1 63.6 71.6 66.8 C69.4 69.5 67.2 70.3 62.6 70.4 L12.0 70.6 C6.5 70.6 2.1 66.8 2.0 62.1 C1.9 59.2 3.4 56.5 6.4 53.0 C9.8 49.0 12.4 47.3 16.5 47.4 Z"/>
+            </svg>
+            <span class="c-brand-wordmark">StoneMark</span>
+          </a>
+          <button class="c-sidebar-toggle" type="button" data-sidebar-toggle aria-expanded="true" aria-label="收起侧边栏" title="收起侧边栏" data-stonemark-id="sidebar-toggle">
+            <svg class="c-sidebar-toggle-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="2" y="2.5" width="12" height="11" rx="2"/>
+              <path d="M6 2.5v11"/>
+            </svg>
+          </button>
+        </div>
+
+        <div class="c-sidebar-search">
+          <button class="c-cmdk-btn" type="button" data-search aria-label="全局搜索" title="全局搜索 (Ctrl+K)" data-toast="快捷键 Ctrl+K 可全局搜索页面与问题" data-stonemark-id="topbar-search">
+            <svg class="c-cmdk-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="7.2" cy="7.2" r="4.7"/>
+              <path d="m10.8 10.8 2.8 2.8"/>
+            </svg>
+            <span class="c-cmdk-label">搜索</span>
+            <kbd>Ctrl+K</kbd>
+          </button>
+        </div>
+
+        <nav class="c-mainnav c-sidebar-nav" aria-label="主导航" data-stonemark-id="main-nav">
+          <a href="../02-项目管理/projects-list.html" title="项目">
+            <svg class="c-nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M2.2 4.5a1.3 1.3 0 0 1 1.3-1.3h2.9l1.3 1.4h4.8a1.3 1.3 0 0 1 1.3 1.3v5.6a1.3 1.3 0 0 1-1.3 1.3H3.5a1.3 1.3 0 0 1-1.3-1.3V4.5Z"/>
+            </svg>
+            <span>项目</span>
+          </a>
+          <a href="../03-工作台与评审/workbench.html" title="工作台">
+            <svg class="c-nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="2" y="2.5" width="12" height="11" rx="1.5"/>
+              <path d="M2 6h12M6.2 6v7.5"/>
+            </svg>
+            <span>工作台</span>
+          </a>
+          <a class="c-on" aria-current="page" href="./board.html" title="问题看板">
+            <svg class="c-nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="2" y="2.5" width="3.2" height="10.5" rx="0.9"/>
+              <rect x="6.4" y="2.5" width="3.2" height="7.2" rx="0.9"/>
+              <rect x="10.8" y="2.5" width="3.2" height="9" rx="0.9"/>
+            </svg>
+            <span>问题看板</span>
+          </a>
+          <a href="../05-流程与回放/flows.html" title="流程">
+            <svg class="c-nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="4" cy="4" r="1.7"/>
+              <circle cx="12" cy="8" r="1.7"/>
+              <circle cx="4" cy="12" r="1.7"/>
+              <path d="M5.7 4.6 10.3 7.2M5.7 11.4 10.3 8.8"/>
+            </svg>
+            <span>流程</span>
+          </a>
+          <a href="../06-AI交接与交付/delivery.html" title="交付">
+            <svg class="c-nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M8 2.2 13.4 5v6L8 13.8 2.6 11V5L8 2.2Z"/>
+              <path d="M2.6 5 8 7.8 13.4 5M8 7.8v6"/>
+            </svg>
+            <span>交付</span>
+          </a>
+        </nav>
+
+        <div class="c-sidebar-foot">
+          <nav class="c-sidebar-nav-secondary" aria-label="系统导航">
+            <a href="../07-设置与状态/settings.html" title="设置">
+              <svg class="c-nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/>
+                <circle cx="5.5" cy="4.5" r="1.4" fill="var(--card)"/>
+                <circle cx="10.5" cy="8" r="1.4" fill="var(--card)"/>
+                <circle cx="6.8" cy="11.5" r="1.4" fill="var(--card)"/>
+              </svg>
+              <span>设置</span>
+            </a>
+          </nav>
+
+          <div class="c-sidebar-utils">
+            <a class="c-topbar-icon-btn" href="../01-首页与入口/share-viewer.html" aria-label="分享" title="分享" data-share-trigger data-stonemark-id="topbar-share">
+              <svg class="c-topbar-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M8 2.3v7.2"/>
+                <path d="M5.3 5 8 2.3 10.7 5"/>
+                <path d="M3 9v3.2A1.8 1.8 0 0 0 4.8 14h6.4a1.8 1.8 0 0 0 1.8-1.8V9"/>
+              </svg>
+            </a>
+            <button class="c-topbar-account-slot" type="button" aria-label="账户设置（当前版本预留，暂未开放用户管理）" aria-disabled="true" title="账号入口（当前版本暂未开放用户管理，预留）" data-toast="当前版本暂未开放用户管理，此处为账号入口预留" data-stonemark-id="topbar-account">
+              <svg class="c-topbar-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="8" cy="5.5" r="2.6"/>
+                <path d="M3.2 13.4c.55-2.3 2.4-3.7 4.8-3.7s4.25 1.4 4.8 3.7"/>
+              </svg>
+            </button>
+            <button class="c-iconbtn" type="button" data-more aria-label="更多" aria-haspopup="menu" aria-expanded="false" title="更多操作" data-states-href="../07-设置与状态/states.html" data-home-href="../01-首页与入口/home.html" data-stonemark-id="sidebar-more">⋯</button>
+          </div>
+        </div>
+      </aside>
+
+      <main class="c-content">
+        <div id="c-view-host">
+          <section class="c-view" id="view-board">
+            <div class="c-issues" data-board-root>
+              <header class="c-page-head" data-stonemark-id="board-header">
+                <div class="c-kicker">ISSUES / 问题看板</div>
+                <h1>谁在改、改到哪、要我做什么</h1>
+                <p class="c-lead">查看问题进度、证据和验收结果。</p>
+              </header>
+
+              <div class="c-board-tools" data-stonemark-id="board-tools">
+                <input class="c-input" type="search" placeholder="搜索问题或页面" aria-label="搜索问题或页面">
+                <select class="c-input" aria-label="问题状态">
+                  <option selected>全部状态</option>
+                  <option>待处理</option>
+                  <option>AI 处理中</option>
+                  <option>待验收</option>
+                  <option>已通过</option>
+                </select>
+                <select class="c-input" aria-label="负责人">
+                  <option selected>所有负责人</option>
+                  <option>本机</option>
+                  <option>AI</option>
+                </select>
+                <select class="c-input" aria-label="排序方式">
+                  <option selected>更新时间</option>
+                  <option>创建时间</option>
+                </select>
+                <div class="c-viewseg" role="group" aria-label="显示方式" data-tab-group="board-view">
+                  <button type="button" aria-pressed="true" data-tab-target="board">看板</button>
+                  <button type="button" aria-pressed="false" data-tab-target="list">列表</button>
+                </div>
+                <button class="c-btn" type="button" data-toggle-batch>批量选择</button>
+                <a class="c-btn c-primary c-board-create" href="../03-工作台与评审/annotate.html">＋ 新建标注</a>
+              </div>
+
+              <div class="c-board" data-tab-panel-group="board-view" data-tab-panel="board" data-stonemark-id="board-columns">
+                <section class="c-col">
+                  <header class="c-col-h"><span class="c-d" aria-hidden="true"></span><strong class="c-n">待处理</strong><span class="c-c">2</span></header>
+                  <div class="c-cards">
+                    <article class="c-icard">
+                      <input class="c-pick" type="checkbox" aria-label="选择问题">
+                      <button class="c-t" type="button" data-open-drawer>工作台顶部页面切换应按功能模块分组显示</button>
+                      <div class="c-m"><span>工作台</span><span>2026/12/8</span></div>
+                      <div class="c-card-details">
+                        <span class="c-pri c-h">高</span>
+                        <span class="c-evidence-count">截图 1</span>
+                        <span class="c-owner-avatar" title="负责人：本机">本</span>
+                      </div>
+                    </article>
+                    <article class="c-icard">
+                      <input class="c-pick" type="checkbox" aria-label="选择问题">
+                      <button class="c-t" type="button" data-open-drawer>标注工具栏在 1280 宽度下间距偏紧凑</button>
+                      <div class="c-m"><span>标注</span><span>2026/12/8</span></div>
+                      <div class="c-card-details">
+                        <span class="c-pri c-m">中</span>
+                        <span class="c-evidence-count">截图 1</span>
+                        <span class="c-owner-avatar" title="负责人：本机">本</span>
+                      </div>
+                    </article>
+                  </div>
+                </section>
+
+                <section class="c-col">
+                  <header class="c-col-h"><span class="c-d" aria-hidden="true"></span><strong class="c-n">AI 处理中</strong><span class="c-c">1</span></header>
+                  <div class="c-cards">
+                    <article class="c-icard">
+                      <input class="c-pick" type="checkbox" aria-label="选择问题">
+                      <button class="c-t" type="button" data-open-drawer>项目管理页目录树支持点击 HTML 文件直达预览</button>
+                      <div class="c-m"><span>项目管理</span><span>2026/12/8</span></div>
+                      <div class="c-card-details">
+                        <span class="c-pri c-h">高</span>
+                        <span class="c-evidence-count">截图 2</span>
+                        <span class="c-owner-avatar c-owner-ai" title="负责人：AI">AI</span>
+                      </div>
+                    </article>
+                  </div>
+                </section>
+
+                <section class="c-col">
+                  <header class="c-col-h"><span class="c-d" aria-hidden="true"></span><strong class="c-n">待验收</strong><span class="c-c">2</span></header>
+                  <div class="c-cards">
+                    <article class="c-icard c-on">
+                      <input class="c-pick" type="checkbox" aria-label="选择问题">
+                      <button class="c-t" type="button" data-open-drawer>验收对比叠加透明度标签与滑块未垂直居中</button>
+                      <div class="c-m"><span>验收对比</span><span>2026/12/8</span></div>
+                      <div class="c-card-details">
+                        <span class="c-pri c-m">中</span>
+                        <span class="c-evidence-count">截图 1</span>
+                        <span class="c-owner-avatar" title="负责人：本机">本</span>
+                      </div>
+                    </article>
+                    <article class="c-icard">
+                      <input class="c-pick" type="checkbox" aria-label="选择问题">
+                      <button class="c-t" type="button" data-open-drawer>深色模式下设置页次级按钮边框对比度偏弱</button>
+                      <div class="c-m"><span>设置与诊断</span><span>2026/12/7</span></div>
+                      <div class="c-card-details">
+                        <span class="c-pri c-l">低</span>
+                        <span class="c-evidence-count">截图 1</span>
+                        <span class="c-owner-avatar" title="负责人：本机">本</span>
+                      </div>
+                    </article>
+                  </div>
+                </section>
+
+                <section class="c-col c-done">
+                  <header class="c-col-h"><span class="c-d" aria-hidden="true"></span><strong class="c-n">已通过</strong><span class="c-c">1</span></header>
+                  <div class="c-cards">
+                    <article class="c-icard">
+                      <input class="c-pick" type="checkbox" aria-label="选择问题">
+                      <button class="c-t" type="button" data-open-drawer>首页最近项目列表补充待处理数量显示</button>
+                      <div class="c-m"><span>首页</span><span>2026/12/7</span></div>
+                      <div class="c-card-details">
+                        <span class="c-pri c-m">中</span>
+                        <span class="c-evidence-count">截图 1</span>
+                        <span class="c-owner-avatar" title="负责人：本机">本</span>
+                      </div>
+                    </article>
+                  </div>
+                </section>
+              </div>
+
+              <div class="c-lista" data-tab-panel-group="board-view" data-tab-panel="list" hidden>
+                <table class="c-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">选择</th>
+                      <th scope="col">问题</th>
+                      <th scope="col">页面</th>
+                      <th scope="col">优先级</th>
+                      <th scope="col">截图</th>
+                      <th scope="col">状态</th>
+                      <th scope="col">负责人</th>
+                      <th scope="col">更新时间</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td><input class="c-pick" type="checkbox"></td>
+                      <td><a class="c-link" href="./issue-detail.html">工作台顶部页面切换应按功能模块分组显示</a></td>
+                      <td>工作台</td>
+                      <td><span class="c-pri c-h">高</span></td>
+                      <td>截图 1</td>
+                      <td>草稿</td>
+                      <td>本机</td>
+                      <td>2026/12/8 14:40</td>
+                    </tr>
+                    <tr>
+                      <td><input class="c-pick" type="checkbox"></td>
+                      <td><a class="c-link" href="./issue-detail.html">项目管理页目录树支持点击 HTML 文件直达预览</a></td>
+                      <td>项目管理</td>
+                      <td><span class="c-pri c-h">高</span></td>
+                      <td>截图 2</td>
+                      <td>处理中</td>
+                      <td>AI</td>
+                      <td>2026/12/8 14:20</td>
+                    </tr>
+                    <tr>
+                      <td><input class="c-pick" type="checkbox"></td>
+                      <td><a class="c-link" href="./issue-detail.html">验收对比叠加透明度标签与滑块未垂直居中</a></td>
+                      <td>验收对比</td>
+                      <td><span class="c-pri c-m">中</span></td>
+                      <td>截图 1</td>
+                      <td>待验收</td>
+                      <td>本机</td>
+                      <td>2026/12/8 13:50</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <div class="c-batchbar" data-batch-bar hidden>
+                <span>已选 <b data-batch-count>0</b> 条</span>
+                <button class="c-btn" type="button" data-toast="批量验收通过">批量通过</button>
+                <select class="c-wb-select c-host-select" aria-label="选择 AI 宿主">
+                  <option value="codex" selected>Codex</option>
+                  <option value="claude-code">Claude Code</option>
+                  <option value="dsh">DSH</option>
+                  <option value="antigravity">Antigravity</option>
+                </select>
+                <a class="c-btn" href="../06-AI交接与交付/handoff.html">一起交给 AI</a>
+                <button class="c-btn c-ghost" type="button" data-cancel-batch>取消</button>
+              </div>
+
+              <dialog class="c-qd" data-quick-drawer aria-label="问题快捷查看">
+                <header class="c-qd-h">
+                  <span>待验收</span>
+                  <h2>验收对比叠加透明度标签与滑块未垂直居中</h2>
+                </header>
+                <div class="c-qd-b">
+                  <h3>期望</h3>
+                  <p>叠加对比工具栏的「叠加透明度」文字标签与 range 滑块水平垂直居中对齐。</p>
+                  <h3>原来</h3>
+                  <p>文字偏上约 2px，与左侧切换控件基线略微错位。</p>
+                  <h3>截图</h3>
+                  <div class="sm-shot-card" style="min-height:160px;margin-top:8px">
+                    <div class="sm-shot-banner">现场截图：验收对比顶部工具栏</div>
+                    <p class="c-muted">原始证据快照 · 1440 × 900</p>
+                  </div>
+                </div>
+                <footer class="c-qd-f">
+                  <button class="c-btn c-ghost" type="button" data-close-drawer>关闭</button>
+                  <a class="c-btn c-primary" href="./issue-detail.html">打开详情</a>
+                </footer>
+              </dialog>
+            </div>
+          </section>
+        </div>
+      </main>
+    </div>
+  </div>
+  <script src="../../shared/ui-design.js"></script>
+</body>
+</html>

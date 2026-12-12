@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>石标 · StoneMark · 问题看板</title>
+<link rel="stylesheet" href="../styles/app.css" />
+<style>
+  .content.board-wrap{display:flex;flex-direction:column;min-height:0;padding:14px 16px 16px}
+  .filters{display:flex;align-items:center;gap:8px;margin-bottom:12px;flex:0 0 auto}
+  .filters .search{width:220px;height:28px;border:1px solid var(--line);border-radius:8px;background:var(--card);display:flex;align-items:center;padding:0 9px;gap:6px;font-size:10.5px;color:var(--faint)}
+</style>
+</head>
+<body data-root="../../">
+<div class="app">
+  <div id="shell"></div>
+
+  <div class="page-head" style="padding-bottom:14px">
+    <div class="kicker">Issues / 问题看板</div>
+    <h1>谁在改、改到哪、要我做什么</h1>
+    <div class="lead">同一个项目的所有问题都在这里按状态排开。点开任意一条可以看修改说明、截图和过程，验收也在这里完成。</div>
+  </div>
+
+  <div class="content board-wrap">
+    <div class="filters">
+      <span class="chip on">全部 8</span>
+      <span class="chip">待处理 3</span>
+      <span class="chip">AI 处理中 1</span>
+      <span class="chip">待验收 1</span>
+      <span class="chip">已通过 3</span>
+      <div class="search">⌕ 搜索问题或页面</div>
+      <div class="viewseg" id="viewSeg"><button class="on" data-view="board">看板</button><button data-view="list">列表</button></div>
+      <div class="grow"></div>
+      <span class="chip">所有负责人 ▾</span>
+      <span class="chip">按更新时间 ▾</span>
+      <button class="btn sm" id="batchBtn">批量操作</button>
+      <a class="btn sm" href="../workspace/workbench-annotate.html">＋ 新建标注</a>
+    </div>
+
+    <div class="board" id="board"></div>
+    <div id="listView" style="display:none;flex:1;min-height:0"></div>
+  </div>
+
+  <aside class="qd" id="qd">
+    <div class="qd-h">
+      <div style="display:flex;align-items:center;gap:7px;font-size:9.5px;color:var(--faint)">
+        <span class="pri m" id="qdPri">中</span><span id="qdPage">订单列表</span><span>·</span><span id="qdTime"></span>
+        <span class="x" id="qdClose">✕</span>
+      </div>
+      <h3 id="qdTitle"></h3>
+    </div>
+    <div class="qd-b">
+      <div class="section-title" style="margin-bottom:6px"><h2 style="font-size:13px">期望 vs 原来</h2></div>
+      <div class="grid two" style="gap:10px">
+        <div><div class="label">期望</div><div class="quote" id="qdExp"></div></div>
+        <div><div class="label">原来</div><div class="quote act" id="qdAct"></div></div>
+      </div>
+      <div class="section-title" style="margin-top:14px;margin-bottom:6px"><h2 style="font-size:13px">截图</h2><span class="count" id="qdShots">3 张</span></div>
+      <div style="display:flex;gap:8px">
+        <div class="th" style="height:70px"><b>1</b></div>
+        <div class="th t2" style="height:70px"><b>2</b></div>
+        <div class="th t3" style="height:70px"><b>3</b></div>
+      </div>
+      <div class="section-title" style="margin-top:14px;margin-bottom:4px"><h2 style="font-size:13px">过程</h2></div>
+      <div class="tl">
+        <div class="ev"><span class="tm">今天 09:47</span><span class="dd"></span><span class="txt">周珂 提出这个问题</span></div>
+        <div class="ev"><span class="tm">09:50</span><span class="dd"></span><span class="txt">交给 AI 处理</span></div>
+        <div class="ev"><span class="tm">10:12</span><span class="dd"></span><span class="txt">AI 改完，附了修改说明</span></div>
+        <div class="ev now"><span class="tm">现在</span><span class="dd"></span><span class="txt" id="qdNow">等你验收</span></div>
+      </div>
+    </div>
+    <div class="qd-f">
+      <a class="btn sm" id="qdOpen" href="issue.html">打开详情</a>
+      <div class="grow"></div>
+      <button class="btn sm ghost" data-toast="已退回，说明会发给 AI">退回</button>
+      <button class="btn sm primary" data-toast="已通过，这条问题可以归档了">通过</button>
+    </div>
+  </aside>
+  <div class="batchbar" id="batchbar">
+    <span class="n">已选 <b id="pickCount">0</b> 条</span>
+    <span class="vsep" style="width:1px;height:18px;background:var(--line)"></span>
+    <button class="btn sm" data-toast="已标记通过，稍后同步">标记通过</button>
+    <a class="btn sm" href="../handoff/handoff.html">一起交给 AI</a>
+    <button class="btn sm ghost" id="batchCancel">取消</button>
+  </div>
+</div>
+
+<script src="../js/app.js"></script>
+<script>
+  App.mount({ nav: 'board' });
+  (function () {
+    const body = document.body;
+    if (location.search.indexOf('batch') >= 0) body.classList.add('batch');
+    const bar = document.getElementById('batchbar');
+    const count = document.getElementById('pickCount');
+    function update() {
+      const n = document.querySelectorAll('.icard.selected').length;
+      count.textContent = n;
+    }
+    document.getElementById('batchBtn').addEventListener('click', () => {
+      body.classList.toggle('batch');
+      document.querySelectorAll('.icard.selected').forEach((c) => c.classList.remove('selected'));
+      update();
+      App.toast(body.classList.contains('batch') ? '选择要一起处理的问题' : '已退出批量操作');
+    });
+    document.getElementById('batchCancel').addEventListener('click', () => {
+      body.classList.remove('batch');
+      document.querySelectorAll('.icard.selected').forEach((c) => c.classList.remove('selected'));
+      update();
+    });
+    document.getElementById('board').addEventListener('click', (e) => {
+      if (!body.classList.contains('batch')) return;
+      const card = e.target.closest('.icard');
+      if (!card) return;
+      e.preventDefault();
+      card.classList.toggle('selected');
+      update();
+    });
+  })();
+  // 快捷查看抽屉
+  (function () {
+    const qd = document.getElementById('qd');
+    const data = {
+      1: { exp: '失败后留在弹窗、保留输入，并在弹窗里说明原因。', act: '弹窗关闭、输入清空，列表页没有提示。', now: '等你把它交给 AI' },
+      2: { exp: '明细合计与状态栏金额一致。', act: '两处相差 ¥0.01。', now: 'AI 正在改' },
+      3: { exp: '重置筛选后回到第 1 页，列表总数同步。', act: '停在第三页，显示空列表。', now: '等你验收' },
+      4: { exp: '确认文案写“归档”，实际动作也是归档。', act: '文案写删除，实际是归档。', now: '等你把它交给 AI' },
+      5: { exp: '导出文件名带上批次号，方便对账。', act: '文件名只有日期。', now: '等你把它交给 AI' }
+    };
+    document.getElementById('board').addEventListener('click', (e) => {
+      if (document.body.classList.contains('batch')) return;
+      const card = e.target.closest('.icard');
+      if (!card) return;
+      e.preventDefault();
+      const id = Number(card.dataset.issue) || 0;
+      const it = (App.issues || []).find((x) => x.id === id);
+      if (!it) { location.href = card.getAttribute('href'); return; }
+      const d = data[id] || {};
+      document.getElementById('qdTitle').textContent = it.title;
+      document.getElementById('qdPri').className = 'pri ' + it.pri;
+      document.getElementById('qdPri').textContent = it.pri === 'h' ? '高' : it.pri === 'm' ? '中' : '低';
+      document.getElementById('qdPage').textContent = it.page;
+      document.getElementById('qdTime').textContent = it.time;
+      document.getElementById('qdExp').textContent = d.exp || '';
+      document.getElementById('qdAct').textContent = d.act || '';
+      document.getElementById('qdShots').textContent = it.shots + ' 张';
+      document.getElementById('qdNow').textContent = d.now || '等你处理';
+      document.getElementById('qdOpen').href = 'issue.html';
+      qd.classList.add('show');
+    });
+    document.getElementById('qdClose').addEventListener('click', () => qd.classList.remove('show'));
+  })();  // 看板 / 列表视图 + 分页 + 骨架屏
+  (function () {
+    const boardEl = document.getElementById('board');
+    const listView = document.getElementById('listView');
+    const seg = document.getElementById('viewSeg');
+    const params = new URLSearchParams(location.search);
+    const loading = params.get('loading') === '1';
+
+    function rows() {
+      const a = (App.issues || []).map((i) => ({ title: i.title, page: i.page, pri: i.pri, status: i.statusText, who: i.who === 'AI' ? 'AI' : '周珂', time: i.time }));
+      const b = (App.passed || []).map((i) => ({ title: i.title, page: i.page, pri: i.pri, status: '已通过', who: '周珂', time: i.time }));
+      return a.concat(b);
+    }
+    function priText(p) { return p === 'h' ? '高' : p === 'm' ? '中' : '低'; }
+
+    function render(skeleton) {
+      const head = '<thead><tr><th style="width:42%">问题</th><th>页面</th><th>优先级</th><th>状态</th><th>负责人</th><th>更新时间</th></tr></thead>';
+      if (skeleton) {
+        const sk = Array.from({ length: 7 }).map((_, i) => `
+          <tr>
+            <td><div class="sk sk-row" style="width:${60 + (i % 3) * 12}%"></div></td>
+            <td><div class="sk sk-row" style="width:52%"></div></td>
+            <td><div class="sk sk-row" style="width:30px"></div></td>
+            <td><div class="sk sk-row" style="width:56px"></div></td>
+            <td><div class="sk sk-row" style="width:36px"></div></td>
+            <td><div class="sk sk-row" style="width:60px"></div></td>
+          </tr>`).join('');
+        listView.innerHTML = `<div class="lista"><table>${head}<tbody>${sk}</tbody></table>
+          <div class="pager"><span>正在加载…</span></div></div>`;
+        return;
+      }
+      const body = rows().map((r) => `
+        <tr>
+          <td class="t2c">${r.title}</td>
+          <td>${r.page}</td>
+          <td><span class="pri ${r.pri}">${priText(r.pri)}</span></td>
+          <td>${r.status}</td>
+          <td>${r.who}</td>
+          <td class="faint">${r.time}</td>
+        </tr>`).join('');
+      listView.innerHTML = `<div class="lista"><table>${head}<tbody>${body}</tbody></table>
+        <div class="pager">
+          <span>共 8 条 · 第 1 / 1 页</span>
+          <div class="grow"></div>
+          <button class="btn sm" data-toast="已经是第一页">上一页</button>
+          <button class="btn sm" data-toast="已经是最后一页">下一页</button>
+        </div></div>`;
+      App.bind(listView);
+    }
+
+    function setView(view) {
+      const isList = view === 'list';
+      boardEl.style.display = isList ? 'none' : '';
+      listView.style.display = isList ? 'block' : 'none';
+      seg.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.view === view));
+      if (isList) render(loading);
+    }
+
+    seg.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-view]');
+      if (b) setView(b.dataset.view);
+    });
+
+    if (params.get('view') === 'list' || loading) setView('list');
+  })();
+</script>
+</body>
+</html>

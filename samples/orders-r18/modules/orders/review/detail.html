@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>订单详情 · 石标</title>
+    <link rel="stylesheet" href="../../../shared/stonemark.css">
+  </head>
+<body data-revision="R18">
+  <header class="top">
+    <a class="brand" href="../../operations/index.html#review">◆ 石标</a>
+    <span>订单评审样例 · R18</span>
+  </header>
+<main class="shell">
+  <nav>
+    <a href="../list.html#orders">订单管理</a>
+    <a href="../../operations/index.html#review">运营看板</a>
+  </nav>
+<section>
+  <p class="eyebrow">订单管理 / <span data-order-id>ORD-24018</span>
+  </p>
+<h1>订单详情</h1>
+<article class="panel">
+  <div class="columns">
+    <div>
+      <p class="muted">订单编号</p>
+      <b data-order-id>ORD-24018</b>
+    </div>
+  <div>
+    <p class="muted">收货人</p>
+    <b>林女士</b>
+  </div>
+<div>
+  <p class="muted">商品</p>
+  <b>海盐香薰 × 2</b>
+</div>
+<div>
+  <p class="muted">合计</p>
+  <b>¥1,280.00</b>
+</div>
+</div>
+<div class="motion">
+  <i>
+  </i>
+</div>
+<p>
+  <button data-stonemark-id="orders.detail.open-review" data-stonemark-open-review>审核订单</button> <a href="../../operations/index.html?from=detail&amp;orderId=ORD-24018#review">运营看板</a>
+</p>
+</article>
+<dialog id="review-dialog" data-stonemark-id="review.dialog">
+  <h2>审核订单 <span data-order-id>ORD-24018</span>
+  </h2>
+<p>确认审核内容后提交。</p>
+<label class="field" for="reason">审核说明</label>
+<input id="reason" data-stonemark-id="review.reason" value="包装完好，申请通过">
+<p data-stonemark-id="review.error" class="error" aria-live="polite">
+</p>
+<button data-stonemark-id="review.submit" data-stonemark-submit-review>提交审核</button> <button type="button" data-stonemark-close-review>取消</button>
+</dialog>
+<p>
+  <a href="../list.html?orderId=ORD-24018#orders">返回订单列表</a>
+</p>
+</section>
+</main>
+<script src="../../../shared/demo.js">
+</script>
+</body>
+</html>
+
+
+
+

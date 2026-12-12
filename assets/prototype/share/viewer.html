@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>石标 · StoneMark · 只读评审</title>
+<link rel="stylesheet" href="../styles/app.css" />
+<style>
+  body{overflow:hidden}
+  .guest-canvas{align-items:center;justify-content:center}
+  .frame{width:950px;height:594px;flex:none;overflow:hidden;border:1px solid var(--line);border-radius:10px;background:#fff;box-shadow:var(--shadow-md);position:relative}
+  .frame .inner{transform:scale(.66);transform-origin:top left;width:1440px;height:900px}
+</style>
+</head>
+<body data-root="../../">
+<header class="guest-bar">
+  <a href="../start/home.html"><img src="../../branding/stonemark-logo.svg" alt="StoneMark" /></a>
+  <span class="proj">商品运营原型</span>
+  <span class="ro">只读评审</span>
+  <div class="grow"></div>
+  <span style="font-size:10.5px;color:var(--faint)">由 周珂 分享 · 有效期 7 天</span>
+  <a class="btn sm" href="../start/home.html">打开 石标</a>
+</header>
+
+<div class="guest-main">
+  <div class="guest-canvas">
+    <div class="frame">
+      <div class="inner"><div id="demo"></div></div>
+    </div>
+  </div>
+
+  <aside class="guest-side">
+    <div class="h">
+      <div class="row"><span style="font-size:12.5px;font-weight:600">问题</span><span class="count" style="font-size:10px;color:var(--clay-deep);background:var(--clay-soft);border:1px solid #EAD0BF;border-radius:5px;padding:0 6px">5</span></div>
+      <div class="faint" style="font-size:10.5px;margin-top:4px">你在这个链接里只能查看，评论和验收需要在 石标 里进行。</div>
+    </div>
+
+    <div class="list">
+      <div class="guest-item">
+        <div class="row"><span class="pri h">高</span><div class="grow"></div><span class="status draft"><i></i>待提交</span></div>
+        <div class="t" style="margin-top:6px">审核失败后弹窗关闭，已填写内容丢失</div>
+        <div class="m"><span>订单详情</span><span>·</span><span>3 张截图</span></div>
+      </div>
+      <div class="guest-item">
+        <div class="row"><span class="pri m">中</span><div class="grow"></div><span class="status ai"><i></i>AI 处理中</span></div>
+        <div class="t" style="margin-top:6px">明细合计与状态栏金额相差一分钱</div>
+        <div class="m"><span>订单详情</span><span>·</span><span>1 张截图</span></div>
+      </div>
+      <div class="guest-item">
+        <div class="row"><span class="pri m">中</span><div class="grow"></div><span class="status review"><i></i>待验收</span></div>
+        <div class="t" style="margin-top:6px">筛选条件重置后页码没有回到第一页</div>
+        <div class="m"><span>订单列表</span><span>·</span><span>2 张截图</span></div>
+      </div>
+      <div class="guest-item">
+        <div class="row"><span class="pri l">低</span><div class="grow"></div><span class="status draft"><i></i>待提交</span></div>
+        <div class="t" style="margin-top:6px">归档按钮的二次确认文案与实际动作不一致</div>
+        <div class="m"><span>订单列表</span><span>·</span><span>1 张截图</span></div>
+      </div>
+      <div class="guest-item">
+        <div class="row"><span class="pri l">低</span><div class="grow"></div><span class="status draft"><i></i>待提交</span></div>
+        <div class="t" style="margin-top:6px">批量导出的文件名缺少批次号</div>
+        <div class="m"><span>订单列表</span><span>·</span><span>1 张截图</span></div>
+      </div>
+    </div>
+
+    <div class="f">
+      <div style="font-size:10.5px;color:var(--faint);margin-bottom:8px">想直接指出问题？在 石标 里打开这个项目就可以标注。</div>
+      <a class="btn sm primary block" href="../start/home.html">打开 石标 参与评审</a>
+    </div>
+  </aside>
+</div>
+
+<script src="../js/app.js"></script>
+<script>App.mount({});</script>
+</body>
+</html>

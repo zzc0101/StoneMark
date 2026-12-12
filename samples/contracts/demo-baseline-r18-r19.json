@@ -1,0 +1,5 @@
+{
+  "latestRevisionId": "R19",
+  "baseline": { "workspaceId": "orders-workspace", "revisionId": "R18", "entryPageId": "orders.list", "scenarioId": "review-failure" },
+  "expected": { "画布修订": "R18", "浏览器修订": "R18", "导出修订": "R18", "最新修订": "R19" }
+}
