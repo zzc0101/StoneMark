@@ -5,7 +5,7 @@ import {readFile,writeFile} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {spawn,type ChildProcess} from 'node:child_process';
 import {once} from 'node:events';
-import {join,resolve,relative,isAbsolute} from 'node:path';
+import {dirname,join,resolve,relative,isAbsolute} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {WorkspaceDatabase} from '../src/workspace-service/database.js';
 import {createWorkspaceArchive,readSafeZip,readSnapshotTransferData,removeSafeZipStage} from '../src/workspace-service/workspace-transfer.js';
@@ -192,9 +192,12 @@ test('D07 workspace-service RPC review_draft_delete 校验控制凭据并支持�
   mkdirSync(serviceData,{recursive:true});
   await writeFile(join(projectDir,'stonemark.project.json'),JSON.stringify(project),'utf8');
   await writeFile(join(projectDir,'Orders pages','detail.html'),'<h1>详情</h1>','utf8');
+  const fallbackSocketRoot=process.platform==='darwin'?'/private/tmp':'/tmp';
+  const defaultUnixEndpoint=join(dir,'d07.sock');
+  const usesFallbackEndpoint=process.platform!=='win32'&&Buffer.byteLength(defaultUnixEndpoint)>96;
   const endpoint=process.platform==='win32'
     ? `\\\\.\\pipe\\stonemark-d07-${process.pid}-${Date.now()}`
-    : join(dir,'d07.sock');
+    : (usesFallbackEndpoint ? join(fallbackSocketRoot,`sm-d07-${process.pid}-${Date.now().toString(36)}`,'w.sock') : defaultUnixEndpoint);
   let child:ChildProcess|undefined;
   let stderr='';
   try{
@@ -255,5 +258,6 @@ test('D07 workspace-service RPC review_draft_delete 校验控制凭据并支持�
       if(child.exitCode===null)child.kill('SIGKILL');
     }
     cleanup(dir);
+    if(usesFallbackEndpoint)rmSync(dirname(endpoint),{recursive:true,force:true});
   }
 });

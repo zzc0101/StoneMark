@@ -4,6 +4,7 @@ import { z } from 'zod';
 import path from 'node:path';
 import { pathSchema, projectPagePath, validateProject, type Project } from '../contracts/index.js';
 import type { ProjectImportInput, ProjectIndex, ProjectPageCandidate, ProjectPathStatus, ProjectRegisterInput, ProjectScan } from '../contracts/project-index.js';
+import { normalizeSystemRootPath } from './management-key.js';
 
 const manifestName = 'stonemark.project.json';
 const ignored = new Set(['.stonemark', '.git', '.codex', '.claude', '.deepseek', 'node_modules']);
@@ -16,7 +17,7 @@ function validPath(value: string, allowDot = false): boolean { return (allowDot 
 
 async function checked(root: string, relative: string, kind: 'file' | 'directory' | 'either' = 'file'): Promise<ProjectPathStatus> {
   if (!validPath(relative, true)) return 'invalid';
-  const absoluteRoot = path.resolve(root);
+  const absoluteRoot = normalizeSystemRootPath(root);
   let current = absoluteRoot;
   try {
     const rootEntry = await lstat(absoluteRoot);
@@ -47,9 +48,10 @@ async function checked(root: string, relative: string, kind: 'file' | 'directory
   }
 }
 async function safeManifest(root: string): Promise<Buffer> {
-  const status = await checked(root, manifestName);
+  const normalized = normalizeSystemRootPath(root);
+  const status = await checked(normalized, manifestName);
   if (status !== 'present') fail('INVALID_PROJECT_MANIFEST', `项目清单${status === 'missing' ? '缺失' : '不安全或类型错误'}：${manifestName}`);
-  return readFile(path.join(root, manifestName));
+  return readFile(path.join(normalized, manifestName));
 }
 function parseManifest(raw: Buffer): { project: Project; manifestVersion: string; object: Record<string, unknown> } {
   try {
@@ -157,7 +159,7 @@ const registerSchema = z.object({
   moduleDirectory: z.string(), name: z.string().trim().min(1),
 });
 async function atomicWrite(root: string, object: unknown, before?: () => Promise<void>, initialize = false): Promise<void> {
-  const rootPath = path.resolve(root);
+  const rootPath = normalizeSystemRootPath(root);
   const rootStat = await lstat(rootPath, { bigint: true });
   if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) fail('INVALID_PROJECT_PATH', '项目根目录不可用');
   const rootReal = await realpath(rootPath);

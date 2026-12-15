@@ -141,9 +141,10 @@ test('填写通过 Electron 选择快捷键和 insertText 完成，不回显文�
   const result = await sendPreviewTestInput(f.context, {
     kind: 'fill', stonemarkId: 'description', expectedOrigin: origin, expectedPath: path, text,
   });
+  const selectModifier = process.platform === 'darwin' ? 'meta' : 'control';
   assert.deepEqual(f.calls.filter((call) => call.name === 'input').map((call) => call.value), [
-    { type: 'keyDown', keyCode: 'A', modifiers: ['control'] },
-    { type: 'keyUp', keyCode: 'A', modifiers: ['control'] },
+    { type: 'keyDown', keyCode: 'A', modifiers: [selectModifier] },
+    { type: 'keyUp', keyCode: 'A', modifiers: [selectModifier] },
   ]);
   assert.deepEqual(f.calls.filter((call) => call.name === 'insertText').map((call) => call.value), [text]);
   assert.equal(JSON.stringify(result).includes(text), false);

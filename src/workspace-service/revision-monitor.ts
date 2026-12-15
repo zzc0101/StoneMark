@@ -5,6 +5,7 @@ import path from 'node:path';
 import { pathSchema, projectPagePath, validateProject, type Project } from '../contracts/index.js';
 import type { RevisionDraft, RevisionScanStatus } from '../contracts/revisions.js';
 import type { WorkspaceObjects } from './objects.js';
+import { normalizeSystemRootPath } from './management-key.js';
 
 const manifest = 'stonemark.project.json';
 const excluded = new Set(['.stonemark', '.git', '.codex', '.claude', '.deepseek', 'node_modules', '.vscode', '.idea']);
@@ -118,7 +119,7 @@ export class RevisionMonitor {
   private watcher?: FSWatcher; private quietTimer?: NodeJS.Timeout; private reconcileTimer?: NodeJS.Timeout;
   private generation = 0; private closed = false; private started = false; private saving = false;
   private active?: Promise<void>; private queued = false; private lastHash?: string; private rootIdentity?: string;
-  constructor(options: RevisionMonitorOptions) { this.opts = options; this.root = path.resolve(options.root); }
+  constructor(options: RevisionMonitorOptions) { this.opts = options; this.root = normalizeSystemRootPath(options.root); }
   start(): void {
     if (this.started || this.closed) return; this.started = true;
     if (this.opts.watch !== false) try {

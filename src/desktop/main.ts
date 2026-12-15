@@ -9,16 +9,18 @@ import { createReadStream } from 'node:fs';
 import { randomUUID, createHash } from 'node:crypto';
 import { z } from 'zod';
 import { readFile, mkdir, writeFile, open as openFile, realpath, lstat, readdir, stat, appendFile, truncate, unlink, rmdir, rename } from 'node:fs/promises';
-import { requestWorkspaceContext, requestWorkspaceContract, saveWorkspaceEvidenceObject, getWorkspaceEvidenceObject, listReviewDrafts, getReviewDraft, saveReviewDraft, deleteReviewDrafts, listReviewIssues, getReviewIssue, listFeedbackBatches, getFeedbackBatch, createFeedbackBatch, resumeFeedbackBatch, addFeedbackComment, resolveFeedbackRevision, decideFeedbackIssue, finishFeedbackAttempt, listRecordedFlows, getRecordedFlow, saveRecordedFlow, listReplayRuns, getReplayRun, saveReplayRun, listPublishedReviews, getPublishedBatch, getPublishedFlow, getReviewVerification, setRevisionBaseline, inspectProjectDirectory, openProjectDirectory, initializeProjectDirectory, listProjectWorkspaces, listProjectTrash, listArchivedProjectWorkspaces, archiveProjectWorkspace, unarchiveProjectWorkspace, deleteProjectWorkspace, restoreProjectWorkspace, purgeProjectWorkspace, saveProjectTemplate, listProjectTemplates, initializeProjectTemplate, requestProjectIndex, registerProjectPage, relocateProjectWorkspace, requestRevisionHistory, requestRevisionInfo, requestRevisionChanges, requestRevisionRefresh, openRevisionPreview, closeRevisionPreview, materializeRevisionForExport, getMaterializationStatus, ackMaterializationCleanup, exportWorkspacePackage, inspectWorkspacePackage, importWorkspacePackage, requestServiceStatus, getWorkspaceSettings as fetchWorkspaceSettings, saveWorkspaceSettings as persistWorkspaceSettings, getWorkspaceDiagnostics, type WorkspaceContext } from '../workspace-service/client.js';
+import { requestWorkspaceContext, requestWorkspaceContract, saveWorkspaceEvidenceObject, getWorkspaceEvidenceObject, listReviewDrafts, getReviewDraft, saveReviewDraft, deleteReviewDrafts, listReviewIssues, getReviewIssue, listFeedbackBatches, getFeedbackBatch, createFeedbackBatch, resumeFeedbackBatch, addFeedbackComment, resolveFeedbackRevision, decideFeedbackIssue, finishFeedbackAttempt, listRecordedFlows, getRecordedFlow, saveRecordedFlow, listReplayRuns, getReplayRun, saveReplayRun, listPublishedReviews, getPublishedBatch, getPublishedFlow, getReviewVerification, setRevisionBaseline, inspectProjectDirectory, openProjectDirectory, initializeProjectDirectory, listProjectWorkspaces, listProjectTrash, listArchivedProjectWorkspaces, archiveProjectWorkspace, unarchiveProjectWorkspace, deleteProjectWorkspace, restoreProjectWorkspace, purgeProjectWorkspace, saveProjectTemplate, listProjectTemplates, initializeProjectTemplate, requestProjectIndex, registerProjectPage, relocateProjectWorkspace, requestRevisionHistory, requestRevisionInfo, requestRevisionChanges, requestRevisionRefresh, openRevisionPreview, closeRevisionPreview, materializeRevisionForExport, getMaterializationStatus, ackMaterializationCleanup, exportWorkspacePackage, inspectWorkspacePackage, importWorkspacePackage, requestServiceStatus, getWorkspaceSettings as fetchWorkspaceSettings, saveWorkspaceSettings as persistWorkspaceSettings, getWorkspaceDiagnostics, getGlobalOverview, type WorkspaceContext } from '../workspace-service/client.js';
 import { workspaceEndpoint } from '../workspace-service/transport.js';
 import type { ProjectImportInput, ProjectRegisterInput } from '../contracts/project-index.js';
 import { createPreviewSession, isPreviewRequestAllowed, type PreviewRevision } from './preview-server.js';
-import { idSchema, pathSchema, projectPagePath, validateProject, type Project } from '../contracts/index.js';
+import { idSchema, pathSchema, projectPagePath, validateProject, type Project, type GlobalOverview } from '../contracts/index.js';
+import { compareGlobalOverviewProjects, createEmptyGlobalOverview, isProjectActiveWithin7d } from '../contracts/global-overview.js';
 import { readRecentProject, writeRecentProject } from './recent-projects.js';
 import { validateViewport, type ViewportPreference, type ViewportState } from './viewport.js';
 import { clampCanvasScale, computeCanvasLayout, computeFitScale, computeWheelZoomScale, computeZoomPanOffset, parseWheelZoomPayload, stepCanvasZoom, type CanvasLayout } from './canvas-zoom.js';
 import { ensureWorkspaceService } from './service-bootstrap.js';
-import { OwnedMaterializationJournal } from './owned-materialization.js';
+import { OwnedMaterializationJournal, normalizeLocalPath, resolveSafeLocalDirectory, sameLocalPath } from './owned-materialization.js';
+import { encodeCapturePng } from './capture-png.js';
 import { capturePreviewRecoveryFromCandidates, describePreviewRendererFailure, makePreviewRecoveryNotice, parsePreviewRecoveryLocation, previewRecoveryBelongsToSession, resolveOrdinaryPreviewDefaults, restorePreviewEntry, restorePreviewLocation, selectPreviewRecoveryForRetry, shouldClearPreviewRecoveryAfterNavigation, type PreviewRecoverySessionIdentity } from './preview-recovery.js';
 import { canRollbackViewport, resolveExpectedWorkspaceOwner, WorkspaceSettingsState } from './workspace-settings-state.js';
 import { saveWorkspaceSettingsInputSchema, workspaceSettingsPayloadSchema, type WorkspaceSettingsPayload, type WorkspacePreviewExplicitSelection } from '../contracts/workspace-settings.js';
@@ -122,11 +124,29 @@ function broadcastLocaleChanged(locale: AppLocale): void {
     if (!viewer.isDestroyed()) viewer.webContents.send('d15:locale-changed', locale);
   }
 }
+let lastOpenProjectShortcutAt = 0;
+function dispatchOpenProjectShortcut(): void {
+  const now = Date.now();
+  if (now - lastOpenProjectShortcutAt < 150) return;
+  lastOpenProjectShortcutAt = now;
+  if (windowRef && !windowRef.isDestroyed()) {
+    if (windowRef.isMinimized()) windowRef.restore();
+    if (!windowRef.isVisible()) windowRef.show();
+    windowRef.focus();
+    windowRef.webContents.send('d05:shortcut', 'open-project');
+    return;
+  }
+  if (process.platform === 'darwin' && !quittingCleanly && initialStartupComplete) {
+    void ensureMainWindow().then(() => {
+      if (windowRef && !windowRef.isDestroyed()) windowRef.webContents.send('d05:shortcut', 'open-project');
+    }).catch(() => undefined);
+  }
+}
 function applyApplicationMenu(locale: AppLocale): void {
   currentLocale = normalizeAppLocale(locale);
   const template = buildApplicationMenuTemplate(currentLocale, {
     onOpenProject: () => {
-      if (windowRef && !windowRef.isDestroyed()) windowRef.webContents.send('d05:shortcut', 'open-project');
+      dispatchOpenProjectShortcut();
     },
     onToggleLanguage: (nextLocale) => {
       void saveLocalePreference(nextLocale).then((saved) => {
@@ -243,6 +263,9 @@ let comparisonGeneration = 0;
 const comparisonOperations = new ComparisonOperationTracker();
 let workspaceGeneration = 0;
 let closingWindow = false;
+let ipcRegistered = false;
+let initialStartupComplete = false;
+let creatingWindow: Promise<void> | null = null;
 const transferExportRequests = new TransferRequestCache();
 const exportedArchivePaths = new Set<string>();
 const inspectedTransfers = new Map<string, { owner?: string; sourceWorkspaceId: string; generation: number; archivePath: string }>();
@@ -443,7 +466,7 @@ function recordMainNavigation(view: WebContentsView): void {
 }
 async function chooseProjectDirectory(): Promise<string | null> {
   if (d03Check) return d03Directories.shift() ?? null;
-  const result = await dialog.showOpenDialog(windowRef, { properties: ['openDirectory'] });
+  const result = await dialog.showOpenDialog(windowRef, { title: '选择项目目录', message: '选择项目目录', properties: ['openDirectory'] });
   return result.canceled || !result.filePaths[0] ? null : result.filePaths[0];
 }
 
@@ -981,7 +1004,8 @@ function installPreviewStateListeners(view: WebContentsView): void {
     if (mainView !== view || input.type !== 'keyDown') return;
     if (handleCanvasZoomKeyInput(event, input, false)) return;
     if (input.isAutoRepeat) return;
-    if ((input.control || input.meta) && !input.shift && !input.alt && input.key.toLowerCase() === 'o') { event.preventDefault(); windowRef.webContents.send('d05:shortcut', 'open-project'); }
+    const isMacNativeOpenShortcut = process.platform === 'darwin' && input.meta && !input.control && !input.shift && !input.alt && input.key.toLowerCase() === 'o';
+    if (!isMacNativeOpenShortcut && (input.control || input.meta) && !input.shift && !input.alt && input.key.toLowerCase() === 'o') { event.preventDefault(); dispatchOpenProjectShortcut(); }
     else if ((input.control || input.meta) && input.shift && !input.alt && input.key.toLowerCase() === 'k') { event.preventDefault(); void quickReviewCapture(true); }
     else if (input.key === 'F6') { event.preventDefault(); windowRef.focus(); windowRef.webContents.focus(); windowRef.webContents.send('d05:shortcut', 'focus-workbench'); }
   });
@@ -1036,7 +1060,8 @@ async function beginReviewCapture(mode:'annotate'|'quick'|'relocate', restoreFoc
   const imagePromise=captureVisiblePage(view);
   const [sample,image]=await Promise.all([samplePromise,imagePromise]);
   if (mainView!==view || view.webContents.isDestroyed() || !view.getVisible() || view.webContents.getURL()!==url || activePreview?.workspaceId!==workspaceId || workspace.kind!=='workspace'||workspace.workspaceId!==workspaceId || view.webContents.mainFrame!==frame) throw new Error('取证期间画布或页面发生变化，请重试');
-  const png=image.toPNG(), size=image.getSize(),dimensions=pngDimensions(png),pixelWidth=dimensions.width,pixelHeight=dimensions.height,snapState=stateForCurrentPage(); if (png.length>8*1024*1024)throw new Error('截图超过 8 MiB'); if (!snapState || snapState.pagePath!==state.pagePath) throw new Error('取证期间页面已变化，请重试');
+  const encoded=encodeCapturePng(image,{overflowMessage:'截图超过 8 MiB'});
+  const png=encoded.png,dimensions=pngDimensions(png),pixelWidth=dimensions.width,pixelHeight=dimensions.height,snapState=stateForCurrentPage(); if (!snapState || snapState.pagePath!==state.pagePath) throw new Error('取证期间页面已变化，请重试');
   pausedRecording=recordingRuntime.pause('annotation');
   const evidence:import('../contracts/index.js').Evidence={evidenceId:`现场-${(await import('node:crypto')).randomUUID()}`,workspaceId,revisionId:snapState.revisionId,...(snapState.pageId?{pageId:snapState.pageId}:{}),path:snapState.pagePath!,scenarioId:snapState.scenarioId??undefined,viewport:{width:sample.width,height:sample.height,scale:viewportState.displayScale},scroll:{x:sample.scrollX,y:sample.scrollY},capturedAt:new Date().toISOString()};
   const editorId=randomUUID(); reviewCapture={editorId,mode,workspaceId,reviewId:draft?.reviewId??reviewId,evidence:draft?.evidence??evidence,capturedEvidence:evidence,image:Buffer.from(png),width:pixelWidth,height:pixelHeight,candidates:sample.candidates.slice(0,160),attachments:new Map(),existingAttachments:new Map(draft?.attachments.map(a=>[a.evidenceId,{fileName:a.fileName,sizeBytes:a.sizeBytes}])??[]),sourceUrl:url,sourceFrame:frame,expectedVersion:draft?.version??null,draft: draft??undefined,resumeRecordingAfter:pausedRecording};
@@ -1260,12 +1285,8 @@ async function recoverOwnedMaterializations(workspaceId: string): Promise<void> 
   if (results.some(item => item.result === 'identity-changed')) logWorkspaceService('部分原型临时目录身份已变化，未自动清理');
 }
 function assertMaterializationReply(result: Awaited<ReturnType<typeof materializeRevisionForExport>>, operationId: string, revisionId: string, root: string, targetDirectory: string): void {
-  const samePath = (left: string, right: string) => {
-    const a = path.resolve(left), b = path.resolve(right);
-    return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
-  };
-  if (result.operationId !== operationId || result.selection.revisionId !== revisionId || !samePath(result.directory, targetDirectory)
-    || !samePath(result.parentDirectory, root) || !samePath(result.completionMarkerPath ?? '', `${targetDirectory}.stonemark-materialization.json`)
+  if (result.operationId !== operationId || result.selection.revisionId !== revisionId || !sameLocalPath(result.directory, targetDirectory)
+    || !sameLocalPath(result.parentDirectory, root) || !sameLocalPath(result.completionMarkerPath ?? '', `${targetDirectory}.stonemark-materialization.json`)
     || !/^\d+:\d+$/.test(result.targetIdentity) || !/^\d+:\d+$/.test(result.parentIdentity)) {
     throw new Error('服务完成回执与桌面物化登记不匹配');
   }
@@ -1596,6 +1617,8 @@ function requireActiveReplayState(): NonNullable<ReplayRuntimeState> {
   return state;
 }
 function registerIpc(): void {
+  if (ipcRegistered) return;
+  ipcRegistered = true;
   ipcMain.handle('d13:verification', async (event, reviewInput, batchInput) => {
     senderIsShell(event);
     const owner = requireWorkspaceId(workspace.workspaceId);
@@ -1736,6 +1759,7 @@ function registerIpc(): void {
     assertD14Owner(owner, generation, '读取原型网络策略');
     const output = await dialog.showSaveDialog(windowRef, {
       title: '导出独立原型',
+      message: '导出独立原型',
       defaultPath: path.join(app.getPath('documents'), `StoneMark-${input.revisionId}-${input.platform}.zip`),
       filters: [{ name: 'ZIP 原型包', extensions: ['zip'] }],
     });
@@ -1745,18 +1769,22 @@ function registerIpc(): void {
     try {
       const existing = await lstat(output.filePath);
       if (!existing.isFile() || existing.isSymbolicLink()) throw new Error('所选导出目标不是普通文件');
-      const confirmation = await dialog.showMessageBox(windowRef, {
-        type: 'warning',
-        title: '确认覆盖原型包',
-        message: '所选文件已存在。确认后将替换该文件。',
-        buttons: ['替换', '取消'],
-        defaultId: 1,
-        cancelId: 1,
-        noLink: true,
-      });
-      assertD14Owner(owner, generation, '确认覆盖原型包');
-      if (confirmation.response !== 0) return { cancelled: true };
-      overwriteExisting = true;
+      if (process.platform === 'darwin') {
+        overwriteExisting = true;
+      } else {
+        const confirmation = await dialog.showMessageBox(windowRef, {
+          type: 'warning',
+          title: '确认覆盖原型包',
+          message: '所选文件已存在。确认后将替换该文件。',
+          buttons: ['替换', '取消'],
+          defaultId: 1,
+          cancelId: 1,
+          noLink: true,
+        });
+        assertD14Owner(owner, generation, '确认覆盖原型包');
+        if (confirmation.response !== 0) return { cancelled: true };
+        overwriteExisting = true;
+      }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
@@ -1773,7 +1801,7 @@ function registerIpc(): void {
       assertD14Owner(owner, generation, '物化冻结修订');
       assertMaterializationReply(materialized, operationId, input.revisionId, stagingRoot, materializedPath);
       if (materialized.selection.revisionId !== input.revisionId || materialized.selection.entryPageId !== input.entryPageId || materialized.selection.scenarioId !== input.scenarioId) throw new Error('冻结修订服务返回的选择与请求不匹配');
-      if (await realpath(materialized.directory) !== await realpath(materializedPath)) throw new Error('冻结修订物化目录身份不匹配');
+      if (!sameLocalPath(await realpath(materialized.directory), await realpath(materializedPath))) throw new Error('冻结修订物化目录身份不匹配');
       const bundle = await trackD14Operation(createPrototypeBundle({
         revision: materialized.revision as FrozenRevision,
         project: materialized.project as Project,
@@ -1789,7 +1817,7 @@ function registerIpc(): void {
         signal: operationSignal as AbortSignal,
       }));
       assertD14Owner(owner, generation, '写入独立原型包');
-      exportedArchivePaths.add(path.resolve(output.filePath));
+      exportedArchivePaths.add(normalizeLocalPath(output.filePath));
       return {
         archivePath: output.filePath,
         fileName: path.basename(output.filePath),
@@ -1826,7 +1854,8 @@ function registerIpc(): void {
       if (materialized.selection.revisionId !== input.revisionId || materialized.selection.entryPageId !== input.entryPageId || materialized.selection.scenarioId !== input.scenarioId) throw new Error('冻结修订服务返回的选择与请求不匹配');
       if (JSON.stringify(validateProject(materialized.project)) !== JSON.stringify(validateProject(materialized.revision.project))) throw new Error('冻结修订项目定义不一致');
       const materializedRoot = await realpath(materialized.directory);
-      if (materializedRoot !== await realpath(materializedPath)) throw new Error('冻结物化目录身份不匹配');
+      if (!sameLocalPath(materializedRoot, await realpath(materializedPath))) throw new Error('冻结物化目录身份不匹配');
+      const normalizedMaterializedPrefix = `${normalizeLocalPath(materializedRoot)}${path.sep}`;
       assertD14FrozenFiles(materialized.revision.files, materialized.files);
       const fileMap = new Map(materialized.files.map(file => [file.path, Buffer.alloc(0)]));
       const diagnostics: PrototypeDiagnostic[] = [];
@@ -1839,11 +1868,11 @@ function registerIpc(): void {
       for (const file of materialized.files) {
         if (!pathSchema.safeParse(file.path).success) throw new Error(`冻结文件路径无效：${file.path}`);
         const target = path.resolve(materializedRoot, ...file.path.split('/'));
-        if (!target.startsWith(`${materializedRoot}${path.sep}`)) throw new Error(`冻结文件路径越界：${file.path}`);
+        if (!normalizeLocalPath(target).startsWith(normalizedMaterializedPrefix)) throw new Error(`冻结文件路径越界：${file.path}`);
         const info = await lstat(target);
         if (!info.isFile() || info.isSymbolicLink() || info.size !== file.sizeBytes) throw new Error(`冻结资源不是匹配的普通文件：${file.path}`);
         const actual = await realpath(target);
-        if (!actual.startsWith(`${materializedRoot}${path.sep}`)) throw new Error(`冻结文件真实路径越界：${file.path}`);
+        if (!normalizeLocalPath(actual).startsWith(normalizedMaterializedPrefix)) throw new Error(`冻结文件真实路径越界：${file.path}`);
         const hash = createHash('sha256');
         let size = 0;
         for await (const chunk of createReadStream(actual)) { size += chunk.length; hash.update(chunk); }
@@ -1865,34 +1894,41 @@ function registerIpc(): void {
     if (workspace.kind !== 'workspace') throw new Error('工作区导出需要已登记的真实工作区');
     const owner = requireWorkspaceId(workspace.workspaceId);
     const generation = workspaceGeneration;
+    const dialogTitle = kind === 'backup' ? '导出工作区备份' : '导出评审资料';
     const selected = await dialog.showSaveDialog(windowRef, {
-      title: kind === 'backup' ? '导出工作区备份' : '导出评审资料',
+      title: dialogTitle,
+      message: kind === 'backup'
+        ? '导出工作区备份（请选择新文件名，不会覆盖已有备份）'
+        : '导出评审资料（请选择新文件名，不会覆盖已有归档）',
       defaultPath: path.join(app.getPath('documents'), `StoneMark-${owner}-${kind}.zip`),
       filters: [{ name: 'ZIP 工作区包', extensions: ['zip'] }],
     });
     assertD14Owner(owner, generation, '选择工作区包保存位置');
     if (selected.canceled || !selected.filePath) return { cancelled: true };
-    const knownRequest = transferExportRequests.has(owner, kind, selected.filePath);
+    const rawDestination = path.resolve(selected.filePath);
+    const parentReal = await resolveSafeLocalDirectory(path.dirname(rawDestination), '所选导出目录必须是普通本地目录');
+    const destinationPath = path.join(parentReal, path.basename(rawDestination));
+    const knownRequest = transferExportRequests.has(owner, kind, destinationPath);
     try {
-      const info = await lstat(selected.filePath);
+      const info = await lstat(destinationPath);
       if (!info.isFile() || info.isSymbolicLink()) throw new Error('所选导出目标不是普通文件');
       assertTransferDestinationAllowed(true, knownRequest);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') assertTransferDestinationAllowed(false, knownRequest);
       else throw error;
     }
-    const requestId = transferExportRequests.getOrCreate(owner, kind, selected.filePath);
-    const result = await trackD14Operation(exportWorkspacePackage(owner, { kind, requestId, destinationPath: selected.filePath }));
+    const requestId = transferExportRequests.getOrCreate(owner, kind, destinationPath);
+    const result = await trackD14Operation(exportWorkspacePackage(owner, { kind, requestId, destinationPath }));
     assertD14Owner(owner, generation, '导出工作区包');
-    if (result.archivePath !== selected.filePath || result.manifest.workspaceId !== owner || result.manifest.kind !== kind) throw new Error('工作区导出服务返回身份不匹配');
-    exportedArchivePaths.add(path.resolve(result.archivePath));
+    if (!sameLocalPath(result.archivePath, destinationPath) || result.manifest.workspaceId !== owner || result.manifest.kind !== kind) throw new Error('工作区导出服务返回身份不匹配');
+    exportedArchivePaths.add(normalizeLocalPath(result.archivePath));
     return result;
   });
   ipcMain.handle('d14:open-export-folder', async (event, archivePath) => {
     senderIsShell(event);
     if (typeof archivePath !== 'string' || !archivePath.trim()) throw new Error('导出文件路径无效');
     const resolved = path.resolve(archivePath);
-    if (!exportedArchivePaths.has(resolved)) throw new Error('仅允许打开本次会话导出的文件位置');
+    if (!exportedArchivePaths.has(normalizeLocalPath(resolved))) throw new Error('仅允许打开本次会话导出的文件位置');
     const info = await lstat(resolved);
     if (!info.isFile() || info.isSymbolicLink()) throw new Error('导出文件不存在或不是普通文件');
     shell.showItemInFolder(resolved);
@@ -1902,7 +1938,7 @@ function registerIpc(): void {
     senderIsShell(event);
     const owner = workspace.kind === 'workspace' ? workspace.workspaceId : undefined;
     const generation = workspaceGeneration;
-    const selected = await dialog.showOpenDialog(windowRef, { title: '检查工作区包', properties: ['openFile'], filters: [{ name: 'ZIP 工作区包', extensions: ['zip'] }] });
+    const selected = await dialog.showOpenDialog(windowRef, { title: '检查工作区包', message: '检查工作区包', properties: ['openFile'], filters: [{ name: 'ZIP 工作区包', extensions: ['zip'] }] });
     if (owner) assertD14Owner(owner, generation, '选择待检查工作区包');
     else if (workspaceGeneration !== generation || closingWindow) throw new Error('检查工作区包期间工作区已变化');
     if (selected.canceled || selected.filePaths.length !== 1) return { cancelled: true };
@@ -1943,7 +1979,7 @@ function registerIpc(): void {
       let cached = transferImportSelections.get(selectionKey);
       if (cached && (cached.previewToken !== input.previewToken || cached.mode !== input.mode || cached.workspaceId !== owner || cached.confirmRebind !== input.confirmRebind)) throw new Error('该请求编号已用于不同的导入参数');
       if (!cached?.destinationDirectory) {
-        const chosen = await dialog.showOpenDialog(windowRef, { title: '选择新的空目录', properties: ['openDirectory', 'createDirectory'] });
+        const chosen = await dialog.showOpenDialog(windowRef, { title: '选择新的空目录', message: '选择新的空目录', properties: ['openDirectory', 'createDirectory'] });
         if (owner) assertD14Owner(owner, generation, '选择导入目标目录');
         else if (workspaceGeneration !== generation || closingWindow) throw new Error('选择导入目录期间工作区已变化');
         if (chosen.canceled || chosen.filePaths.length !== 1) return { cancelled: true };
@@ -2109,12 +2145,14 @@ function registerIpc(): void {
     });
     return { opened: true, token };
   });
-  ipcMain.handle('d08:share-focus-main', (event) => {
+  ipcMain.handle('d08:share-focus-main', async (event) => {
     senderIsShellOrViewer(event);
     if (windowRef && !windowRef.isDestroyed()) {
       if (windowRef.isMinimized()) windowRef.restore();
       windowRef.show();
       windowRef.focus();
+    } else if (process.platform === 'darwin' && !quittingCleanly && initialStartupComplete) {
+      await ensureMainWindow();
     }
     return true;
   });
@@ -2232,7 +2270,7 @@ function registerIpc(): void {
     if (workspace.kind !== 'workspace' || workspace.workspaceId !== owner) throw new Error('生成交接配置期间工作区已变化');
     const { server, ...configuration } = makeHandoffConfiguration(owner, host);
     const instructions = host === 'antigravity'
-      ? ['将 JSON 配置合并到 ~/.gemini/config/mcp_config.json（或在 Antigravity 菜单 “... > MCP Servers” 中添加）。', '每次处理批次前先读取项目契约和工作区上下文，再领取对应批次。']
+      ? ['将 JSON 配置合并到 ~/.gemini/antigravity/mcp_config.json（或在 Antigravity 菜单 “... > MCP Servers” 中添加）。', '每次处理批次前先读取项目契约和工作区上下文，再领取对应批次。']
       : ['将配置复制到宿主提供的 MCP 设置中。', '每次处理批次前先读取项目契约和工作区上下文，再领取对应批次。'];
     return { workspaceId: owner, host, directory, server, ...configuration, instructions };
   });
@@ -2285,28 +2323,19 @@ function registerIpc(): void {
     const generation = workspaceGeneration;
     const selected = await dialog.showOpenDialog(windowRef, {
       title: '选择 DSH 插件包的保存位置',
+      message: '选择 DSH 插件包的保存位置',
       properties: ['openDirectory', 'createDirectory'],
     });
     if (selected.canceled || !selected.filePaths[0]) return { cancelled: true };
     if (workspace.kind !== 'workspace' || workspace.workspaceId !== owner || workspaceGeneration !== generation || closingWindow) {
       throw new Error('选择保存位置期间工作区已变化');
     }
-    const parent = selected.filePaths[0];
-    const parentInfo = await lstat(parent);
-    const parentReal = await realpath(parent);
-    const parentMatches = process.platform === 'win32'
-      ? path.win32.normalize(parentReal).toLowerCase() === path.win32.normalize(parent).toLowerCase()
-      : path.resolve(parentReal) === path.resolve(parent);
-    if (!parentInfo.isDirectory() || parentInfo.isSymbolicLink() || !parentMatches) {
-      throw new Error('保存位置必须是普通本地目录');
-    }
+    const parentReal = await resolveSafeLocalDirectory(selected.filePaths[0], '保存位置必须是普通本地目录');
     const directory = path.join(parentReal, `StoneMark-DSH-${randomUUID().slice(0, 8)}`);
     await mkdir(directory);
     const ownedInfo = await lstat(directory);
     const ownedReal = await realpath(directory);
-    const samePath = process.platform === 'win32'
-      ? path.win32.normalize(ownedReal).toLowerCase() === path.win32.normalize(directory).toLowerCase()
-      : path.resolve(ownedReal) === path.resolve(directory);
+    const samePath = sameLocalPath(ownedReal, directory);
     if (!ownedInfo.isDirectory() || ownedInfo.isSymbolicLink() || !samePath) {
       throw new Error('无法安全创建 DSH 插件目录');
     }
@@ -2339,17 +2368,13 @@ function registerIpc(): void {
       const currentReal = await realpath(directory).catch(() => null);
       const directoryMatches = current && current.dev === ownedInfo.dev && current.ino === ownedInfo.ino
         && current.isDirectory() && !current.isSymbolicLink() && currentReal
-        && (process.platform === 'win32'
-          ? path.win32.normalize(currentReal).toLowerCase() === path.win32.normalize(directory).toLowerCase()
-          : path.resolve(currentReal) === path.resolve(directory));
+        && sameLocalPath(currentReal, directory);
       if (directoryMatches) {
         for (const item of writtenFiles) {
           const info = await lstat(item.file).catch(() => null);
           if (!info || !info.isFile() || info.isSymbolicLink() || info.dev !== item.dev || info.ino !== item.ino) continue;
           const real = await realpath(item.file).catch(() => null);
-          const sameFilePath = real && (process.platform === 'win32'
-            ? path.win32.normalize(real).toLowerCase() === path.win32.normalize(item.file).toLowerCase()
-            : path.resolve(real) === path.resolve(item.file));
+          const sameFilePath = Boolean(real && sameLocalPath(real, item.file));
           if (!sameFilePath) continue;
           const currentBytes = await readFile(item.file).catch(() => null);
           if (currentBytes && currentBytes.equals(item.bytes)) await unlink(item.file).catch(() => undefined);
@@ -2568,13 +2593,31 @@ function registerIpc(): void {
   ipcMain.handle('d07:attach', async (event, editorId) => {
     senderIsShell(event); const s=reviewCapture; if(!s||s.editorId!==editorId||workspace.workspaceId!==s.workspaceId)throw new Error('评审编辑会话无效');
     if(s.attachments.size>=20||[...s.attachments.values()].reduce((n,a)=>n+a.bytes.length,0)>=24*1024*1024)throw new Error('本次可暂存附件数量或总大小已达上限');
-    const r=await dialog.showOpenDialog(windowRef,{properties:['openFile']}); if(r.canceled||!r.filePaths[0])return null; if(reviewCapture!==s||workspace.workspaceId!==s.workspaceId)throw new Error('选择附件期间工作区已变化');
+    const r=await dialog.showOpenDialog(windowRef,{title:'选择附件',message:'选择附件',properties:['openFile']}); if(r.canceled||!r.filePaths[0])return null; if(reviewCapture!==s||workspace.workspaceId!==s.workspaceId)throw new Error('选择附件期间工作区已变化');
     const handle=await openFile(r.filePaths[0],'r'); let bytes:Buffer;
     try {const st=await handle.stat(); if(!st.isFile()||st.size>8*1024*1024)throw new Error('附件必须是 8 MiB 以内的普通文件'); bytes=await handle.readFile(); if(bytes.length!==st.size||bytes.length>8*1024*1024)throw new Error('附件读取期间大小发生变化');} finally {await handle.close();}
     if([...s.attachments.values()].reduce((n,a)=>n+a.bytes.length,0)+bytes.length>24*1024*1024)throw new Error('本次附件总大小超过 24 MiB');
     if(reviewCapture!==s||workspace.workspaceId!==s.workspaceId)throw new Error('读取附件期间工作区已变化'); const evidenceId=`附件-${(await import('node:crypto')).randomUUID()}`,fileName=path.basename(r.filePaths[0]); s.attachments.set(evidenceId,{fileName,bytes}); return {evidenceId,fileName,sizeBytes:bytes.length};
   });
-  ipcMain.handle('d07:save-attachment', async (event, editorId,evidenceId) => { senderIsShell(event); const s=reviewCapture; if(!s||s.editorId!==editorId||!s.reviewId||workspace.workspaceId!==s.workspaceId)return false; const meta=s.existingAttachments.get(evidenceId); if(!meta)throw new Error('附件尚未关联到当前草稿'); const a=s.attachments.get(evidenceId); const bytes=a?.bytes??Buffer.from(await getWorkspaceEvidenceObject(s.workspaceId,evidenceId)); if(reviewCapture!==s||workspace.kind!=='workspace'||workspace.workspaceId!==s.workspaceId)return false; const r=await dialog.showSaveDialog(windowRef,{defaultPath:meta.fileName}); if(r.canceled||!r.filePath)return false; await writeFile(r.filePath,bytes,{flag:'wx'}); return true; });
+  ipcMain.handle('d07:save-attachment', async (event, editorId,evidenceId) => {
+    senderIsShell(event);
+    const s=reviewCapture;
+    if(!s||s.editorId!==editorId||!s.reviewId||workspace.workspaceId!==s.workspaceId)return false;
+    const meta=s.existingAttachments.get(evidenceId);
+    if(!meta)throw new Error('附件尚未关联到当前草稿');
+    const a=s.attachments.get(evidenceId);
+    const bytes=a?.bytes??Buffer.from(await getWorkspaceEvidenceObject(s.workspaceId,evidenceId));
+    if(reviewCapture!==s||workspace.kind!=='workspace'||workspace.workspaceId!==s.workspaceId)return false;
+    const r=await dialog.showSaveDialog(windowRef,{title:'保存附件',message:'保存附件',defaultPath:meta.fileName});
+    if(r.canceled||!r.filePath)return false;
+    const existing=await lstat(r.filePath).catch((error)=>((error as NodeJS.ErrnoException).code==='ENOENT'?null:Promise.reject(error)));
+    if(existing&&(!existing.isFile()||existing.isSymbolicLink()))throw new Error('所选保存目标不是普通文件');
+    const temporary=`${r.filePath}.${process.pid}.${randomUUID().slice(0,8)}.tmp`;
+    await writeFile(temporary,bytes,{flag:'wx',mode:0o600});
+    try { await rename(temporary,r.filePath); }
+    catch(error) { await unlink(temporary).catch(()=>undefined); throw error; }
+    return true;
+  });
   ipcMain.handle('d07:locate', async (event, reviewId) => {
     senderIsShell(event); if(typeof reviewId!=='string'||workspace.kind!=='workspace')throw new Error('草稿标识无效');
     const requestedWorkspace=workspace.workspaceId,draft=await getReviewDraft(requestedWorkspace,reviewId); if(workspace.kind!=='workspace'||workspace.workspaceId!==requestedWorkspace)return {status:'unsupported'};
@@ -2776,6 +2819,37 @@ function registerIpc(): void {
     if (diagnostics.workspaceId !== owner) throw new Error('诊断信息归属不匹配');
     return diagnostics;
   });
+  ipcMain.handle('d15:global-overview', async (event): Promise<GlobalOverview> => {
+    senderIsShell(event);
+    try {
+      const overview = await getGlobalOverview();
+      const enrichedProjects = await Promise.all(overview.projects.map(async (project) => {
+        const recent = await readRecentProject(recentDirectory(), project.workspaceId);
+        const fallbackName = (!project.name.trim() || (project.updatedAt === null && project.total === 0 && project.flowsTotal === 0))
+          ? recent?.name?.trim()
+          : undefined;
+        return {
+          ...project,
+          name: fallbackName || project.name,
+          lastOpenedAt: recent?.lastOpenedAt ?? project.lastOpenedAt,
+        };
+      }));
+      enrichedProjects.sort(compareGlobalOverviewProjects);
+      const parsedGeneratedAt = Date.parse(overview.generatedAt);
+      const nowMs = Number.isFinite(parsedGeneratedAt) ? parsedGeneratedAt : Date.now();
+      const projectsActive7d = enrichedProjects.filter((project) => isProjectActiveWithin7d(project, nowMs)).length;
+      return {
+        ...overview,
+        summary: {
+          ...overview.summary,
+          projectsActive7d,
+        },
+        projects: enrichedProjects,
+      };
+    } catch {
+      return createEmptyGlobalOverview();
+    }
+  });
   ipcMain.handle('d15:resolve-preview-defaults', async (event, rawInput) => {
     senderIsShell(event);
     const parsed = z.object({
@@ -2876,31 +2950,34 @@ function registerIpc(): void {
     senderIsShell(event);
     if (!mainView) throw new Error('当前工作区没有可截图的预览页面');
     const image = await captureVisiblePage(mainView);
+    const { png } = encodeCapturePng(image);
     if (workspace.kind === 'demo' && workspace.storage) {
       const { randomUUID } = await import('node:crypto');
       const evidenceId = `现场-${randomUUID()}`;
-      await saveWorkspaceEvidenceObject(workspace.workspaceId, evidenceId, new Uint8Array(image.toPNG()));
+      await saveWorkspaceEvidenceObject(workspace.workspaceId, evidenceId, new Uint8Array(png));
       workspace = await requestWorkspaceContext(workspace.workspaceId);
       return { evidenceId, storage: workspace.storage };
     }
     const directory = path.join(app.getPath('userData'), 'evidence');
     await mkdir(directory, { recursive: true });
     const target = path.join(directory, `现场-${Date.now()}.png`);
-    await writeFile(target, image.toPNG());
+    await writeFile(target, png);
     return target;
   });
   ipcMain.handle('d01:capture-preview-data-url', async (event) => {
     senderIsShell(event);
     if (!mainView || mainView.webContents.isDestroyed() || !mainView.getVisible()) return null;
     const image = await captureVisiblePage(mainView);
-    return `data:image/png;base64,${image.toPNG().toString('base64')}`;
+    const { png } = encodeCapturePng(image);
+    return `data:image/png;base64,${png.toString('base64')}`;
   });
   ipcMain.handle('d01:capture-shell-data-url', async (event) => {
     senderIsShellOrViewer(event);
     const targetWindow = BrowserWindow.fromWebContents(event.sender) ?? windowRef;
     if (!targetWindow || targetWindow.isDestroyed() || targetWindow.webContents.isDestroyed()) return null;
     const image = await targetWindow.capturePage();
-    return `data:image/png;base64,${image.toPNG().toString('base64')}`;
+    const { png } = encodeCapturePng(image);
+    return `data:image/png;base64,${png.toString('base64')}`;
   });
   ipcMain.handle('d01:set-window-size', async (event, width, height) => {
     senderIsShell(event);
@@ -3037,7 +3114,8 @@ function registerIpc(): void {
   ipcMain.handle('d03:template-save', async (event, input) => { senderIsShell(event); return saveProjectTemplate(input); });
   ipcMain.handle('d03:choose-directory', async (event, title = '选择目录') => {
     senderIsShell(event);
-    const result = await dialog.showOpenDialog(windowRef, { title: typeof title === 'string' && title.trim() ? title : '选择目录', properties: ['openDirectory', 'createDirectory'] });
+    const dialogTitle = typeof title === 'string' && title.trim() ? title : '选择目录';
+    const result = await dialog.showOpenDialog(windowRef, { title: dialogTitle, message: dialogTitle, properties: ['openDirectory', 'createDirectory'] });
     return result.canceled || !result.filePaths[0] ? null : result.filePaths[0];
   });
   ipcMain.handle('d03:template-initialize', async (event, input) => {
@@ -3177,47 +3255,120 @@ async function offlineFixture(): Promise<OfflineWorkspaceContext> {
   return { kind: 'demo', workspaceId: '未连接', instanceId: '', revisionId: 'R18', project, revisions: [{ revisionId: 'R17', project: previous }, { revisionId: 'R18', project }], storage: undefined };
 }
 async function loadOfflineFixture(): Promise<void> { workspace = await offlineFixture(); }
+function applyMacDockIcon(): void {
+  if (process.platform !== 'darwin' || app.isPackaged || !app.dock) return;
+  const iconPath = path.join(assetsRoot, 'branding', 'stonemark-icon.png');
+  if (!existsSync(iconPath)) return;
+  try {
+    const icon = nativeImage.createFromPath(iconPath);
+    if (!icon.isEmpty()) app.dock.setIcon(icon);
+  } catch { /* 开发态 Dock 图标加载失败时保持默认图标 */ }
+}
+async function ensureMainWindow(): Promise<void> {
+  if (quittingCleanly) return;
+  if (windowRef && !windowRef.isDestroyed()) {
+    if (windowRef.isMinimized()) windowRef.restore();
+    if (!windowRef.isVisible()) windowRef.show();
+    windowRef.focus();
+    return;
+  }
+  if (!creatingWindow) {
+    creatingWindow = createWindow().finally(() => { creatingWindow = null; });
+  }
+  await creatingWindow;
+}
 async function createWindow(): Promise<void> {
+  if (quittingCleanly) return;
+  closingWindow = false;
+  canvasClipView = null;
+  panDragAnchor = null;
+  requestedCanvasBounds = null;
+  canvasBoundsReported = false;
+  productSurface = 'other';
+  productEnteredFullscreen = false;
+  lastPublishedViewportKey = '';
   const startupTheme = await readThemePreference();
   const startupLocale = await readLocalePreference();
   applyApplicationMenu(startupLocale);
   const resolvedTheme = resolveStartupTheme(startupTheme, nativeTheme.shouldUseDarkColors);
   const backgroundColor = resolveStartupBackgroundColor(startupTheme, nativeTheme.shouldUseDarkColors);
-  windowRef = new BrowserWindow({
+  const targetWindow = new BrowserWindow({
     width: 1440, height: 900, minWidth: 740, minHeight: 520, useContentSize: true, show: false, backgroundColor, title: 'StoneMark',
     icon: path.join(assetsRoot, 'branding', 'stonemark-icon.png'),
     webPreferences: { preload: path.join(appRoot, 'src', 'desktop', 'preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false },
   });
+  windowRef = targetWindow;
   attachWindowReadyShow(windowRef, {
     fallbackMs: STARTUP_SHOW_FALLBACK_MS,
-    onShown: () => { if (windowRef && !windowRef.isDestroyed()) windowRef.webContents.send('d05:window-shown'); },
+    onShown: () => { if (!targetWindow.isDestroyed()) targetWindow.webContents.send('d05:window-shown'); },
   });
-  windowRef.webContents.once('did-finish-load', () => {
-    if (windowRef && !windowRef.isDestroyed() && windowRef.isVisible()) windowRef.webContents.send('d05:window-shown');
+  targetWindow.webContents.once('did-finish-load', () => {
+    if (!targetWindow.isDestroyed() && targetWindow.isVisible()) targetWindow.webContents.send('d05:window-shown');
   });
-  void windowRef.webContents.setVisualZoomLevelLimits(1, 1).catch(() => undefined);
+  void targetWindow.webContents.setVisualZoomLevelLimits(1, 1).catch(() => undefined);
   ensureCanvasClipView();
-  registerIpc();
-  windowRef.webContents.on('before-input-event', (event, input) => {
+  targetWindow.webContents.on('before-input-event', (event, input) => {
     if(input.type!=='keyDown')return;
     if(handleCanvasZoomKeyInput(event,input,true))return;
     if(input.isAutoRepeat)return;
     if(workbenchHandMode && input.key==='Escape' && !input.control && !input.meta && !input.alt && !input.shift) { event.preventDefault(); applyCanvasHandMode(false); return; }
+    const isMacNativeOpenShortcut = process.platform === 'darwin' && input.meta && !input.control && !input.shift && !input.alt && input.key.toLowerCase() === 'o';
     if((input.control||input.meta)&&input.shift&&!input.alt&&input.key.toLowerCase()==='k') { event.preventDefault(); void quickReviewCapture(false); }
-    else if((input.control||input.meta)&&!input.shift&&!input.alt&&input.key.toLowerCase()==='o') { event.preventDefault(); windowRef.webContents.send('d05:shortcut','open-project'); }
-    else if(input.key==='F6') { event.preventDefault(); if(mainView?.getVisible()){mainView.webContents.focus();windowRef.webContents.send('d05:shortcut','focus-canvas');}else{windowRef.focus();windowRef.webContents.send('d05:shortcut','focus-workbench');} }
+    else if(!isMacNativeOpenShortcut&&(input.control||input.meta)&&!input.shift&&!input.alt&&input.key.toLowerCase()==='o') { event.preventDefault(); dispatchOpenProjectShortcut(); }
+    else if(input.key==='F6') { event.preventDefault(); if(mainView?.getVisible()){mainView.webContents.focus();targetWindow.webContents.send('d05:shortcut','focus-canvas');}else{targetWindow.focus();targetWindow.webContents.send('d05:shortcut','focus-workbench');} }
   });
-  await windowRef.loadFile(path.join(appRoot, 'src', 'desktop', 'shell.html'), {
-    query: { theme: resolvedTheme, locale: startupLocale },
-    hash: d03Check && !process.argv.includes('--stonemark-product') ? 'legacy' : 'product',
+  targetWindow.on('resize', setBounds);
+  targetWindow.on('enter-full-screen', () => {
+    if (windowRef !== targetWindow) return;
+    setBounds();
   });
-  windowRef.on('resize', setBounds);
-  windowRef.on('close', () => {
+  targetWindow.on('leave-full-screen', () => {
+    if (windowRef !== targetWindow) return;
+    setBounds();
+    if (productSurface === 'present') {
+      productEnteredFullscreen = false;
+      if (!targetWindow.isDestroyed()) targetWindow.webContents.send('d05:shortcut', 'exit-present');
+    }
+  });
+  targetWindow.on('close', () => {
+    if (windowRef !== targetWindow) return;
+    if (process.platform === 'darwin' && !quittingCleanly) {
+      closingWindow = true;
+      return;
+    }
     closingWindow = true;
     for (const viewer of [...shareWindows]) { if (!viewer.isDestroyed()) viewer.close(); }
     if (!quittingCleanly) app.quit();
   });
-  windowRef.on('closed', () => { closingWindow = true; canvasClipView = null; panDragAnchor = null; revisionPreviewGeneration += 1; for (const view of [...liveViews]) disposeView(view); });
+  targetWindow.on('closed', () => {
+    if (windowRef !== targetWindow) return;
+    closingWindow = true;
+    canvasClipView = null;
+    panDragAnchor = null;
+    requestedCanvasBounds = null;
+    canvasBoundsReported = false;
+    productSurface = 'other';
+    productEnteredFullscreen = false;
+    reviewCapture = null;
+    revisionPreviewGeneration += 1;
+    for (const view of [...liveViews]) disposeView(view);
+    mainView = undefined!;
+    activePreview = null;
+    previewState = null;
+    if (mainPreview) {
+      const previewToClose = mainPreview;
+      mainPreview = undefined;
+      const index = ownedSessions.indexOf(previewToClose);
+      if (index >= 0) ownedSessions.splice(index, 1);
+      void previewToClose.close().catch(() => undefined);
+    }
+    void closeRevisionSession().catch(() => undefined);
+  });
+  await targetWindow.loadFile(path.join(appRoot, 'src', 'desktop', 'shell.html'), {
+    query: { theme: resolvedTheme, locale: startupLocale },
+    hash: d03Check && !process.argv.includes('--stonemark-product') ? 'legacy' : 'product',
+  });
+  if (targetWindow.isDestroyed() || windowRef !== targetWindow) return;
   if (workspace.kind === 'workspace') { await rememberWorkspace(workspace); return; }
   if (!process.argv.includes('--d01-smoke')) return;
   if (workspace.revisionId !== 'R17' && workspace.revisionId !== 'R18') throw new Error('演示工作区修订无效');
@@ -3264,6 +3415,8 @@ async function smoke(): Promise<void> {
   }
 }
 app.whenReady().then(async () => {
+  registerIpc();
+  applyMacDockIcon();
   try { await ensureWorkspaceServiceReady(); }
   catch (error) {
     startupConnectionError = `工作区服务不可用：${error instanceof Error ? error.message : String(error)}`;
@@ -3271,7 +3424,8 @@ app.whenReady().then(async () => {
     if (process.env.STONEMARK_WORKSPACE_ID && (process.argv.includes('--d02-check') || process.argv.includes('--d01-smoke'))) throw new Error(`指定工作区连接失败：${startupConnectionError}`);
     if (process.argv.includes('--d01-smoke')) throw new Error(`工作区连接失败，smoke 已拒绝离线模式：${startupConnectionError}`);
     await loadOfflineFixture();
-    await createWindow();
+    initialStartupComplete = true;
+    await ensureMainWindow();
     return;
   }
   try {
@@ -3291,7 +3445,8 @@ app.whenReady().then(async () => {
     if (process.argv.includes('--d01-smoke')) throw new Error(`工作区连接失败，smoke 已拒绝离线模式：${String(error)}`);
     await loadOfflineFixture();
   }
-  await createWindow();
+  initialStartupComplete = true;
+  await ensureMainWindow();
   if (process.argv.includes('--d02-check')) {
     if (workspace.kind !== 'workspace') throw new Error('D02 check 要求 STONEMARK_WORKSPACE_ID 对应已授权的非 demo 工作区');
     process.stdout.write(`D02_CHECK_OK\nworkspaceId=${workspace.workspaceId}\ninstanceId=${workspace.instanceId}\nstorage=${JSON.stringify(workspace.storage)}\n`);
@@ -3308,10 +3463,20 @@ app.whenReady().then(async () => {
   for (const preview of ownedSessions) void preview.close();
   app.exit(1);
 });
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit();
+});
+app.on('activate', () => {
+  if (quittingCleanly || !initialStartupComplete) return;
+  void ensureMainWindow().catch((error) => {
+    logWorkspaceService(`重新激活创建主窗口失败：${error instanceof Error ? error.message : String(error)}`);
+  });
+});
 let quittingCleanly = false;
 app.on('before-quit', (event) => {
   if (quittingCleanly) return;
   event.preventDefault(); quittingCleanly = true; closingWindow = true;
+  for (const viewer of [...shareWindows]) { if (!viewer.isDestroyed()) viewer.close(); }
   for (const controller of d14AbortControllers) controller.abort();
   replayStartStopRequested = true;
   for (const view of [...liveViews]) disposeView(view);

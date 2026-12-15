@@ -30,6 +30,10 @@
     return context?.workspaceId || null;
   }
 
+  function copyShortcutLabel() {
+    return window.stonemarkDesktop?.platform === 'darwin' ? '⌘C' : 'Ctrl+C';
+  }
+
   function message(text, error = false) {
     const node = $('#handoff-message');
     node.textContent = text || '';
@@ -356,7 +360,7 @@
       if (owns(generation, workspaceId, batchId)) {
         textarea.focus();
         textarea.select();
-        message(`复制失败：${error.message}。文本已选中，可按 Ctrl+C 手动复制。`, true);
+        message(`复制失败：${error.message}。文本已选中，可按 ${copyShortcutLabel()} 手动复制。`, true);
       }
     }
   }
@@ -386,8 +390,8 @@
   $('#handoff-copy-instruction').addEventListener('click', () => void copy('instruction'));
   $('#handoff-copy-configuration').addEventListener('click', () => void copy('configuration'));
   $('#handoff-export-dsh-plugin').addEventListener('click', () => void exportDshPlugin());
-  $('#handoff-copy-selection').addEventListener('click', () => { $('#handoff-instruction').focus(); $('#handoff-instruction').select(); message('已选中指令文本，请按 Ctrl+C 复制。'); });
-  $('#handoff-select-configuration').addEventListener('click', () => { $('#handoff-configuration').focus(); $('#handoff-configuration').select(); message('已选中配置文本，请按 Ctrl+C 复制。'); });
+  $('#handoff-copy-selection').addEventListener('click', () => { $('#handoff-instruction').focus(); $('#handoff-instruction').select(); message(`已选中指令文本，请按 ${copyShortcutLabel()} 复制。`); });
+  $('#handoff-select-configuration').addEventListener('click', () => { $('#handoff-configuration').focus(); $('#handoff-configuration').select(); message(`已选中配置文本，请按 ${copyShortcutLabel()} 复制。`); });
   $('#handoff-diagnose-retry').addEventListener('click', () => void loadDiagnosis());
   $('#handoff-batch-retry').addEventListener('click', () => { if (state.batchId) void loadBatch(state.batchId, state.generation); });
   $('#handoff-config-retry').addEventListener('click', () => void loadSetup());

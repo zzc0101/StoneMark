@@ -3,6 +3,7 @@ import { openPalette, setSources } from './palette.js';
 import { closeKeyboardHelp, installShortcuts, openKeyboardHelp } from './shortcuts.js';
 import { createSidebarController } from './sidebar.js';
 import { applyDocumentLocale, getLocale, installDomAutoTranslator, isEnglish, onLocaleChange, readInitialLocale, setLocale } from './i18n.js';
+import { mountHome } from '../views/home.js';
 import { mountWorkbench } from '../views/workbench.js';
 import { mountAnnotate } from '../views/annotate.js';
 import { mountPresent } from '../views/present.js';
@@ -29,7 +30,7 @@ import { moduleLabel, pageLabel, scenarioLabel, scenarioValue } from './labels.j
 
 const sections = new Map();
 const pageRoutes = [
-  { title: '首页', path: '/', key: 'home', nav: '' },
+  { title: '首页', path: '/', key: 'home', nav: 'home' },
   { title: '导入项目', path: '/import', key: 'import', nav: '' },
   { title: '状态与异常', path: '/states', key: 'states', nav: '' },
   { title: '我的项目', path: '/projects', key: 'projects', nav: 'projects' },
@@ -101,6 +102,8 @@ function mountShell() {
   }
   const isMac = window.stonemarkDesktop?.platform === 'darwin';
   const modKey = isMac ? '⌘' : 'Ctrl+';
+  const wheelModKey = isMac ? '⌘+滚轮' : 'Ctrl+滚轮';
+  const quickCaptureKey = isMac ? '⌘+Shift+K' : 'Ctrl+Shift+K';
   const host = document.createElement('div');
   host.className = 'c-ui';
   host.innerHTML = `<div class="c-app">
@@ -119,7 +122,7 @@ function mountShell() {
       </div>
     </aside>
     <main class="c-content"><div id="c-view-host"></div></main>
-    <dialog class="c-keys" id="stonemark-keys"><h2>键盘快捷键</h2><p>${modKey}K　搜索页面与问题</p><p>g w / b / f / p / s　切换页面</p><p>${modKey}滚轮 / + / - / 0　缩放或复位画布</p><p>${modKey}S　保存当前标注</p><p>${modKey}Shift+K　快捷取证</p><p>Esc　关闭浮层或返回</p><button class="c-btn" data-close-keys>关闭</button></dialog>
+    <dialog class="c-keys" id="stonemark-keys"><h2>键盘快捷键</h2><p><kbd>${modKey}K</kbd><span>搜索页面与问题</span></p><p><kbd>g h / p / w / b / f / s</kbd><span>切换页面</span></p><p><kbd>${wheelModKey} / + / - / 0</kbd><span>缩放或复位画布</span></p><p><kbd>${modKey}S</kbd><span>保存当前标注</span></p><p><kbd>${quickCaptureKey}</kbd><span>快捷取证</span></p><p><kbd>Esc</kbd><span>关闭浮层或返回</span></p><button class="c-btn" data-close-keys>关闭</button></dialog>
   </div>`;
   host.querySelector('[data-brand-slot]')?.replaceWith(brandLogo());
   document.body.append(host);
@@ -149,9 +152,10 @@ function mountShell() {
   const primaryNav = host.querySelector('.c-sidebar-nav:not(.c-sidebar-nav-secondary)');
   const secondaryNav = host.querySelector('.c-sidebar-nav-secondary');
   const viewHost = host.querySelector('#c-view-host');
-  const primaryNavKeys = ['projects', 'workbench', 'board', 'flows', 'delivery'];
-  const navLabels = { projects: '项目', workbench: '工作台', board: '问题看板', flows: '流程', delivery: '交付', settings: '设置' };
+  const primaryNavKeys = ['home', 'projects', 'workbench', 'board', 'flows', 'delivery'];
+  const navLabels = { home: '首页', projects: '项目', workbench: '工作台', board: '问题看板', flows: '流程', delivery: '交付', settings: '设置' };
   const navIcons = {
+    home: '<svg class="c-nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 7.2 8 2.5l5.5 4.7"/><path d="M4 6.2v6.6a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1V6.2"/><path d="M6.6 13.8V9.6h2.8v4.2"/></svg>',
     projects: '<svg class="c-nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.2 4.5a1.3 1.3 0 0 1 1.3-1.3h2.9l1.3 1.4h4.8a1.3 1.3 0 0 1 1.3 1.3v5.6a1.3 1.3 0 0 1-1.3 1.3H3.5a1.3 1.3 0 0 1-1.3-1.3V4.5Z"/></svg>',
     workbench: '<svg class="c-nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="1.5"/><path d="M2 6h12M6.2 6v7.5"/></svg>',
     board: '<svg class="c-nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="3.2" height="10.5" rx="0.9"/><rect x="6.4" y="2.5" width="3.2" height="7.2" rx="0.9"/><rect x="10.8" y="2.5" width="3.2" height="9" rx="0.9"/></svg>',
@@ -394,6 +398,7 @@ function routePage(page, ctx) {
   if (page.key === 'present') return mountPresent(section, page.params, ctx);
   if (page.key === 'record') return mountRecording(section, page.params, ctx);
   void window.stonemarkDesktop?.setProductSurface?.('other');
+  if (page.key === 'home') return mountHome(section, page.params, ctx);
   if (page.key === 'states') return mountStates(section);
   if (page.key === 'board') return mountBoard(section, {}, ctx);
   if (page.key === 'issue') return mountIssue(section, { id: page.params?.id }, ctx);
@@ -410,7 +415,6 @@ function routePage(page, ctx) {
   const title = document.createElement('h1');
   title.textContent = page.title;
   section.append(title);
-  if (page.key === 'home') return renderHome(section);
   if (page.key === 'import') return renderImport(section);
   if (page.key === 'share') return paragraph(section, '分享将在后续阶段提供。');
   const legacyActions = {
@@ -437,97 +441,11 @@ function emptyCard(title, description, label, action) {
   return h('section', { class: 'c-card c-empty c-empty-card' }, [h('b', { text: title }), h('span', { text: description }), action ? h('button', { class: 'c-btn c-primary', type: 'button', text: label, onclick: action }) : null]);
 }
 
-function renderHome(section) {
-  section.replaceChildren();
-  const host = h('div', { class: 'c-home-page' });
-  const snapshot = window.stonemarkViewBridge?.snapshot?.() || {};
-  const projectName = snapshot.index?.project?.name || '还没有打开项目';
-  const hour = new Date().getHours();
-  const greeting = hour < 12 ? '早上好' : hour < 18 ? '下午好' : '晚上好';
-  host.append(pageHead('WORKSPACE / 首页', `${greeting}，继续你的评审`, projectName === '还没有打开项目' ? '打开一个本地 HTML 原型目录，开始你的第一次评审。' : `${projectName} · 继续最近一次评审，或查看待验收问题。`, [h('button', { class: 'c-btn c-primary', text: '打开项目', onclick: () => navigate('/import') }), h('button', { class: 'c-btn', text: '分享链接', onclick: () => document.querySelector('[data-share]')?.click() })]));
-  const body = h('div', { class: 'c-content c-home-content' });
-  const resumePage = snapshot.preview ? pageLabel(snapshot.preview.pageName || snapshot.preview.pagePath, snapshot.index) : '';
-  const resume = h('section', { class: 'c-card c-resume-card' }, [h('div', { class: 'c-kicker', text: '继续上次的评审' }), h('div', { class: 'c-resume-row' }, [h('div', { class: 'c-project-mark', text: projectName.slice(0, 1) }), h('div', { class: 'c-grow' }, [h('h2', { text: projectName }), h('p', { class: 'c-muted', text: resumePage ? `当前页面：${resumePage}` : '打开项目后会在这里保留页面和问题进度。' }), h('div', { class: 'c-status-row' }, [h('span', { class: 'c-status c-draft', text: '待提交' }), h('span', { class: 'c-status c-ai', text: 'AI 处理中' }), h('span', { class: 'c-status c-review', text: '待验收' })])]), h('button', { class: 'c-btn c-primary', text: '继续评审', disabled: !snapshot.workspaceId, onclick: () => navigate('/workbench') })])]);
-  const actions = !snapshot.workspaceId ? h('div', { class: 'c-home-action-grid' }, [h('section', { class: 'c-card c-home-action-card' }, [h('h2', { text: '打开项目' }), h('p', { class: 'c-muted', text: '选择本机 HTML 原型目录，扫描页面并登记入口。' }), h('button', { class: 'c-btn c-sm', text: '选择文件夹…', onclick: () => navigate('/import') })]), h('section', { class: 'c-card c-home-action-card' }, [h('h2', { text: '从分享链接打开' }), h('p', { class: 'c-muted', text: '粘贴同事发来的评审链接，直接进入问题看板。' }), h('button', { class: 'c-btn c-sm', text: '粘贴链接…', onclick: () => document.querySelector('[data-share]')?.click() })])]) : null;
-  const columns = h('div', { class: 'c-home-columns' });
-  const left = h('div', { class: 'c-home-main-column' });
-  const right = h('div', { class: 'c-home-side-column' });
-  const recent = h('section', { class: 'c-home-section' }, [h('div', { class: 'c-section-title' }, [h('h2', { text: '最近项目' }), h('button', { class: 'c-btn c-ghost c-sm', text: '查看全部', onclick: () => navigate('/projects') })])]);
-  const recentList = h('div', { class: 'c-card c-home-table-wrap' }); recent.append(recentList);
-  const overview = h('section', { class: 'c-home-section' }, [h('div', { class: 'c-section-title' }, h('h2', { text: '当前项目概览' })), h('div', { class: 'c-stat-grid c-stat-grid-three' }, [['0', '待处理', '草稿与退回问题'], ['0', '已通过', '已完成人工验收'], ['—', '平均处理', '从提出到验收通过']].map(([value, label, note]) => h('section', { class: 'c-card c-stat-card' }, [h('span', { class: 'c-kicker', text: label }), h('b', { text: value }), h('small', { text: note })]))) ]);
-  const services = h('section', { class: 'c-home-section' }, [h('div', { class: 'c-section-title' }, h('h2', { text: '本机服务' })), h('section', { class: 'c-card c-home-card' }, [h('div', { class: 'c-service-state' }, [h('span', { class: 'c-status c-draft', text: '检查中' }), h('span', { class: 'c-muted', text: '本机服务' })]), h('p', { class: 'c-muted c-service-description', text: '正在检查本机预览与工作区能力。' }), h('button', { class: 'c-btn c-sm', text: '查看诊断', onclick: () => navigate('/settings?tab=diagnostics') })])]);
-  const activityHost = h('div', {}, emptyCard('最近还没有动态', '打开项目后会记录页面、问题与验收进度。', '打开工作台', () => navigate('/workbench')));
-  const activity = h('section', { class: 'c-home-section' }, [h('div', { class: 'c-section-title' }, h('h2', { text: '最近动态' })), activityHost]);
-  const todo = h('section', { class: 'c-home-section' }, [h('div', { class: 'c-section-title' }, [h('h2', { text: '等你验收' }), h('span', { class: 'c-count', text: '0' })]), h('section', { class: 'c-card c-home-card' }, [h('p', { class: 'c-muted c-todo-description', text: '暂无待验收问题。' }), h('button', { class: 'c-btn c-primary c-sm', text: '打开问题看板', onclick: () => navigate('/board') })])]);
-  left.append(recent, overview); right.append(services, todo, activity); columns.append(left, right); body.append(resume, ...(actions ? [actions] : []), columns); host.append(body); section.append(host);
-  void (async () => {
-    let projects = [];
-    try { projects = await window.stonemarkDesktop?.listProjects?.() || []; } catch { projects = []; }
-    if (!projects.length) { recentList.append(emptyCard('还没有最近项目', '打开一个本地目录后，它会出现在这里。', '打开项目', () => navigate('/import'))); return; }
-    for (const project of projects.slice(0, 5)) {
-      const row = h('div', { class: 'c-home-project-row', dataset: { workspaceId: project.workspaceId } }, [h('span', { class: 'c-project-dot' }), h('div', { class: 'c-grow' }, [h('strong', { text: project.name || '未命名项目' }), h('small', { text: project.lastOpenedAt ? `${new Date(project.lastOpenedAt).toLocaleDateString('zh-CN')} 打开` : '尚未打开' })]), h('span', { class: 'c-muted c-project-pending', text: '待处理 —' }), h('button', { class: 'c-btn c-sm', type: 'button', text: '打开', onclick: async () => { try { const opened = await window.stonemarkDesktop.openRegistered(project.workspaceId); await window.stonemarkViewBridge?.adoptWorkspace?.(opened); navigate('/workbench'); } catch { recentList.replaceChildren(emptyCard('项目暂时无法打开', '检查目录是否仍可访问，然后重试。', '重新打开', () => navigate('/projects'))); } } })]);
-      recentList.append(row);
-    }
-  })();
-  void (async () => {
-    try {
-      const service = await window.stonemarkDesktop?.getServiceStatus?.();
-      const state = services.querySelector('.c-service-state .c-status');
-      const ready = Boolean(service?.ready);
-      state.textContent = ready ? '已就绪' : '未就绪'; state.className = `c-status ${ready ? 'c-done' : 'c-draft'}`;
-      services.querySelector('.c-service-description').textContent = ready ? `预览与工作区能力可用 · ${service.platform || '本机平台'}` : '预览诊断暂不可用，可到设置中重试。';
-    } catch { const state = services.querySelector('.c-service-state .c-status'); state.textContent = '不可用'; state.className = 'c-status c-draft'; services.querySelector('.c-service-description').textContent = '预览诊断暂不可用，可到设置中重试。'; }
-    try {
-      const current = window.stonemarkViewBridge?.snapshot?.() || {};
-      if (current.context?.kind !== 'workspace' || !current.workspaceId || !window.stonemarkDesktop?.listFeedbackIssues) return;
-      const result = await window.stonemarkDesktop.listFeedbackIssues(null, 0);
-      const items = result?.items || [];
-      const stats = overview.querySelectorAll('.c-stat-grid b');
-      const notes = overview.querySelectorAll('.c-stat-grid small');
-      const openCount = items.filter((item) => ['draft', 'returned', 'needsRelocation', 'continuable'].includes(item.status)).length;
-      const passedItems = items.filter((item) => item.status === 'passed');
-      const ready = items.filter((item) => item.status === 'readyForReview');
-      if (stats[0]) stats[0].textContent = String(openCount);
-      if (notes[0]) notes[0].textContent = `共 ${items.length} 条记录`;
-      if (stats[1]) stats[1].textContent = String(passedItems.length);
-      if (notes[1]) notes[1].textContent = `待验收 ${ready.length} 条`;
-      if (stats[2]) {
-        const durations = passedItems.map((item) => (new Date(item.updatedAt).getTime() - new Date(item.draft?.createdAt || item.updatedAt).getTime()) / 60000).filter((ms) => Number.isFinite(ms) && ms >= 0);
-        if (!durations.length) stats[2].textContent = '—';
-        else {
-          const avg = durations.reduce((sum, v) => sum + v, 0) / durations.length;
-          stats[2].textContent = avg < 1 ? '< 1 分钟' : `${Math.round(avg)} 分钟`;
-        }
-      }
-      const firstReadyTitle = String(ready[0]?.title || ready[0]?.draft?.fields?.expected || '待验收问题').replace(/^待验收[：: ]*/u, '');
-      todo.querySelector('.c-todo-description').textContent = ready.length ? `待验收：${firstReadyTitle}` : '暂无待验收问题。';
-      todo.querySelector('.c-count').textContent = String(ready.length);
-      const pending = items.filter((item) => ['draft', 'returned', 'needsRelocation', 'continuable', 'unclaimed', 'processing', 'waitingRevision'].includes(item.status)).length;
-      recentList.querySelectorAll('[data-workspace-id]').forEach((row) => { if (row.dataset.workspaceId === current.workspaceId) row.querySelector('.c-project-pending').textContent = `待处理 ${pending}`; });
-      if (items.length) {
-        const recentIssues = [...items].sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''))).slice(0, 4);
-        const listCard = h('section', { class: 'c-card c-home-table-wrap' });
-        for (const issue of recentIssues) {
-          listCard.append(h('div', { class: 'c-home-project-row' }, [
-            h('span', { class: 'c-project-dot' }),
-            h('div', { class: 'c-grow' }, [
-              h('strong', { text: issue.draft?.fields?.expected || '未命名问题' }),
-              h('small', { text: issue.updatedAt ? new Date(issue.updatedAt).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '最近更新' }),
-            ]),
-            h('button', { class: 'c-btn c-sm', type: 'button', text: '查看', onclick: () => navigate(`/issues/${encodeURIComponent(issue.reviewId)}${issue.batchId ? `?batch=${encodeURIComponent(issue.batchId)}` : ''}`) }),
-          ]));
-        }
-        activityHost.replaceChildren(listCard);
-      }
-    } catch { /* 首页保留空态。 */ }
-  })();
-}
-
 function renderImport(section) {
   section.replaceChildren();
   const host = h('div', { class: 'c-import-page' });
   host.append(pageHead('START / 导入项目', '把这里登记成一个可评审的项目', '扫描本地目录，确认页面归属、默认入口和测试场景后开始评审。'));
-  const body = h('div', { class: 'c-content c-import-content' });
+  const body = h('div', { class: 'c-import-content' });
   const status = h('p', { class: 'c-muted c-import-status', text: '选择目录后开始扫描。' });
   const pathBar = h('div', { class: 'c-import-path' }, [h('span', { text: '目录' }), h('code', { text: '尚未选择目录' }), h('button', { class: 'c-btn c-ghost c-sm', text: '更换…', onclick: () => void inspect() })]);
   const scan = h('section', { class: 'c-card c-import-scan' }, [h('div', { class: 'c-section-title' }, [h('h2', { text: '扫描结果' }), h('span', { class: 'c-count', text: '未扫描' })]), status, h('div', { class: 'c-import-results' }, emptyCard('尚未扫描项目', '选择一个包含 HTML 页面或石标项目清单的目录。', '选择目录', () => void inspect()))]);

@@ -4,6 +4,7 @@ import { lstat, mkdir, open, readdir, rename, unlink, realpath, chmod, link } fr
 import path from 'node:path';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { normalizeSystemRootPath } from './management-key.js';
 
 export type ObjectDescriptor = { sha256: string; sizeBytes: number };
 export type ObjectRecovery = { removedStagedFiles: number; missingObjects: string[]; corruptObjects: string[]; orphanObjects: string[] };
@@ -16,7 +17,7 @@ const hashBytes = (bytes: Uint8Array) => createHash('sha256').update(bytes).dige
 const validHash = (hash: string) => /^[a-f0-9]{64}$/.test(hash);
 
 async function checkedDirectory(target: string, create: boolean): Promise<string> {
-  const absolute = path.resolve(target);
+  const absolute = normalizeSystemRootPath(target);
   const parsed = path.parse(absolute);
   let cursor = parsed.root;
   for (const part of absolute.slice(parsed.root.length).split(path.sep).filter(Boolean)) {

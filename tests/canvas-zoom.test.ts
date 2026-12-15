@@ -40,11 +40,17 @@ test('滚轮缩放计算支持放大、缩小、触控板微步、行模式、�
   const zoomedOut = computeWheelZoomScale(zoomedIn, 120, 0);
   assert.ok(zoomedOut < zoomedIn && zoomedOut >= MIN_CANVAS_SCALE, `向下滚轮应缩小，实际 ${zoomedOut}`);
 
-  // Trackpad pinch emits small deltaY values with ctrlKey=true
+  // Trackpad pinch emits small deltaY values with ctrlKey=true -> smooth proportional steps without 1% explosion
   const pinchIn = computeWheelZoomScale(1.0, -4, 0);
-  assert.ok(pinchIn >= 1.01, `触控板放大微步应至少增加 1%，实际 ${pinchIn}`);
+  assert.ok(pinchIn > 1.0 && pinchIn < 1.01, `触控板放大微步应按真实比例平滑推进，实际 ${pinchIn}`);
   const pinchOut = computeWheelZoomScale(1.0, 4, 0);
-  assert.ok(pinchOut <= 0.99, `触控板缩小微步应至少减少 1%，实际 ${pinchOut}`);
+  assert.ok(pinchOut < 1.0 && pinchOut > 0.99, `触控板缩小微步应按真实比例平滑推进，实际 ${pinchOut}`);
+  let microScale = 1.0;
+  for (let i = 0; i < 20; i += 1) microScale = computeWheelZoomScale(microScale, -0.5, 0);
+  assert.ok(microScale > 1.01 && microScale < 1.03, `高频微小触控板捏合（20次 -0.5）不应爆表，实际 ${microScale}`);
+  // Discrete wheel step at small scale still advances by at least 1%
+  const discreteSmall = computeWheelZoomScale(0.25, -20, 0);
+  assert.ok(discreteSmall >= 0.26, `离散滚轮在低缩放比下仍应至少步进 1%，实际 ${discreteSmall}`);
 
   // DOM_DELTA_LINE (deltaMode = 1)
   const lineZoomIn = computeWheelZoomScale(1.0, -3, 1);
@@ -274,8 +280,12 @@ test('preview-input.cjs 支持 Ctrl/Meta/Alt+滚轮、抓手模式直接滚轮�
     [['d06:preview-pan', 'start'], ['d06:preview-pan', 'end']],
   );
 
-  // 8. Hand mode -> plain wheel zooms directly AND left-drag pans!
+  // 8. Hand mode -> plain vertical wheel zooms directly, horizontal dominant swipe ignored
   ipcHandlers.get('d06:configure-canvas')?.({}, { handMode: true });
+  let handHorizontalPrevented = false;
+  onWheel({ isTrusted: true, ctrlKey: false, metaKey: false, altKey: false, deltaX: 30, deltaY: 2, deltaMode: 0, preventDefault() { handHorizontalPrevented = true; } });
+  assert.equal(handHorizontalPrevented, false, '抓手模式下纯水平双指滑动不应误触发缩放');
+
   let handWheelPrevented = false;
   onWheel({ isTrusted: true, ctrlKey: false, metaKey: false, altKey: false, deltaY: -120, deltaMode: 0, preventDefault() { handWheelPrevented = true; } });
   assert.equal(handWheelPrevented, true, '抓手模式下普通滚轮应直接缩放画布');

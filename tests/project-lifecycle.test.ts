@@ -10,9 +10,16 @@ import { requestWorkspaceTransport } from '../src/workspace-service/transport.js
 import { managementKeyPath } from '../src/workspace-service/management-key.js';
 
 const repo = path.resolve('.');
-const endpoint = process.platform === 'win32' ? `\\\\.\\pipe\\stonemark-lifecycle-${process.pid}-${randomUUID().slice(0, 8)}` : path.join(await realpath(os.tmpdir()), `stonemark-${process.pid}-${randomUUID().slice(0, 8)}`, 's.sock');
+const endpoint = await (async () => {
+  if (process.platform === 'win32') return `\\\\.\\pipe\\stonemark-lifecycle-${process.pid}-${randomUUID().slice(0, 8)}`;
+  const dirName = `sm-lc-${process.pid}-${randomUUID().slice(0, 6)}`;
+  const candidate = path.join(await realpath(os.tmpdir()), dirName, 's.sock');
+  if (Buffer.byteLength(candidate) <= 96) return candidate;
+  return path.join(process.platform === 'darwin' ? '/private/tmp' : '/tmp', dirName, 's.sock');
+})();
 
 test('项目登记迁移、生命周期和模板初始化保持源目录安全', async () => {
+  await mkdir(path.join(repo, '.artifacts'), { recursive: true });
   const sandbox = await mkdtemp(path.join(repo, '.artifacts', 'project-lifecycle-'));
   const data = path.join(sandbox, 'data');
   const previousDataDirectory = process.env.STONEMARK_DATA_DIR;

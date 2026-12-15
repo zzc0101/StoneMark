@@ -16,6 +16,7 @@ import type { PublishedReviewListOptions, PublishedReviewPage, PublishedBatchPag
 import type { AIHostConfiguration, AIHostConfigurationPayload, AIHostRun, AIHostRunCreateInput, AIHostRunUpdateInput, AIHostRunConfirmExitInput, AIHostRunPage, FeedbackHost } from '../contracts/ai-hosts.js';
 import type { ReviewVerificationContext } from '../contracts/review-verification.js';
 import type { ExportWorkspacePackageInput, ExportWorkspacePackageResult, InspectWorkspacePackageInput, InspectWorkspacePackageResult, ImportWorkspacePackageInput, ImportWorkspacePackageResult, MaterializeRevisionForExportInput, MaterializeRevisionForExportResult, MaterializationStatus, MaterializationAckInput } from '../contracts/workspace-transfer.js';
+import type { GlobalOverview } from '../contracts/global-overview.js';
 
 const endpoint = workspaceEndpoint();
 export async function listReviewDrafts(workspaceId:string,offset=0):Promise<ReviewDraftPage>{return await requestWorkspaceTransport(endpoint,{method:'review_draft_list',workspaceId,offset}) as ReviewDraftPage;}
@@ -117,6 +118,7 @@ export async function requestServiceStatus():Promise<WorkspaceServiceStatus>{ret
 export async function getWorkspaceSettings(workspaceId:string):Promise<WorkspaceSettings>{return await management('workspace_settings_get',{workspaceId}) as WorkspaceSettings;}
 export async function saveWorkspaceSettings(workspaceId:string,input:SaveWorkspaceSettingsInput):Promise<WorkspaceSettings>{return await management('workspace_settings_save',{workspaceId,input}) as WorkspaceSettings;}
 export async function getWorkspaceDiagnostics(workspaceId:string):Promise<WorkspaceDiagnostics>{return await management('workspace_get_diagnostics',{workspaceId}) as WorkspaceDiagnostics;}
+export async function getGlobalOverview():Promise<GlobalOverview>{return await management('/v1/global-overview',{},10_000) as GlobalOverview;}
 export async function requestWorkspaceContext(workspaceId = process.env.STONEMARK_WORKSPACE_ID): Promise<WorkspaceContext> { return await requestWorkspaceTransport(endpoint, { method:'project_get_context', workspaceId }) as WorkspaceContext; }
 export async function requestWorkspaceContract() { const result = await requestWorkspaceTransport(endpoint, { method:'project_get_contract' }) as { contract: typeof contract }; return result.contract; }
 export async function saveWorkspaceEvidenceObject(workspaceId:string,evidenceId:string,bytes:Uint8Array) { if(bytes.byteLength>8*1024*1024) throw new Error('证据对象超过 8 MiB'); return await requestWorkspaceTransport(endpoint,{method:'evidence_save_object',workspaceId,evidenceId,base64:Buffer.from(bytes).toString('base64')}); }

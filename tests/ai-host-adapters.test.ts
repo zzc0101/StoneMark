@@ -1,9 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { discoverHostCommand, launchAIHost, resolveKnownNpmShim, spawnJsonHost, type AIHostLaunchInput } from '../src/desktop/ai-host-adapters.js';
+import {
+  buildMacOSSafePath,
+  discoverHostCommand,
+  hostCandidatePaths,
+  isExecutableHostCandidate,
+  launchAIHost,
+  resolveKnownNpmShim,
+  spawnJsonHost,
+  type AIHostLaunchInput,
+} from '../src/desktop/ai-host-adapters.js';
 import { handoffServer } from '../src/desktop/handoff-runtime.js';
 import type { HostApproval } from '../src/desktop/ai-host-runtime.js';
 
@@ -400,6 +409,109 @@ test('Windows停止owned宿主时同时停止持续写入的子进程树', { ski
   } finally {
     await host.session.stop().catch(() => undefined);
     await new Promise((resolve) => setTimeout(resolve, 7200));
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('macOS 安全 PATH 扩展去重保序并覆盖常见宿主候选目录', () => {
+  const safePath = buildMacOSSafePath(
+    '/usr/bin:/bin:/opt/homebrew/bin',
+    '/Users/tester',
+    ['/custom/host/bin', '/usr/bin'],
+  );
+  const parts = safePath.split(':');
+  assert.equal(parts[0], '/custom/host/bin', '额外目录应排在首位');
+  assert.equal(parts.indexOf('/usr/bin'), 1, '保留原 PATH 顺序并去重');
+  assert.equal(parts.filter((item) => item === '/opt/homebrew/bin').length, 1, '不应重复出现目录');
+  assert.ok(parts.includes('/opt/homebrew/bin'));
+  assert.ok(parts.includes('/usr/local/bin'));
+  assert.ok(parts.includes('/Users/tester/.local/bin'));
+  assert.ok(parts.includes('/Users/tester/.npm-global/bin'));
+  assert.ok(parts.includes('/Users/tester/.volta/bin'));
+  assert.ok(parts.includes('/Users/tester/.nvm/current/bin'));
+
+  const macEnv = { PATH: '/usr/bin:/bin', HOME: '/Users/tester' };
+  const claudePaths = hostCandidatePaths('claude-code', { platform: 'darwin', env: macEnv, homeDir: '/Users/tester' });
+  assert.ok(claudePaths.includes('/Users/tester/.local/bin/claude'));
+  assert.ok(claudePaths.includes('/opt/homebrew/bin/claude'));
+
+  const codexPaths = hostCandidatePaths('codex', { platform: 'darwin', env: macEnv, homeDir: '/Users/tester' });
+  assert.ok(codexPaths.includes('/Applications/Codex.app/Contents/Resources/codex'));
+  assert.ok(codexPaths.includes('/Users/tester/Applications/Codex.app/Contents/Resources/codex'));
+  assert.ok(codexPaths.includes('/opt/homebrew/bin/codex'));
+
+  const dshPaths = hostCandidatePaths('dsh', { platform: 'darwin', env: macEnv, homeDir: '/Users/tester' });
+  assert.ok(dshPaths.includes('/Users/tester/.local/bin/dsh'));
+  assert.ok(dshPaths.includes('/opt/homebrew/bin/dsh'));
+
+  const agyPaths = hostCandidatePaths('antigravity', { platform: 'darwin', env: macEnv, homeDir: '/Users/tester' });
+  assert.ok(agyPaths.includes('/Applications/Antigravity.app/Contents/Resources/bin/agy'));
+  assert.ok(agyPaths.includes('/Users/tester/Applications/Antigravity.app/Contents/Resources/bin/agy'));
+  assert.ok(agyPaths.includes('/Users/tester/.gemini/antigravity/bin/agy'));
+  assert.ok(agyPaths.includes('/opt/homebrew/bin/agy'));
+});
+
+test('POSIX 可执行候选校验排除目录与无执行权限文件，仅接受可执行普通文件', { skip: process.platform === 'win32' }, async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'stonemark-host-exec-'));
+  try {
+    const subDir = path.join(directory, 'codex');
+    await mkdir(subDir);
+    const nonExec = path.join(directory, 'claude-no-exec');
+    await writeFile(nonExec, '#!/bin/sh\necho hi\n', 'utf8');
+    await chmod(nonExec, 0o644);
+    const execFile = path.join(directory, 'claude-exec');
+    await writeFile(execFile, '#!/bin/sh\necho hi\n', 'utf8');
+    await chmod(execFile, 0o755);
+
+    assert.equal(await isExecutableHostCandidate(subDir), false, '目录不得被误判为可执行宿主');
+    assert.equal(await isExecutableHostCandidate(nonExec), false, '缺少 X_OK 的普通文件不得通过校验');
+    assert.equal(await isExecutableHostCandidate(execFile), true, '具备 X_OK 的普通文件应通过校验');
+
+    const rejected = await discoverHostCommand({ host: 'claude-code', command: nonExec, args: [], provider: null, model: null });
+    assert.equal(rejected.available, false);
+    const accepted = await discoverHostCommand({ host: 'claude-code', command: execFile, args: [], provider: null, model: null });
+    assert.equal(accepted.available, true);
+    assert.equal(accepted.command, execFile);
+    if (process.platform === 'darwin') {
+      assert.ok(accepted.environment?.PATH?.includes(directory), 'macOS 发现结果应注入命中命令目录到 PATH');
+      assert.ok(accepted.environment?.PATH?.includes('/opt/homebrew/bin'), 'macOS 发现结果应注入 Homebrew bin 到 PATH');
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('POSIX 停止 owned 宿主时通过独立进程组一并清理派生的子进程树，并在 macOS 注入扩展 PATH', { skip: process.platform === 'win32' }, async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'stonemark-posix-tree-'));
+  const marker = path.join(directory, 'child-marker.txt');
+  const childSource = `const fs=require('node:fs');setInterval(()=>fs.appendFileSync(${JSON.stringify(marker)},'x\\n'),40);setTimeout(()=>process.exit(0),10000);`;
+  const parentSource = `const {spawn}=require('node:child_process');const rl=require('node:readline').createInterface({input:process.stdin});rl.on('line',line=>{const m=JSON.parse(line);if(m.method==='start'){spawn(${JSON.stringify(process.execPath)},['-e',${JSON.stringify(childSource)}],{stdio:'ignore'});process.stdout.write(JSON.stringify({ready:true,path:process.env.PATH||''})+'\\n');}});setInterval(()=>{},1000);setTimeout(()=>process.exit(0),10000);`;
+  const parent = path.join(directory, 'parent.js');
+  await writeFile(parent, parentSource, 'utf8');
+  const host = spawnJsonHost({ command: process.execPath, args: [parent], cwd: directory, env: { ...process.env, PATH: '/usr/bin:/bin' } });
+  const ready = new Promise<string>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('POSIX 子进程树 fixture 启动超时')), 3000);
+    host.onMessage((message) => {
+      if (message.ready === true) { clearTimeout(timer); resolve(String(message.path ?? '')); }
+    });
+  });
+  host.notify('start');
+  try {
+    const childPath = await ready;
+    if (process.platform === 'darwin') {
+      assert.ok(childPath.includes(path.dirname(process.execPath)), 'macOS 子进程应包含宿主二进制目录');
+      assert.ok(childPath.includes('/opt/homebrew/bin'), 'macOS 子进程应包含 /opt/homebrew/bin');
+    }
+    await new Promise((resolve) => setTimeout(resolve, 160));
+    await host.session.stop();
+    const exit = await Promise.race([host.session.waitForExit(), new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000))]);
+    assert.ok(exit, `POSIX 宿主应在进程组清理后退出：${JSON.stringify(host.diagnostics())}`);
+    const before = await readFile(marker, 'utf8').catch(() => '');
+    await new Promise((resolve) => setTimeout(resolve, 180));
+    const after = await readFile(marker, 'utf8').catch(() => '');
+    assert.equal(after, before, '派生的子进程不应在进程组终止后继续写入');
+  } finally {
+    await host.session.stop().catch(() => undefined);
     await rm(directory, { recursive: true, force: true });
   }
 });

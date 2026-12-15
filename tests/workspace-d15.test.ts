@@ -229,9 +229,13 @@ test('真实服务管道提供状态、设置、预览网络与存储诊断，�
   const projectDirectory = path.join(root, 'project');
   const secondProjectDirectory = path.join(root, 'second-project');
   const dataDirectory = path.join(root, 'app-data');
+  const defaultUnixEndpoint = path.join(root, 'workspace.sock');
+  const usesFallbackEndpoint = process.platform !== 'win32' && Buffer.byteLength(defaultUnixEndpoint) > 96;
   const endpoint = process.platform === 'win32'
     ? `\\\\.\\pipe\\stonemark-d15-${process.pid}-${Date.now()}`
-    : path.join(root, 'workspace.sock');
+    : (usesFallbackEndpoint
+        ? path.join(process.platform === 'darwin' ? '/private/tmp' : '/tmp', `sm-d15-${process.pid}-${randomUUID().slice(0, 6)}`, 'w.sock')
+        : defaultUnixEndpoint);
   await mkdir(projectDirectory, { recursive: true });
   await mkdir(secondProjectDirectory, { recursive: true });
   await mkdir(dataDirectory, { recursive: true });
@@ -258,6 +262,7 @@ test('真实服务管道提供状态、设置、预览网络与存储诊断，�
     if (service) await stopService(service);
     if (cleanupLocker) await stopService(cleanupLocker);
     await rm(root, { recursive: true, force: true });
+    if (usesFallbackEndpoint) await rm(path.dirname(endpoint), { recursive: true, force: true });
     delete process.env.STONEMARK_PIPE;
     delete process.env.STONEMARK_DATA_DIR;
   });

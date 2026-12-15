@@ -289,7 +289,7 @@ export async function mountSettings(root, _params = {}, routeCtx = {}) {
       dshBtn.hidden = host !== 'dsh';
       providerField.hidden = ['claude-code', 'antigravity'].includes(host);
       mcpPathHint.textContent = host === 'antigravity'
-        ? 'Antigravity 配置位置：将上述 JSON 合并到 ~/.gemini/config/mcp_config.json（或在 Antigravity 菜单 “... > MCP Servers” 中添加）。'
+        ? 'Antigravity 配置位置：将上述 JSON 合并到 ~/.gemini/antigravity/mcp_config.json（或在 Antigravity 菜单 “... > MCP Servers” 中添加）。'
         : '';
       configArea.value = '正在生成 MCP 配置…';
       discoveryNote.textContent = '正在检测本机宿主命令…';

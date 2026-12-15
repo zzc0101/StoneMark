@@ -12,9 +12,12 @@ import { startWorkspaceTransport, requestWorkspaceTransport, workspaceEndpoint }
 import { resolveWindowsPipeHelper } from '../src/workspace-service/windows-helper-path.js';
 
 test('连接失败保留底层系统错误码供桌面判断端点是否明确不存在', async () => {
+  const fallbackTmp = process.platform === 'darwin' ? '/private/tmp' : '/tmp';
+  const absentName = `sm-absent-${Date.now()}.sock`;
+  const candidate = path.join(await realpath(os.tmpdir()), absentName);
   const endpoint = process.platform === 'win32'
     ? `\\\\.\\pipe\\stonemark-absent-${Date.now()}`
-    : path.join(os.tmpdir(), `stonemark-absent-${Date.now()}.sock`);
+    : (Buffer.byteLength(candidate) <= 96 ? candidate : path.join(fallbackTmp, absentName));
   await assert.rejects(requestWorkspaceTransport(endpoint, {}, 500), (error: Error & { code?: string; connectionCode?: string }) => {
     assert.equal(error.code, 'CONNECT_FAILED');
     assert.ok(['ENOENT', 'ECONNREFUSED'].includes(error.connectionCode ?? ''));
@@ -25,7 +28,24 @@ test('连接失败保留底层系统错误码供桌面判断端点是否明确�
 test('Unix 传输支持中文请求、私有权限、拒绝第二实例并关闭', { skip: process.platform === 'win32' }, async () => {
   await assert.rejects(requestWorkspaceTransport('relative.sock', {}), { code: 'INVALID_ENDPOINT' });
   await assert.rejects(requestWorkspaceTransport(path.join(os.tmpdir(), 'x'.repeat(120)), {}), { code: 'INVALID_ENDPOINT' });
-  const root = await mkdtemp(path.join(await realpath(os.tmpdir()), 'stonemark-transport-'));
+  const savedPipe = process.env.STONEMARK_PIPE;
+  try {
+    delete process.env.STONEMARK_PIPE;
+    const defaultEndpoint = workspaceEndpoint();
+    assert.ok(Buffer.byteLength(defaultEndpoint) <= 96, `默认 Unix 端点路径过长：${defaultEndpoint}`);
+    if (process.platform === 'darwin') {
+      process.env.STONEMARK_PIPE = '/tmp/sm-custom/w.sock';
+      assert.equal(workspaceEndpoint(), '/private/tmp/sm-custom/w.sock');
+    }
+  } finally {
+    if (savedPipe === undefined) delete process.env.STONEMARK_PIPE;
+    else process.env.STONEMARK_PIPE = savedPipe;
+  }
+  const canonicalTmp = await realpath(os.tmpdir());
+  const baseTmp = Buffer.byteLength(path.join(canonicalTmp, 'sm-tr-xxxxxx', 'unsafe', 'bad.sock')) <= 96
+    ? canonicalTmp
+    : (process.platform === 'darwin' ? '/private/tmp' : '/tmp');
+  const root = await mkdtemp(path.join(baseTmp, 'sm-tr-'));
   const endpoint = path.join(root, 'service.sock');
   let service: Awaited<ReturnType<typeof startWorkspaceTransport>> | undefined;
   try {

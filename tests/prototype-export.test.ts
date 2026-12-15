@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createWriteStream, unlinkSync } from 'node:fs';
-import { mkdtemp, mkdir, readFile, rm, writeFile, chmod, stat, cp } from 'node:fs/promises';
-import { spawn } from 'node:child_process';
+import { mkdtemp, mkdir, readFile, realpath, rm, writeFile, chmod, stat, cp } from 'node:fs/promises';
+import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import os from 'node:os';
 import path from 'node:path';
@@ -40,7 +40,7 @@ test('依赖预检覆盖 srcset、CSS import 和静态 JavaScript 引用', () =>
 });
 
 test('ZIP 保留 macOS 启动脚本的可执行位', async () => {
-  const temporary = await mkdtemp(path.join(os.tmpdir(), 'stonemark-prototype-mode-'));
+  const temporary = await realpath(await mkdtemp(path.join(os.tmpdir(), 'stonemark-prototype-mode-')));
   try {
     const archivePath = path.join(temporary, 'mode.zip');
     const bytes = Buffer.from('#!/bin/sh\n');
@@ -51,7 +51,7 @@ test('ZIP 保留 macOS 启动脚本的可执行位', async () => {
 });
 
 test('ZIP 输出已存在时拒绝覆盖且保留原内容', async () => {
-  const temporary = await mkdtemp(path.join(os.tmpdir(), 'stonemark-prototype-existing-'));
+  const temporary = await realpath(await mkdtemp(path.join(os.tmpdir(), 'stonemark-prototype-existing-')));
   try {
     const archivePath = path.join(temporary, 'existing.zip');
     const original = Buffer.from('用户原有文件');
@@ -62,7 +62,7 @@ test('ZIP 输出已存在时拒绝覆盖且保留原内容', async () => {
 });
 
 test('ZIP 冻结源缺失或哈希变化时拒绝，取消时保留已有目标', async () => {
-  const temporary = await mkdtemp(path.join(os.tmpdir(), 'stonemark-prototype-source-'));
+  const temporary = await realpath(await mkdtemp(path.join(os.tmpdir(), 'stonemark-prototype-source-')));
   try {
     const output = path.join(temporary, 'existing.zip');
     const original = Buffer.from('原有归档');
@@ -81,7 +81,7 @@ test('ZIP 冻结源缺失或哈希变化时拒绝，取消时保留已有目标'
 });
 
 test('yazl 异步源消失会拒绝、清理partial并吸收后续库错误', async () => {
-  const temporary = await mkdtemp(path.join(os.tmpdir(), 'stonemark-prototype-async-source-'));
+  const temporary = await realpath(await mkdtemp(path.join(os.tmpdir(), 'stonemark-prototype-async-source-')));
   const source = path.join(temporary, 'source.bin');
   const output = path.join(temporary, 'partial.zip');
   const bytes = Buffer.from('异步源内容');
@@ -104,7 +104,7 @@ test('yazl 异步源消失会拒绝、清理partial并吸收后续库错误', as
 });
 
 test('ZIP 流进行中收到 AbortSignal 会等待关闭并删除partial', async () => {
-  const temporary = await mkdtemp(path.join(os.tmpdir(), 'stonemark-prototype-abort-'));
+  const temporary = await realpath(await mkdtemp(path.join(os.tmpdir(), 'stonemark-prototype-abort-')));
   const source = path.join(temporary, 'source.bin');
   const output = path.join(temporary, 'cancelled.zip');
   await writeFile(source, Buffer.alloc(8 * 1024 * 1024, 7));
@@ -131,6 +131,8 @@ test('工作区导出请求按平台路径规范化并稳定复用编号', () =>
   assert.notEqual(cache.getOrCreate('workspace-a', 'review', 'C:\\Exports\\backup.zip', 'win32'), first);
   const mac = cache.getOrCreate('workspace-a', 'backup', '/Exports/Backup.zip', 'darwin');
   assert.notEqual(cache.getOrCreate('workspace-a', 'backup', '/exports/backup.zip', 'darwin'), mac);
+  const macNfc = cache.getOrCreate('workspace-a', 'backup', '/Exports/caf\u00e9.zip', 'darwin');
+  assert.equal(cache.getOrCreate('workspace-a', 'backup', '/Exports/cafe\u0301.zip', 'darwin'), macNfc);
   assert.throws(() => assertTransferDestinationAllowed(true, false), /已存在/);
   assert.doesNotThrow(() => assertTransferDestinationAllowed(true, true));
 });
@@ -167,7 +169,7 @@ test('同工作区恢复先关闭自有预览再提交，失败时恢复原预�
 });
 
 test('导出包只带冻结资源与独立运行时，并保留 Mac 启动脚本可执行属性', async () => {
-  const temporary = await mkdtemp(path.join(os.tmpdir(), 'stonemark-prototype-export-'));
+  const temporary = await realpath(await mkdtemp(path.join(os.tmpdir(), 'stonemark-prototype-export-')));
   try {
     const projectDirectory = path.join(temporary, '冻结来源');
     await mkdir(path.join(projectDirectory, 'modules'), { recursive: true });
@@ -224,17 +226,58 @@ test('导出包只带冻结资源与独立运行时，并保留 Mac 启动脚本
     assert.ok(entries.has('runtime/selection.json'));
     const selection = JSON.parse((await readZipEntry(outputPath, 'runtime/selection.json')).toString('utf8')) as { network: { allowedOrigins: string[] } };
     assert.deepEqual(selection.network.allowedOrigins, ['https://api.example.test']);
-    if (process.platform === 'win32') await runPackagedNodeFixture(outputPath, path.join(temporary, '中文 空格 原型'));
+    if (process.platform === 'win32') await runPackagedNodeFixture(outputPath, path.join(temporary, '中文 空格 原型'), 'win32');
+
+    const macOutputPath = path.join(temporary, '独立原型-macOS.zip');
+    const macResult = await createPrototypeBundle({
+      revision, project,
+      selection: { revisionId: 'R3', entryPageId: 'home', scenarioId: null },
+      files: frozenFiles,
+      materializedDirectory: projectDirectory,
+      runtimeRoot: path.resolve('assets/runtimes'),
+      appDistRoot,
+      outputPath: macOutputPath,
+      platform: 'macos',
+      allowedOrigins: ['https://api.example.test'],
+    });
+    assert.ok(macResult.sizeBytes > source.byteLength);
+    assert.deepEqual(macResult.diagnostics, []);
+    const macEntries = await readZipEntries(macOutputPath);
+    assert.ok(macEntries.has('runtime/darwin-arm64/node'));
+    assert.ok(macEntries.has('runtime/darwin-x64/node'));
+    assert.equal(macEntries.get('runtime/darwin-arm64/node')! & 0o777, 0o755);
+    assert.equal(macEntries.get('runtime/darwin-x64/node')! & 0o777, 0o755);
+    assert.equal(macEntries.get('启动演示.command')! & 0o777, 0o755);
+    assert.equal(macEntries.has('启动演示.cmd'), false);
+    const macCommandText = (await readZipEntry(macOutputPath, '启动演示.command')).toString('utf8');
+    assert.ok(macCommandText.startsWith('#!/bin/sh\n'));
+    assert.doesNotMatch(macCommandText, /read -r -p/);
+    assert.match(macCommandText, /printf .*; read -r _/);
+    const launcherText = (await readZipEntry(macOutputPath, 'runtime/app/launcher.mjs')).toString('utf8');
+    assert.match(launcherText, /process\.once\('SIGHUP'/);
+    const usage = (await readZipEntry(macOutputPath, '使用说明.txt')).toString('utf8');
+    assert.match(usage, /Gatekeeper/);
+    if (process.platform === 'darwin') {
+      const commandFile = path.join(temporary, 'check-launcher.command');
+      await writeFile(commandFile, macCommandText, 'utf8');
+      const syntax = spawnSync('/bin/sh', ['-n', commandFile], { encoding: 'utf8' });
+      assert.equal(syntax.status, 0, syntax.stderr);
+      await runPackagedNodeFixture(macOutputPath, path.join(temporary, '中文 空格 macOS 原型'), 'darwin');
+    }
   } finally { await rm(temporary, { recursive: true, force: true }); }
 });
 
-async function runPackagedNodeFixture(archivePath: string, target: string): Promise<void> {
+async function runPackagedNodeFixture(archivePath: string, target: string, platform: 'win32' | 'darwin'): Promise<void> {
   await extractZip(archivePath, target);
-  const node = path.join(target, 'runtime', 'win-x64', 'node.exe');
+  const node = platform === 'win32'
+    ? path.join(target, 'runtime', 'win-x64', 'node.exe')
+    : path.join(target, 'runtime', `darwin-${process.arch}`, 'node');
   const launcher = path.join(target, 'runtime', 'app', 'launcher.mjs');
   const child = spawn(node, [launcher, '--self-test'], {
     cwd: target,
-    env: { SystemRoot: process.env.SystemRoot, TEMP: process.env.TEMP, TMP: process.env.TMP, PATH: '' },
+    env: platform === 'win32'
+      ? { SystemRoot: process.env.SystemRoot, TEMP: process.env.TEMP, TMP: process.env.TMP, PATH: '' }
+      : { HOME: process.env.HOME, TMPDIR: process.env.TMPDIR, PATH: '' },
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
   });
@@ -264,9 +307,20 @@ async function runPackagedNodeFixture(archivePath: string, target: string): Prom
     assert.match(stdout, /STONEMARK_PROTOTYPE_REQUEST=.*"path"/);
     assert.equal((await fetch(new URL('/.stonemark/reviews.sqlite3', targetUrl), { headers: { cookie } })).status, 404);
     assert.equal((await fetch(new URL('/runtime/selection.json', targetUrl), { headers: { cookie } })).status, 404);
+    if (platform === 'darwin') {
+      const exited = once(child, 'exit');
+      child.kill('SIGHUP');
+      const [code] = await Promise.race([
+        exited as Promise<[number | null, NodeJS.Signals | null]>,
+        new Promise<[number | null, NodeJS.Signals | null]>((_, reject) => setTimeout(() => reject(new Error('SIGHUP 未触发优雅退出')), 3000)),
+      ]);
+      assert.equal(code, 0, `收到 SIGHUP 后应优雅退出 0，实际为 ${String(code)}，stderr: ${stderr}`);
+    }
   } finally {
-    child.kill();
-    await Promise.race([once(child, 'exit'), new Promise(resolve => setTimeout(resolve, 3000))]);
+    if (child.exitCode === null) {
+      child.kill();
+      await Promise.race([once(child, 'exit'), new Promise(resolve => setTimeout(resolve, 3000))]);
+    }
   }
 }
 

@@ -1,7 +1,7 @@
 import { back, navigate } from './router.js';
 import { closePalette, openPalette } from './palette.js';
 
-const destinations = { w: '/workbench', b: '/board', f: '/flows', p: '/projects', s: '/settings' };
+const destinations = { h: '/', w: '/workbench', b: '/board', f: '/flows', p: '/projects', s: '/settings' };
 let pendingG = false;
 const keysCanvasOwner = Symbol('keyboard-help');
 let keysTrigger = null;

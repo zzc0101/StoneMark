@@ -1,11 +1,13 @@
-import { BrowserWindow } from 'electron';
+import { BrowserWindow, nativeTheme } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { projectPagePath, type Project } from '../contracts/index.js';
 import type { RecordedFlowPayload, RecordedStep } from '../contracts/recorded-flows.js';
 import type { RevisionPreview } from '../contracts/revisions.js';
+import { encodeCapturePng } from './capture-png.js';
 import { isPreviewRequestAllowed } from './preview-server.js';
 import { ReplayStepError, resolveReplayValue, type ReplayDriverResult, type ReplayVariables } from './replay-runtime.js';
 import { safeNavigationValue } from './recording-runtime.js';
+import { resolveStartupBackgroundColor } from './startup-window.js';
 
 type DomCommand = {
   kind: RecordedStep['kind'];
@@ -191,6 +193,7 @@ export class ReplayDesktop {
       useContentSize: true,
       title: `石标 · StoneMark · 流程回放 · ${input.flow.name}`,
       show: false,
+      backgroundColor: resolveStartupBackgroundColor('system', nativeTheme.shouldUseDarkColors),
       webPreferences: {
         partition: `stonemark-replay-${randomUUID()}`,
         sandbox: true,
@@ -314,15 +317,8 @@ export class ReplayDesktop {
 
   async capturePng(): Promise<Buffer> {
     if (this.window.isDestroyed()) throw new Error('回放窗口已关闭，无法截图');
-    let image = await this.window.webContents.capturePage();
-    let bytes = image.toPNG();
-    for (let index = 0; bytes.length > 8 * 1024 * 1024 && index < 8; index += 1) {
-      const size = image.getSize();
-      image = image.resize({ width: Math.max(1, Math.floor(size.width * 0.75)), height: Math.max(1, Math.floor(size.height * 0.75)) });
-      bytes = image.toPNG();
-    }
-    if (bytes.length > 8 * 1024 * 1024) throw new Error('回放截图超过 8 MiB，无法保存证据');
-    return bytes;
+    const image = await this.window.webContents.capturePage();
+    return encodeCapturePng(image, { overflowMessage: '回放截图超过 8 MiB，无法保存证据' }).png;
   }
 
   close(): void {

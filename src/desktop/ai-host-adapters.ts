@@ -1,9 +1,11 @@
 import { StringDecoder } from 'node:string_decoder';
 import { applicationVersion } from '../shared/app-version.js';
 import { contract } from '../contracts/index.js';
+import { constants as fsConstants } from 'node:fs';
 import { access, readFile, realpath, stat } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import type { AIHostConfigurationPayload } from '../contracts/ai-hosts.js';
 import type { HostExit, HostApproval, OwnedHostSession } from './ai-host-runtime.js';
@@ -13,11 +15,76 @@ export type JsonRecord = Record<string, unknown>;
 
 export type HostCommandDiscovery = { command: string | null; args: string[]; available: boolean; message: string; environment?: Record<string, string> };
 
-function hostExecutableNames(host: AIHostConfigurationPayload['host']): string[] {
-  if (host === 'codex') return process.platform === 'win32' ? ['codex.exe', 'Codex.exe', 'codex.cmd'] : ['codex'];
-  if (host === 'claude-code') return process.platform === 'win32' ? ['claude.exe', 'claude.cmd'] : ['claude'];
-  if (host === 'antigravity') return process.platform === 'win32' ? ['agy.exe', 'antigravity.exe', 'agy.cmd', 'antigravity.cmd'] : ['agy', 'antigravity'];
-  return process.platform === 'win32' ? ['dsh.exe', 'deepseek-harness.exe', 'dsh.cmd'] : ['dsh', 'deepseek-harness'];
+function hostExecutableNames(host: AIHostConfigurationPayload['host'], platform: NodeJS.Platform = process.platform): string[] {
+  if (host === 'codex') return platform === 'win32' ? ['codex.exe', 'Codex.exe', 'codex.cmd'] : ['codex'];
+  if (host === 'claude-code') return platform === 'win32' ? ['claude.exe', 'claude.cmd'] : ['claude'];
+  if (host === 'antigravity') return platform === 'win32' ? ['agy.exe', 'antigravity.exe', 'agy.cmd', 'antigravity.cmd'] : ['agy', 'antigravity'];
+  return platform === 'win32' ? ['dsh.exe', 'deepseek-harness.exe', 'dsh.cmd'] : ['dsh', 'deepseek-harness'];
+}
+
+export function macOSStandardBinDirectories(homeDir = process.env.HOME || os.homedir()): string[] {
+  const dirs = [
+    '/opt/homebrew/bin',
+    '/opt/homebrew/sbin',
+    '/usr/local/bin',
+    '/usr/local/sbin',
+  ];
+  if (homeDir) {
+    dirs.push(
+      path.join(homeDir, '.local', 'bin'),
+      path.join(homeDir, '.npm-global', 'bin'),
+      path.join(homeDir, '.volta', 'bin'),
+      path.join(homeDir, '.nvm', 'current', 'bin'),
+      path.join(homeDir, '.fnm', 'current', 'bin'),
+      path.join(homeDir, '.asdf', 'shims'),
+      path.join(homeDir, '.mise', 'shims'),
+      path.join(homeDir, '.bun', 'bin'),
+      path.join(homeDir, 'Library', 'pnpm'),
+    );
+  }
+  dirs.push('/usr/bin', '/bin', '/usr/sbin', '/sbin');
+  return dirs;
+}
+
+export function buildMacOSSafePath(
+  currentPath = process.env.PATH ?? '',
+  homeDir = process.env.HOME || os.homedir(),
+  extraDirs: string[] = [],
+): string {
+  const seen = new Set<string>();
+  const merged: string[] = [];
+  const add = (entry: string | undefined) => {
+    const trimmed = entry?.trim();
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    merged.push(trimmed);
+  };
+  for (const dir of extraDirs) add(dir);
+  for (const dir of currentPath.split(':')) add(dir);
+  for (const dir of macOSStandardBinDirectories(homeDir)) add(dir);
+  return merged.join(':');
+}
+
+export async function isExecutableHostCandidate(
+  candidate: string,
+  platform: NodeJS.Platform = process.platform,
+): Promise<boolean> {
+  try {
+    const info = await stat(candidate);
+    if (!info.isFile()) return false;
+    if (platform === 'win32') {
+      await access(candidate, fsConstants.F_OK);
+      return true;
+    }
+    if (/\.(?:cmd|bat)$/i.test(candidate)) {
+      await access(candidate, fsConstants.R_OK);
+      return true;
+    }
+    await access(candidate, fsConstants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 const npmHostPackages: Record<AIHostConfigurationPayload['host'], { name: string; bin: string }[]> = {
@@ -63,38 +130,93 @@ export async function resolveKnownNpmShim(
   return null;
 }
 
-function hostCandidatePaths(host: AIHostConfigurationPayload['host']): string[] {
-  const names = hostExecutableNames(host);
+export function hostCandidatePaths(
+  host: AIHostConfigurationPayload['host'],
+  options?: { platform?: NodeJS.Platform; env?: NodeJS.ProcessEnv; homeDir?: string },
+): string[] {
+  const platform = options?.platform ?? process.platform;
+  const env = options?.env ?? process.env;
+  const homeDir = options?.homeDir ?? env.HOME ?? (platform === 'darwin' ? os.homedir() : '');
+  const names = hostExecutableNames(host, platform);
+  const pathImpl = platform === 'win32' ? path.win32 : path.posix;
+  const delimiter = platform === 'win32' ? ';' : ':';
   const roots: string[] = [];
-  if (process.env.LOCALAPPDATA) {
-    if (host === 'codex') roots.push(path.join(process.env.LOCALAPPDATA, 'Microsoft', 'WindowsApps'));
-    if (host === 'claude-code') roots.push(path.join(process.env.LOCALAPPDATA, 'Programs', 'Claude'));
+  if (env.LOCALAPPDATA) {
+    if (host === 'codex') roots.push(pathImpl.join(env.LOCALAPPDATA, 'Microsoft', 'WindowsApps'));
+    if (host === 'claude-code') roots.push(pathImpl.join(env.LOCALAPPDATA, 'Programs', 'Claude'));
     if (host === 'antigravity') {
-      roots.push(path.join(process.env.LOCALAPPDATA, 'Programs', 'antigravity', 'resources', 'bin'));
-      roots.push(path.join(process.env.LOCALAPPDATA, 'Programs', 'antigravity', 'bin'));
+      roots.push(pathImpl.join(env.LOCALAPPDATA, 'Programs', 'antigravity', 'resources', 'bin'));
+      roots.push(pathImpl.join(env.LOCALAPPDATA, 'Programs', 'antigravity', 'bin'));
     }
   }
-  if (process.env.USERPROFILE) {
-    if (host === 'claude-code') roots.push(path.join(process.env.USERPROFILE, '.local', 'bin'));
+  if (env.USERPROFILE) {
+    if (host === 'claude-code') roots.push(pathImpl.join(env.USERPROFILE, '.local', 'bin'));
     if (host === 'antigravity') {
-      roots.push(path.join(process.env.USERPROFILE, '.gemini', 'antigravity', 'bin'));
-      roots.push(path.join(process.env.USERPROFILE, '.local', 'bin'));
+      roots.push(pathImpl.join(env.USERPROFILE, '.gemini', 'antigravity', 'bin'));
+      roots.push(pathImpl.join(env.USERPROFILE, '.local', 'bin'));
     }
   }
-  if (process.platform === 'darwin') {
-    if (host === 'codex') roots.push('/Applications/Codex.app/Contents/Resources');
-    if (host === 'claude-code') roots.push('/Applications/Claude.app/Contents/Resources');
+  if (platform === 'darwin') {
+    if (host === 'codex') {
+      roots.push('/Applications/Codex.app/Contents/Resources', '/Applications/Codex.app/Contents/MacOS');
+      if (homeDir) {
+        roots.push(
+          pathImpl.join(homeDir, 'Applications', 'Codex.app', 'Contents', 'Resources'),
+          pathImpl.join(homeDir, 'Applications', 'Codex.app', 'Contents', 'MacOS'),
+        );
+      }
+    }
+    if (host === 'claude-code') {
+      if (homeDir) {
+        roots.push(
+          pathImpl.join(homeDir, '.local', 'bin'),
+          pathImpl.join(homeDir, '.claude', 'local'),
+          pathImpl.join(homeDir, 'Applications', 'Claude.app', 'Contents', 'Resources'),
+        );
+      }
+      roots.push('/Applications/Claude.app/Contents/Resources');
+    }
+    if (host === 'dsh') {
+      if (homeDir) {
+        roots.push(
+          pathImpl.join(homeDir, '.local', 'bin'),
+          pathImpl.join(homeDir, '.dsh', 'bin'),
+          pathImpl.join(homeDir, 'Applications', 'DSH.app', 'Contents', 'Resources'),
+        );
+      }
+      roots.push('/Applications/DSH.app/Contents/Resources');
+    }
     if (host === 'antigravity') {
-      roots.push('/Applications/Antigravity.app/Contents/Resources/bin');
-      roots.push('/Applications/Antigravity.app/Contents/Resources/app/bin');
-      if (process.env.HOME) {
-        roots.push(path.join(process.env.HOME, '.gemini', 'antigravity', 'bin'));
-        roots.push(path.join(process.env.HOME, '.local', 'bin'));
+      roots.push(
+        '/Applications/Antigravity.app/Contents/Resources/bin',
+        '/Applications/Antigravity.app/Contents/Resources/app/bin',
+      );
+      if (homeDir) {
+        roots.push(
+          pathImpl.join(homeDir, 'Applications', 'Antigravity.app', 'Contents', 'Resources', 'bin'),
+          pathImpl.join(homeDir, 'Applications', 'Antigravity.app', 'Contents', 'Resources', 'app', 'bin'),
+          pathImpl.join(homeDir, '.gemini', 'antigravity', 'bin'),
+          pathImpl.join(homeDir, '.antigravity', 'antigravity', 'bin'),
+          pathImpl.join(homeDir, '.local', 'bin'),
+        );
       }
     }
   }
-  const fromPath = (process.env.PATH ?? '').split(path.delimiter).flatMap((directory) => names.map((name) => path.join(directory, name)));
-  return [...roots.flatMap((directory) => names.map((name) => path.join(directory, name))), ...fromPath];
+  const effectivePath = platform === 'darwin'
+    ? buildMacOSSafePath(env.PATH ?? '', homeDir)
+    : (env.PATH ?? '');
+  const pathDirectories = effectivePath.split(delimiter).map((dir) => dir.trim()).filter(Boolean);
+  const seen = new Set<string>();
+  const candidates: string[] = [];
+  for (const directory of [...roots, ...pathDirectories]) {
+    for (const name of names) {
+      const fullPath = pathImpl.join(directory, name);
+      if (seen.has(fullPath)) continue;
+      seen.add(fullPath);
+      candidates.push(fullPath);
+    }
+  }
+  return candidates;
 }
 
 export async function discoverHostCommand(configuration: AIHostConfigurationPayload): Promise<HostCommandDiscovery> {
@@ -104,8 +226,11 @@ export async function discoverHostCommand(configuration: AIHostConfigurationPayl
   }
   const names = hostExecutableNames(configuration.host);
   const configured = configuration.command;
+  const searchPath = process.platform === 'darwin'
+    ? buildMacOSSafePath(process.env.PATH ?? '')
+    : (process.env.PATH ?? '');
   const configuredPathCandidates = configured && !path.isAbsolute(configured)
-    ? (process.env.PATH ?? '').split(path.delimiter).flatMap((directory) => {
+    ? searchPath.split(path.delimiter).map((directory) => directory.trim()).filter(Boolean).flatMap((directory) => {
       const base = path.join(directory, configured);
       return process.platform === 'win32' && !path.extname(base) ? [base, `${base}.exe`, `${base}.cmd`] : [base];
     })
@@ -113,7 +238,7 @@ export async function discoverHostCommand(configuration: AIHostConfigurationPayl
   const candidates = configured ? [configured, ...configuredPathCandidates] : hostCandidatePaths(configuration.host);
   for (const candidate of candidates) {
     try {
-      await access(candidate);
+      if (!(await isExecutableHostCandidate(candidate))) continue;
       let command = candidate;
       let args = [...configuration.args];
       let environment: Record<string, string> | undefined;
@@ -123,6 +248,10 @@ export async function discoverHostCommand(configuration: AIHostConfigurationPayl
         command = resolved.command;
         args = resolved.args;
         environment = { ELECTRON_RUN_AS_NODE: '1' };
+      }
+      if (process.platform === 'darwin') {
+        const extraDirs = path.isAbsolute(command) ? [path.dirname(command)] : [];
+        environment = { ...(environment ?? {}), PATH: buildMacOSSafePath(process.env.PATH ?? '', process.env.HOME || os.homedir(), extraDirs) };
       }
       if (configuration.host === 'codex') args.push('app-server');
       else if (configuration.host === 'claude-code') {
@@ -215,6 +344,30 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
+function terminatePosixProcessTree(child: ChildProcess, signal: NodeJS.Signals): void {
+  const pid = child.pid;
+  if (pid) {
+    try {
+      process.kill(-pid, signal);
+      return;
+    } catch { /* 进程组不存在或不支持时回退单进程终止 */ }
+  }
+  if (child.exitCode === null && child.signalCode === null) {
+    try { child.kill(signal); } catch { /* 进程已退出时忽略 */ }
+  }
+}
+
+function waitForExitOrTimeout(exitPromise: Promise<HostExit>, timeoutMs: number): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    const timer = setTimeout(() => resolve(false), timeoutMs);
+    timer.unref?.();
+    void exitPromise.then(() => {
+      clearTimeout(timer);
+      resolve(true);
+    });
+  });
+}
+
 export function spawnJsonHost(input: {
   command: string;
   args: string[];
@@ -222,7 +375,25 @@ export function spawnJsonHost(input: {
   env: NodeJS.ProcessEnv;
   onProtocolError?: (message: string) => void;
 }): SpawnedHost {
-  const child = spawn(input.command, input.args, { cwd: input.cwd, env: input.env, shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+  const usePosixProcessGroup = process.platform !== 'win32';
+  const spawnEnv: NodeJS.ProcessEnv = process.platform === 'darwin'
+    ? {
+      ...input.env,
+      PATH: buildMacOSSafePath(
+        input.env.PATH ?? '',
+        input.env.HOME || os.homedir(),
+        path.isAbsolute(input.command) ? [path.dirname(input.command)] : [],
+      ),
+    }
+    : input.env;
+  const child = spawn(input.command, input.args, {
+    cwd: input.cwd,
+    env: spawnEnv,
+    shell: false,
+    windowsHide: true,
+    detached: usePosixProcessGroup,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
   const decoder = new JsonLineDecoder();
   const listeners = new Set<(message: JsonRecord) => void>();
   const protocolFault = deferred<string>();
@@ -311,10 +482,11 @@ export function spawnJsonHost(input: {
   const stop = () => {
     if (stopping) return stopping;
     stopping = (async () => {
-      if (child.exitCode !== null || child.signalCode !== null) return;
+      if (closed) return;
+      if (process.platform === 'win32' && (child.exitCode !== null || child.signalCode !== null)) return;
       isStopping = true;
       if (process.platform === 'win32') {
-        const ended = await Promise.race([exitPromise.then(() => true), new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 1800))]);
+        const ended = await waitForExitOrTimeout(exitPromise, 1800);
         if (!ended && child.pid && child.exitCode === null && child.signalCode === null) {
           taskkillExitCode = await killOwnedWindowsTree(child.pid);
           if (taskkillExitCode !== 0 && child.exitCode === null && child.signalCode === null) {
@@ -322,11 +494,12 @@ export function spawnJsonHost(input: {
           }
         }
       } else {
-        if (!child.stdin.destroyed) child.stdin.end();
-        const ended = await Promise.race([exitPromise.then(() => true), new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 2500))]);
-        if (!ended && child.pid && child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
-        const stopped = await Promise.race([exitPromise.then(() => true), new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 2500))]);
-        if (!stopped && child.pid && child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+        const drained = await waitForExitOrTimeout(exitPromise, 80);
+        if (!drained && !child.stdin.destroyed) child.stdin.end();
+        const ended = drained || await waitForExitOrTimeout(exitPromise, 2500);
+        if (!ended && child.pid) terminatePosixProcessTree(child, 'SIGTERM');
+        const stopped = ended || await waitForExitOrTimeout(exitPromise, 2500);
+        if (!stopped && child.pid) terminatePosixProcessTree(child, 'SIGKILL');
       }
     })();
     return stopping;
@@ -619,6 +792,7 @@ function launchCodex(input: AIHostLaunchInput): OwnedHostSession {
   const result = deferred<HostExit>();
   let threadId = input.previousSessionId;
   let turnId: string | null = null;
+  let awaitingTurnStart = false;
   let finalResult: HostExit | null = null;
   let intentionalExit = false;
   type CodexPendingApproval = { approval: HostApproval; id: string | number; elicitation: boolean };
@@ -684,6 +858,13 @@ function launchCodex(input: AIHostLaunchInput): OwnedHostSession {
   };
   void base.session.waitForExit().then(exit => ready.reject(new Error(`Codex 在初始化完成前退出（${exit.exitCode ?? '未知'}）`)));
   const onMessage = base.onMessage((message) => {
+    if (awaitingTurnStart && !turnId && isJsonRpcResponse(message) && !('error' in message)) {
+      const turnData = asRecord(message.result);
+      const turnObject = asRecord(turnData.turn);
+      if (typeof turnObject.id === 'string') turnId = turnObject.id;
+      else if (typeof turnData.turnId === 'string') turnId = turnData.turnId;
+      return;
+    }
     if (isJsonRpcRequest(message)) {
       if (message.method === 'mcpServer/elicitation/request') {
         const params = asRecord(message.params);
@@ -781,7 +962,13 @@ function launchCodex(input: AIHostLaunchInput): OwnedHostSession {
       if (typeof threadObject.id === 'string') threadId = threadObject.id;
       else if (typeof threadData.threadId === 'string') threadId = threadData.threadId;
       if (!threadId) throw new Error('Codex 未返回会话标识');
-      const turn = await base.request('turn/start', { threadId, cwd: input.cwd, approvalPolicy: 'on-request', sandboxPolicy: { type: 'workspaceWrite', writableRoots: [input.cwd], networkAccess: false }, input: [{ type: 'text', text: input.instruction }] });
+      awaitingTurnStart = true;
+      let turn: JsonRecord;
+      try {
+        turn = await base.request('turn/start', { threadId, cwd: input.cwd, approvalPolicy: 'on-request', sandboxPolicy: { type: 'workspaceWrite', writableRoots: [input.cwd], networkAccess: false }, input: [{ type: 'text', text: input.instruction }] });
+      } finally {
+        awaitingTurnStart = false;
+      }
       const turnData = asRecord(turn.result);
       const turnObject = asRecord(turnData.turn);
       if (typeof turnObject.id === 'string') turnId = turnObject.id;

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync, realpathSync } from 'node:fs';
-import { join, resolve, relative, isAbsolute, sep } from 'node:path';
+import { dirname, join, resolve, relative, isAbsolute, sep } from 'node:path';
 import { readFile, writeFile, unlink, cp, rename } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { truncate } from 'node:fs/promises';
@@ -381,9 +381,13 @@ test('D14 Windows service pipe完成备份、inspect与冻结修订物化', asyn
   const directory = createDirectory();
   const projectDirectory = join(directory, 'project');
   const serviceData = join(directory, 'service-data');
+  const defaultUnixEndpoint = join(directory, 'workspace.sock');
+  const usesFallbackEndpoint = process.platform !== 'win32' && Buffer.byteLength(defaultUnixEndpoint) > 96;
   const endpoint = process.platform === 'win32'
     ? `\\\\.\\pipe\\stonemark-d14-${process.pid}-${Date.now()}`
-    : join(directory, 'workspace.sock');
+    : (usesFallbackEndpoint
+        ? join(process.platform === 'darwin' ? '/private/tmp' : '/tmp', `sm-d14-${process.pid}-${Date.now().toString(36)}`, 'w.sock')
+        : defaultUnixEndpoint);
   let child: ChildProcess | undefined;
   try {
     const project: Project = {
@@ -990,5 +994,6 @@ test('D14 Windows service pipe完成备份、inspect与冻结修订物化', asyn
   } finally {
     if (child && child.exitCode === null) { child.kill(); await Promise.race([once(child, 'exit'), new Promise(resolveDelay => setTimeout(resolveDelay, 5000))]); }
     cleanDirectory(directory);
+    if (usesFallbackEndpoint) rmSync(dirname(endpoint), { recursive: true, force: true });
   }
 });

@@ -89,6 +89,12 @@ export function computeWheelZoomScale(
   if (normalized === 0) return clampCanvasScale(safeCurrent, lower);
   const clampedDelta = Math.max(-240, Math.min(240, normalized));
   const factor = Math.exp(-clampedDelta * 0.0012);
+  const isDiscreteStep = deltaMode !== 0 || Math.abs(clampedDelta) >= 20;
+  if (!isDiscreteStep) {
+    // 连续触控板/捏合（小幅 deltaMode === 0）按真实比例保留 4 位精度平滑缩放，避免强制 ±0.01 导致轻捏爆表
+    const smooth = Math.round(safeCurrent * factor * 10000) / 10000;
+    return Math.max(lower, Math.min(MAX_CANVAS_SCALE, smooth));
+  }
   let next = Math.round(safeCurrent * factor * 100) / 100;
   if (Math.abs(next - safeCurrent) < 0.01) {
     next = Math.round((safeCurrent + (clampedDelta < 0 ? 0.01 : -0.01)) * 100) / 100;

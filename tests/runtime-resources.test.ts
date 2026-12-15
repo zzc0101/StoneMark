@@ -34,6 +34,11 @@ for (const platform of ['win-x64', 'darwin-arm64', 'darwin-x64'] as const) {
     } else {
       assert.equal(binary.readUInt32LE(0), 0xfeedfacf);
       assert.equal(binary.readUInt32LE(4), platform === 'darwin-arm64' ? 0x0100000c : 0x01000007);
+      if (process.platform === 'darwin' && platform === `darwin-${process.arch}`) {
+        const result = spawnSync(path.join(directory, 'node'), ['-p', 'JSON.stringify({version:process.version,arch:process.arch})'], { encoding: 'utf8', windowsHide: true });
+        assert.equal(result.status, 0, result.stderr);
+        assert.deepEqual(JSON.parse(result.stdout), { version: 'v24.22.3', arch: process.arch });
+      }
     }
   });
 }

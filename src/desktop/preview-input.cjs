@@ -254,10 +254,14 @@ window.addEventListener('wheel', (event) => {
   const ctrlOrMeta = (event.ctrlKey || event.metaKey) && !event.altKey;
   const altOnly = event.altKey && !event.ctrlKey && !event.metaKey;
   if (!ctrlOrMeta && !altOnly && !handMode) return;
+  const deltaMode = typeof event.deltaMode === 'number' ? event.deltaMode : 0;
+  if (!ctrlOrMeta && !altOnly && handMode && deltaMode === 0 && Number.isFinite(event.deltaX) && Math.abs(event.deltaX) > Math.abs(event.deltaY)) {
+    return;
+  }
   event.preventDefault();
   ipcRenderer.send('d06:preview-wheel-zoom', {
     deltaY: event.deltaY,
-    deltaMode: typeof event.deltaMode === 'number' ? event.deltaMode : 0,
+    deltaMode,
     fromPreview: true,
   });
 }, { passive: false, capture: true });

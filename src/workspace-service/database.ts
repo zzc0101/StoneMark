@@ -15,6 +15,7 @@ import { aiHostConfigurationPayloadSchema, aiHostConfigurationSchema, aiHostRunS
 import { planWorkspaceTransferMerge } from './transfer-merge.js';
 import { transferCountsSchema } from '../contracts/workspace-transfer.js';
 import { saveWorkspaceSettingsInputSchema, workspaceSettingsPayloadSchema, workspaceSettingsSchema, type NormalizedWorkspaceSettings, type WorkspaceSettings } from '../contracts/workspace-settings.js';
+import { normalizeSystemRootPath } from './management-key.js';
 
 type State = { sequence: number; stableRevisionId: string | null; saving: boolean; objectCount: number; evidenceCount: number; batchCount: number; activeAttemptId: string | null };
 type DbError = Error & { code: string };
@@ -111,7 +112,7 @@ export class WorkspaceDatabase {
 
   constructor(dataDirectory: string, private readonly workspaceId: string) {
     if (!workspaceId) throw error('INVALID_WORKSPACE', '工作区标识不能为空');
-    const directory = resolve(dataDirectory);
+    const directory = normalizeSystemRootPath(dataDirectory);
     const dirStat = lstatSync(directory);
     if (!dirStat.isDirectory() || dirStat.isSymbolicLink() || realpathSync(directory) !== directory) throw error('UNSAFE_DIRECTORY', '数据目录必须是已创建的真实目录');
     const file = join(directory, 'reviews.sqlite3');

@@ -3,6 +3,8 @@ import type { RevisionPreview } from '../contracts/revisions.js';
 import { pathSchema, type Project } from '../contracts/index.js';
 import type { ReviewVerificationContext } from '../contracts/review-verification.js';
 import { isPreviewRequestAllowed } from './preview-server.js';
+import { encodeCapturePng } from './capture-png.js';
+import { resolveStartupBackgroundColor } from './startup-window.js';
 
 export type ReviewComparisonInput = {
   preview: RevisionPreview;
@@ -68,7 +70,7 @@ export class ReviewComparison {
   }
 
   static async open(input: ReviewComparisonInput): Promise<ReviewComparison> {
-    const { BrowserWindow } = await import('electron');
+    const { BrowserWindow, nativeTheme } = await import('electron');
     if (!input.isCurrent()) throw new Error('对比请求已过期');
     const window = new BrowserWindow({
       width: Math.min(input.width, 1500),
@@ -76,6 +78,8 @@ export class ReviewComparison {
       useContentSize: true,
       title: input.title,
       show: false,
+      paintWhenInitiallyHidden: true,
+      backgroundColor: resolveStartupBackgroundColor('system', nativeTheme.shouldUseDarkColors),
       autoHideMenuBar: true,
       webPreferences: {
         sandbox: true,
@@ -153,11 +157,18 @@ export class ReviewComparison {
 
   async capture(): Promise<string> {
     if (this.closed || this.window.isDestroyed()) throw new Error('对比窗口已关闭');
+    if (process.platform === 'darwin' || !this.window.isVisible()) {
+      await withTimeout(
+        this.window.webContents.executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))'),
+        500,
+        '等待对比画面合成超时',
+      ).catch(() => undefined);
+      if (this.closed || this.window.isDestroyed()) throw new Error('对比窗口已关闭');
+    }
     const image = this.captureRect
       ? await this.window.webContents.capturePage(this.captureRect)
       : await this.window.webContents.capturePage();
-    const png = image.toPNG();
-    if (png.byteLength > 8 * 1024 * 1024) throw new Error('比较截图超过 8 MiB');
+    const { png } = encodeCapturePng(image, { overflowMessage: '比较截图超过 8 MiB' });
     return `data:image/png;base64,${png.toString('base64')}`;
   }
 

@@ -51,10 +51,10 @@ test('壳层使用可折叠左侧栏替代全局顶栏，并保留分享图标�
   // 上部搜索按钮
   assert.match(sidebarHtml, /<div class="c-sidebar-search">[\s\S]*?<button class="c-cmdk-btn c-sidebar-search-btn" data-search type="button"[\s\S]*?<span class="c-sidebar-search-label">搜索<\/span><kbd>\$\{modKey\}K<\/kbd><\/button>/u);
 
-  // 中部主导航（5 项）与底部辅助导航（设置）
+  // 中部主导航（6 项，含置顶「首页」）与底部辅助导航（设置）
   assert.match(sidebarHtml, /<nav class="c-mainnav c-sidebar-nav" aria-label="主导航"><\/nav>/u);
   assert.match(sidebarHtml, /<nav class="c-mainnav c-sidebar-nav c-sidebar-nav-secondary" aria-label="辅助导航"><\/nav>/u);
-  assert.match(appSource, /primaryNavKeys\s*=\s*\['projects',\s*'workbench',\s*'board',\s*'flows',\s*'delivery'\]/u);
+  assert.match(appSource, /primaryNavKeys\s*=\s*\['home',\s*'projects',\s*'workbench',\s*'board',\s*'flows',\s*'delivery'\]/u);
   assert.match(appSource, /link\.dataset\.nav\s*=\s*page\.nav/u);
   assert.match(appSource, /if\s*\(page\.key === 'settings'\)\s*secondaryNav\?\.append\(link\)/u);
 

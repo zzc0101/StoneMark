@@ -50,6 +50,12 @@ export function buildApplicationMenuTemplate(
     { label: isEn ? 'Cut' : '剪切', role: 'cut' },
     { label: isEn ? 'Copy' : '复制', role: 'copy' },
     { label: isEn ? 'Paste' : '粘贴', role: 'paste' },
+    ...(isMac
+      ? [
+          { label: isEn ? 'Paste and Match Style' : '粘贴并匹配样式', role: 'pasteAndMatchStyle' as const },
+          { label: isEn ? 'Delete' : '删除', role: 'delete' as const },
+        ]
+      : []),
     { label: isEn ? 'Select All' : '全选', role: 'selectAll' },
   ];
 
@@ -74,21 +80,30 @@ export function buildApplicationMenuTemplate(
     { label: isEn ? 'Toggle Full Screen' : '切换全屏', role: 'togglefullscreen' },
   ];
 
-  const windowSubmenu: MenuItemConstructorOptions[] = [
-    { label: isEn ? 'Minimize' : '最小化', role: 'minimize' },
-    ...(isMac
-      ? [{ label: isEn ? 'Zoom' : '缩放', role: 'zoom' as const }]
-      : []),
-    { label: isEn ? 'Close' : '关闭', role: 'close' },
-  ];
+  const windowSubmenu: MenuItemConstructorOptions[] = isMac
+    ? [
+        { label: isEn ? 'Minimize' : '最小化', role: 'minimize' },
+        { label: isEn ? 'Zoom' : '缩放', role: 'zoom' },
+        { type: 'separator' },
+        { label: isEn ? 'Bring All to Front' : '前置全部窗口', role: 'front' },
+        { type: 'separator' },
+        { label: isEn ? 'Close' : '关闭', role: 'close' },
+      ]
+    : [
+        { label: isEn ? 'Minimize' : '最小化', role: 'minimize' },
+        { label: isEn ? 'Close' : '关闭', role: 'close' },
+      ];
 
   const template: MenuItemConstructorOptions[] = [];
 
   if (isMac) {
     template.push({
       label: 'StoneMark',
+      role: 'appMenu',
       submenu: [
         { label: isEn ? 'About StoneMark' : '关于 StoneMark', role: 'about' },
+        { type: 'separator' },
+        { label: isEn ? 'Services' : '服务', role: 'services' },
         { type: 'separator' },
         { label: isEn ? 'Hide StoneMark' : '隐藏 StoneMark', role: 'hide' },
         { label: isEn ? 'Hide Others' : '隐藏其他', role: 'hideOthers' },
@@ -103,7 +118,9 @@ export function buildApplicationMenuTemplate(
     { label: isEn ? 'File' : '文件', submenu: fileSubmenu },
     { label: isEn ? 'Edit' : '编辑', submenu: editSubmenu },
     { label: isEn ? 'View' : '视图', submenu: viewSubmenu },
-    { label: isEn ? 'Window' : '窗口', submenu: windowSubmenu },
+    isMac
+      ? { label: isEn ? 'Window' : '窗口', role: 'windowMenu', submenu: windowSubmenu }
+      : { label: isEn ? 'Window' : '窗口', submenu: windowSubmenu },
   );
 
   return template;

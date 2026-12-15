@@ -29,7 +29,8 @@ module.exports = async context => {
     const binary = path.join(path.dirname(metadataPath), metadata.nodeFile ?? 'node');
     if (metadata.nodeSha256 !== await sha256(binary)) throw new Error(`Mac 签名流程改动了 Node 二进制但元数据未同步：${binary}`);
   }
-  if (process.env.STONEMARK_MAC_SIGN_IDENTITY) {
+  const identity = process.env.STONEMARK_MAC_SIGN_IDENTITY || '';
+  if (identity && identity !== '-') {
     const appPath = path.join(context.appOutDir, 'StoneMark.app');
     const result = spawnSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', appPath], {
       encoding: 'utf8', windowsHide: true, shell: false,

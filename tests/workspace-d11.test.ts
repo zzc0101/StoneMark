@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync, realpathSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
-import { join, resolve, relative, isAbsolute } from 'node:path';
+import { dirname, join, resolve, relative, isAbsolute } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -367,9 +367,13 @@ test('D11 本机服务仅对显式工作区开放已发布读取并返回最终�
   const directory = createDirectory();
   const firstProject = join(directory, 'project-one');
   const dataDirectory = join(directory, 'service-data');
+  const defaultUnixEndpoint = join(directory, 'workspace.sock');
+  const usesFallbackEndpoint = process.platform !== 'win32' && Buffer.byteLength(defaultUnixEndpoint) > 96;
   const endpoint = process.platform === 'win32'
     ? `\\\\.\\pipe\\stonemark-d11-${process.pid}-${randomUUID().slice(0, 8)}`
-    : join(directory, 'workspace.sock');
+    : (usesFallbackEndpoint
+        ? join(process.platform === 'darwin' ? '/private/tmp' : '/tmp', `sm-d11-${process.pid}-${randomUUID().slice(0, 6)}`, 'w.sock')
+        : defaultUnixEndpoint);
   let child: ChildProcess | undefined;
   let stderr = '';
   try {
@@ -455,6 +459,7 @@ test('D11 本机服务仅对显式工作区开放已发布读取并返回最终�
   } finally {
     if (child) await stopService(child);
     cleanDirectory(directory);
+    if (usesFallbackEndpoint) rmSync(dirname(endpoint), { recursive: true, force: true });
   }
 });
 

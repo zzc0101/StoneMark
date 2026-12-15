@@ -139,8 +139,9 @@ const ownedStages = new Map<string,{dev:number;ino:number}>();
 async function removeOwnedStage(stagePath:string):Promise<void>{
   const stage=path.resolve(stagePath);
   const identity=ownedStages.get(stage);
+  const canonicalTmp=await realpath(os.tmpdir());
   const samePath=(left:string,right:string)=>process.platform==='win32'?path.resolve(left).toLowerCase()===path.resolve(right).toLowerCase():path.resolve(left)===path.resolve(right);
-  if(!identity||!samePath(path.dirname(stage),os.tmpdir()))throw new Error('归档暂存目录标识无效');
+  if(!identity||!samePath(path.dirname(stage),canonicalTmp))throw new Error('归档暂存目录标识无效');
   const stat=await lstat(stage);
   if(!stat.isDirectory()||stat.isSymbolicLink()||!samePath(await realpath(stage),stage)||stat.dev!==identity.dev||stat.ino!==identity.ino)throw new Error('归档暂存目录身份已变化');
   await rm(stage,{recursive:true,force:false});
@@ -258,7 +259,8 @@ export async function writeSafeZip(entries: SafeZipEntry[], archivePath: string)
 
 export async function readSafeZip(archivePath: string, limits: SafeZipLimits = {}): Promise<SafeZipReadEntry[]> {
   const maximums = { ...defaultLimits, ...limits };
-  const stageDirectory = await mkdtemp(path.join(os.tmpdir(), 'stonemark-transfer-'));
+  const canonicalTmp = await realpath(os.tmpdir());
+  const stageDirectory = await mkdtemp(path.join(canonicalTmp, 'stonemark-transfer-'));
   const stageStat=await lstat(stageDirectory);
   const resolvedStage=await realpath(stageDirectory);
   if(!stageStat.isDirectory()||stageStat.isSymbolicLink()||(process.platform==='win32'?resolvedStage.toLowerCase()!==stageDirectory.toLowerCase():resolvedStage!==stageDirectory))throw new Error('归档暂存目录创建失败');

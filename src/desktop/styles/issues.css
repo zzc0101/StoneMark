@@ -14,7 +14,7 @@
 .c-ui .c-issues .c-col:nth-child(2) .c-col-h .c-d{background:var(--clay)}
 .c-ui .c-issues .c-col:nth-child(3) .c-col-h .c-d{background:var(--mid)}
 .c-ui .c-issues .c-col:nth-child(4) .c-col-h .c-d{background:var(--sage)}
-.c-ui .c-issues .c-cards{content-visibility:auto;contain-intrinsic-size:auto 360px}
+.c-ui .c-issues .c-cards{content-visibility:auto;contain-intrinsic-size:auto 360px;overflow:visible;overscroll-behavior:auto}
 .c-ui .c-issues .c-icard .c-t{display:block;width:100%;border:0;padding:0;background:transparent;text-align:left;cursor:pointer;font:inherit;color:var(--ink)}
 .c-ui .c-issues .c-icard.c-selected{border-color:var(--clay);box-shadow:0 0 0 2px var(--clay-wash)}
 .c-ui .c-issues .c-icard .c-t:focus-visible{outline:2px solid var(--clay);outline-offset:2px;border-radius:3px}

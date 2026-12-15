@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, mkdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { resolveWindowsPipeHelper } from '../src/workspace-service/windows-helper-path.js';
 
 function temporaryRoot(): string {
-  return mkdtempSync(path.join(tmpdir(), 'stonemark-helper-'));
+  return mkdtempSync(path.join(realpathSync(tmpdir()), 'stonemark-helper-'));
 }
 
 test('helper指针按输出哈希解析版本化文件，并兼容固定路径回退', () => {

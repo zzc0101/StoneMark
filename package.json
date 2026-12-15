@@ -14,6 +14,9 @@
     "service": "node --experimental-sqlite dist/workspace-service/main.js",
     "mcp": "node dist/mcp-cli/main.js",
     "package:win": "npm run build && node scripts/package-win.mjs",
+    "prepare:runtimes": "node scripts/prepare-runtimes.mjs",
+    "package:mac": "npm run build && node scripts/build-release.mjs --mac --arch current",
+    "release:mac": "npm run build && node scripts/build-release.mjs --mac",
     "release:installer": "node scripts/build-release.mjs",
     "verify:d01:windows": "tsx scripts/verify.ts",
     "verify:d02:windows": "tsx scripts/verify.ts --d02"

@@ -1,3 +1,4 @@
+const { existsSync } = require('node:fs');
 const path = require('node:path');
 
 const root = path.resolve(__dirname, '..');
@@ -8,13 +9,24 @@ if (!appDirectory || !outputDirectory) {
   throw new Error('发行构建需要通过 scripts/build-release.mjs 提供应用和输出目录');
 }
 
-const hasMacIdentity = Boolean(process.env.STONEMARK_MAC_SIGN_IDENTITY);
+const macSignIdentity = process.env.STONEMARK_MAC_SIGN_IDENTITY || '';
+const hasMacIdentity = Boolean(macSignIdentity && macSignIdentity !== '-');
 const hasApiNotary = Boolean(process.env.APPLE_API_KEY && process.env.APPLE_API_KEY_ID && process.env.APPLE_API_ISSUER);
 const hasAppleIdNotary = Boolean(process.env.APPLE_ID && process.env.APPLE_APP_SPECIFIC_PASSWORD && process.env.APPLE_TEAM_ID);
 const hasKeychainNotary = Boolean(process.env.APPLE_KEYCHAIN && process.env.APPLE_KEYCHAIN_PROFILE);
 const canNotarize = hasApiNotary || hasAppleIdNotary || hasKeychainNotary;
 const target = process.env.STONEMARK_D16_TARGET;
 const targetMac = target === 'mac';
+const macArchEnv = (process.env.STONEMARK_D16_MAC_ARCH || '').trim().toLowerCase();
+const macArchs = macArchEnv === 'arm64' || macArchEnv === 'x64' || macArchEnv === 'universal'
+  ? [macArchEnv]
+  : ['arm64', 'x64'];
+const localElectronDist = path.join(root, 'node_modules', 'electron', 'dist');
+const canReuseLocalMacElectron = targetMac
+  && process.platform === 'darwin'
+  && macArchs.length === 1
+  && macArchs[0] === process.arch
+  && existsSync(path.join(localElectronDist, 'Electron.app'));
 if (target === 'windows' && (process.env.CSC_LINK || process.env.CSC_FILE || process.env.CSC_NAME)) {
   throw new Error('当前发行流程不支持 Windows 二进制签名，请清除 CSC_* 环境后生成未签名候选');
 }
@@ -30,7 +42,7 @@ module.exports = {
     output: outputDirectory,
     buildResources: path.join(root, 'release'),
   },
-  electronDist: process.platform === 'win32' ? path.join(root, 'node_modules', 'electron', 'dist') : null,
+  electronDist: process.platform === 'win32' ? localElectronDist : (canReuseLocalMacElectron ? localElectronDist : null),
   asar: false,
   npmRebuild: false,
   nodeGypRebuild: false,
@@ -60,14 +72,14 @@ module.exports = {
   },
   mac: {
     target: [
-      { target: 'dmg', arch: ['arm64', 'x64'] },
-      { target: 'zip', arch: ['arm64', 'x64'] },
+      { target: 'dmg', arch: macArchs },
+      { target: 'zip', arch: macArchs },
     ],
     icon: path.join(root, 'assets', 'branding', 'stonemark-icon.png'),
     category: 'public.app-category.developer-tools',
     // Electron 44 及之后版本要求 macOS 13；随包 Node 原型运行时另需 13.5。
     minimumSystemVersion: '13.0',
-    identity: targetMac && hasMacIdentity ? process.env.STONEMARK_MAC_SIGN_IDENTITY : null,
+    identity: targetMac ? (hasMacIdentity ? macSignIdentity : '-') : null,
     hardenedRuntime: targetMac && hasMacIdentity,
     notarize: targetMac && hasMacIdentity && canNotarize,
     entitlements: path.join(root, 'release', 'entitlements.mac.plist'),

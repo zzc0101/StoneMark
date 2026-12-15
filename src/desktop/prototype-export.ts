@@ -35,7 +35,7 @@ export type PrototypeArchiveEntry = { path: string; bytes?: Uint8Array; sourcePa
 export class TransferRequestCache {
   private readonly requests = new Map<string, string>();
   key(workspaceId: string, kind: string, destinationPath: string, platform: NodeJS.Platform = process.platform): string {
-    const resolved = path.resolve(destinationPath);
+    const resolved = path.resolve(destinationPath).normalize('NFC');
     const target = platform === 'win32' ? resolved.toLocaleLowerCase('en-US') : resolved;
     return `${workspaceId}\0${kind}\0${target}`;
   }
@@ -369,9 +369,10 @@ export async function writePrototypeZip(entries: PrototypeArchiveEntry[], output
   const zip = new ZipFile();
   let firstZipError: Error | null = null;
   let output: ReturnType<typeof createWriteStream> | undefined;
+  let pipelineActive = false;
   const onZipError = (error: Error) => {
     firstZipError ??= error;
-    output?.destroy(firstZipError);
+    if (pipelineActive) output?.destroy(firstZipError);
   };
   zip.on('error', onZipError);
   if (signal?.aborted) { zip.removeListener('error', onZipError); throw new Error('原型包导出已取消'); }
@@ -396,7 +397,9 @@ export async function writePrototypeZip(entries: PrototypeArchiveEntry[], output
     else throw new Error(`ZIP 条目缺少数据：${entry.path}`);
   }
   zip.end();
+  if (firstZipError) throw firstZipError;
   await mkdir(path.dirname(outputPath), { recursive: true });
+  if (firstZipError) throw firstZipError;
   output = createWriteStream(outputPath, { flags: 'wx' });
   const createdIdentity: { value: { dev: number; ino: number } | null } = { value: null };
   output.once('open', () => {
@@ -405,10 +408,15 @@ export async function writePrototypeZip(entries: PrototypeArchiveEntry[], output
       if (info.isFile()) createdIdentity.value = { dev: info.dev, ino: info.ino };
     } catch { /* 创建失败由 pipeline 返回 */ }
   });
-  if (firstZipError) output.destroy(firstZipError);
   let completed = false;
   try {
+    if (firstZipError) {
+      output.destroy();
+      throw firstZipError;
+    }
+    pipelineActive = true;
     await pipeline(zip.outputStream, output, { signal });
+    pipelineActive = false;
     if (firstZipError) throw firstZipError;
     for (const source of sourceChecks) {
       const info = await lstat(source.path);
@@ -418,6 +426,7 @@ export async function writePrototypeZip(entries: PrototypeArchiveEntry[], output
     completed = true;
   }
   catch (error) {
+    pipelineActive = false;
     if (createdIdentity.value) {
       try {
         const current = await lstat(outputPath);
@@ -426,7 +435,10 @@ export async function writePrototypeZip(entries: PrototypeArchiveEntry[], output
     }
     if (signal?.aborted) throw new Error('原型包导出已取消', { cause: error });
     throw error;
-  } finally { if (completed) zip.removeListener('error', onZipError); }
+  } finally {
+    pipelineActive = false;
+    if (completed) zip.removeListener('error', onZipError);
+  }
   } catch (error) {
     (zip.outputStream as NodeJS.ReadableStream & { destroy(error?: Error): void }).destroy();
     throw error;
@@ -434,9 +446,9 @@ export async function writePrototypeZip(entries: PrototypeArchiveEntry[], output
 }
 
 const windowsLauncher = '@echo off\r\n"%~dp0runtime\\win-x64\\node.exe" "%~dp0runtime\\app\\launcher.mjs"\r\nif errorlevel 1 pause\r\n';
-const macLauncher = '#!/bin/sh\nDIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"\nARCH="$(uname -m)"\ncase "$ARCH" in\n  arm64) NODE="$DIR/runtime/darwin-arm64/node" ;;\n  x86_64) NODE="$DIR/runtime/darwin-x64/node" ;;\n  *) echo "不支持的 Mac 处理器：$ARCH"; read -r -p "按回车退出"; exit 1 ;;\nesac\n"$NODE" "$DIR/runtime/app/launcher.mjs"\nSTATUS=$?\nif [ "$STATUS" -ne 0 ]; then read -r -p "演示启动失败，按回车退出"; fi\nexit "$STATUS"\n';
+const macLauncher = '#!/bin/sh\nDIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"\nARCH="$(uname -m)"\ncase "$ARCH" in\n  arm64) NODE="$DIR/runtime/darwin-arm64/node" ;;\n  x86_64) NODE="$DIR/runtime/darwin-x64/node" ;;\n  *) echo "不支持的 Mac 处理器：$ARCH"; printf "按回车退出"; read -r _; exit 1 ;;\nesac\n"$NODE" "$DIR/runtime/app/launcher.mjs"\nSTATUS=$?\nif [ "$STATUS" -ne 0 ]; then printf "演示启动失败，按回车退出"; read -r _; fi\nexit "$STATUS"\n';
 function usageText(platform: string): string {
-  return `石标 StoneMark 独立原型\n\n平台：${platform}\n启动：Windows 双击“启动演示.cmd”；macOS 双击“启动演示.command”。\n\n原型网页使用随包附带的冻结 Node.js 与本地运行模块。启动后会在默认浏览器打开固定修订和场景。关闭启动窗口即可停止本地预览服务。\n\n页面从修订初始状态开始。需要原评审现场状态时，请按评审步骤或附带流程手动复现。运行资源及 Node.js 许可证随包提供。\n`;
+  return `石标 StoneMark 独立原型\n\n平台：${platform}\n启动：Windows 双击“启动演示.cmd”；macOS 双击“启动演示.command”。\nmacOS 首次启动如遇系统安全提示（Gatekeeper 拦截未验证开发者），请右键点击“启动演示.command”选择“打开”（或在“系统设置 -> 隐私与安全性”中点击“仍要打开”）。\n\n原型网页使用随包附带的冻结 Node.js 与本地运行模块。启动后会在默认浏览器打开固定修订和场景。关闭启动窗口即可停止本地预览服务。\n\n页面从修订初始状态开始。需要原评审现场状态时，请按评审步骤或附带流程手动复现。运行资源及 Node.js 许可证随包提供。\n`;
 }
 
 const prototypeLauncher = `import { createHash } from 'node:crypto';
@@ -485,7 +497,7 @@ if (selection.scenarioId !== null) {
   try { const parsed = JSON.parse(await readFile(fixture.path, 'utf8')); if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error(); }
   catch { throw new Error('固定演示场景 fixture 不是有效 JSON object'); }
 }
-const platform = process.platform === 'win32' ? 'win-x64' : process.arch === 'arm64' ? 'darwin-arm64' : process.arch === 'x64' ? 'darwin-x64' : '';
+const platform = process.platform === 'win32' ? 'win-x64' : process.platform === 'darwin' && process.arch === 'arm64' ? 'darwin-arm64' : process.platform === 'darwin' && process.arch === 'x64' ? 'darwin-x64' : '';
 if (!platform || !selection.platforms.includes(platform)) throw new Error('该原型不包含本机对应的 Node.js 运行时');
 const runtimeRoot = path.resolve(root, '..');
 const preview = await createPreviewSession({
@@ -531,4 +543,5 @@ if (process.argv.includes('--self-test')) {
 }
 process.once('SIGINT', () => { void close().finally(() => process.exit(0)); });
 process.once('SIGTERM', () => { void close().finally(() => process.exit(0)); });
+process.once('SIGHUP', () => { void close().finally(() => process.exit(0)); });
 `;

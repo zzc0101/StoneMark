@@ -54,6 +54,13 @@ test('i18n.js 支持核心 UI 词条与动态模板中英翻译，并保持中�
   assert.equal(translateText('已选择 2 条问题', 'en-US'), '2 issues selected');
   assert.equal(translateText('交给 Antigravity (3)', 'en-US'), 'Send to Antigravity (3)');
   assert.equal(translateText('19 个可预览页面', 'en-US'), '19 previewable pages');
+  assert.equal(translateText('首页', 'en-US'), 'Home');
+  assert.equal(translateText('总览', 'en-US'), 'Overview');
+  assert.equal(translateText('洞察', 'en-US'), 'Insights');
+  assert.equal(translateText('近 7 天', 'en-US'), 'Last 7d');
+  assert.equal(translateText('近 14 天', 'en-US'), 'Last 14d');
+  assert.equal(translateText('近 28 天评审活跃热力', 'en-US'), '28-Day Review Activity Heatmap');
+  assert.equal(translateText('连续活跃 11 天', 'en-US'), '11d streak');
 });
 
 test('主进程、preload、侧栏、设置页与打包脚本均已完整接入中英文切换同步', () => {

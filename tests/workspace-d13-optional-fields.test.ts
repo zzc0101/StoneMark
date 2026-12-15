@@ -2,17 +2,25 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { mkdir, writeFile, readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { managementKeyPath } from '../src/workspace-service/management-key.js';
 import { requestWorkspaceTransport } from '../src/workspace-service/transport.js';
 
-test('D13 service IPC 保留 revision_open_preview 与 D08 旧签名并支持可选字段', { skip: process.platform !== 'win32' }, async t => {
-  const endpoint = `\\\\.\\pipe\\stonemark-d13-optional-${process.pid}-${Date.now()}`;
-  const dataDir = mkdtempSync(join(tmpdir(), 'stonemark-d13-optional-'));
+function createTestEndpoint(): string {
+  if (process.platform === 'win32') return `\\\\.\\pipe\\stonemark-d13-optional-${process.pid}-${Date.now()}`;
+  const dirName = `sm-d13-${process.pid}-${randomUUID().slice(0, 6)}`;
+  const candidate = join(realpathSync(tmpdir()), dirName, 'w.sock');
+  if (Buffer.byteLength(candidate) <= 96) return candidate;
+  return join(process.platform === 'darwin' ? '/private/tmp' : '/tmp', dirName, 'w.sock');
+}
+
+test('D13 service IPC 保留 revision_open_preview 与 D08 旧签名并支持可选字段', async t => {
+  const endpoint = createTestEndpoint();
+  const dataDir = mkdtempSync(join(realpathSync(tmpdir()), 'stonemark-d13-optional-'));
   const projectDir = join(dataDir, `项目-${randomUUID()}`);
   await mkdir(join(projectDir, 'modules', 'main'), { recursive: true });
   await writeFile(join(projectDir, 'modules', 'main', 'index.html'), '<h1>首页</h1>');
@@ -30,6 +38,7 @@ test('D13 service IPC 保留 revision_open_preview 与 D08 旧签名并支持可
       await Promise.race([once(service, 'exit'), new Promise(resolve => setTimeout(resolve, 3000))]);
     }
     rmSync(dataDir, { recursive: true, force: true });
+    if (process.platform !== 'win32') rmSync(dirname(endpoint), { recursive: true, force: true });
   });
   const client = await import('../src/workspace-service/client.js');
   const startupDeadline = Date.now() + 10000;

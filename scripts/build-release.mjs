@@ -11,20 +11,35 @@ const d16Root = path.join(artifactsRoot, 'd16');
 const defaultWindowsAppRoot = path.join(artifactsRoot, 'd01', 'package', 'StoneMark-win32-x64', 'resources', 'app');
 const runtimeDependencies = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8')).dependencies;
 
-function parseArguments(args) {
-  const options = { platform: '', appRoot: '', output: '' };
+export function parseArguments(args) {
+  const options = { platform: '', appRoot: '', output: '', arch: '' };
   for (let index = 0; index < args.length; index += 1) {
     const token = args[index];
     if (token === '--help' || token === '-h') return { ...options, help: true };
     if (token === '--windows' || token === '--mac') options.platform = token === '--windows' ? 'windows' : 'mac';
-    else if (token === '--app-root' || token === '--output') {
+    else if (token === '--app-root' || token === '--output' || token === '--arch') {
       const value = args[index + 1];
-      if (!value || value.startsWith('--')) throw new Error(`${token} 后需要一个路径`);
-      options[token === '--app-root' ? 'appRoot' : 'output'] = value;
+      if (!value || value.startsWith('--')) throw new Error(`${token} 后需要一个${token === '--arch' ? '架构值' : '路径'}`);
+      if (token === '--app-root') options.appRoot = value;
+      else if (token === '--output') options.output = value;
+      else options.arch = value;
       index += 1;
     } else throw new Error(`未知发行参数：${token}`);
   }
   return options;
+}
+
+export function resolveMacArchOption(arch, hostArch = process.arch) {
+  const normalized = (arch || 'both').trim().toLowerCase();
+  if (normalized === 'both') return { configArch: 'both', cliFlags: ['--arm64', '--x64'] };
+  if (normalized === 'current') {
+    const resolved = hostArch === 'arm64' ? 'arm64' : 'x64';
+    return { configArch: resolved, cliFlags: [`--${resolved}`] };
+  }
+  if (normalized === 'arm64' || normalized === 'x64' || normalized === 'universal') {
+    return { configArch: normalized, cliFlags: [`--${normalized}`] };
+  }
+  throw new Error(`--arch 仅支持 arm64、x64、universal、both 或 current，当前为：${arch}`);
 }
 
 function usage() {
@@ -37,9 +52,9 @@ function usage() {
     'Windows 旧版基线：node scripts/build-release.mjs --windows --app-root "<D15封存目录中的resources/app>" --output ".artifacts/d16/baseline-0.1.0"',
     'macOS 源树：',
     '  npm run build',
-    '  node scripts/build-release.mjs --mac --output ".artifacts/d16/mac-candidate"',
+    '  node scripts/build-release.mjs --mac [--arch <arm64|x64|universal|both|current>] --output ".artifacts/d16/mac-candidate"',
     'macOS 也可通过 --app-root 从 .artifacts/d16 中的已打包 app 重新封装。',
-    'macOS 必须在 macOS 主机运行；无签名身份时生成未签名候选。',
+    'macOS 必须在 macOS 主机运行；未指定正式签名身份时生成本地 ad-hoc 签名候选（未公证）。',
   ].join('\n');
 }
 
@@ -154,7 +169,13 @@ async function main() {
   if (options.platform === 'windows' && (process.env.CSC_LINK || process.env.CSC_FILE || process.env.CSC_NAME)) {
     throw new Error('当前 Windows 发行入口只生成未签名候选；请移除 CSC_* 签名变量，避免生成未验证的签名产物');
   }
-  if (options.platform === 'mac' && process.env.STONEMARK_MAC_SIGN_IDENTITY
+  if (options.platform === 'windows' && options.arch) {
+    throw new Error('Windows 构建仅支持默认 x64 架构，不支持 --arch 参数');
+  }
+  const macArch = options.platform === 'mac' ? resolveMacArchOption(options.arch) : null;
+  const macSignIdentity = process.env.STONEMARK_MAC_SIGN_IDENTITY || '';
+  const hasFormalMacIdentity = Boolean(macSignIdentity && macSignIdentity !== '-');
+  if (options.platform === 'mac' && hasFormalMacIdentity
     && !(process.env.APPLE_API_KEY && process.env.APPLE_API_KEY_ID && process.env.APPLE_API_ISSUER)
     && !(process.env.APPLE_ID && process.env.APPLE_APP_SPECIFIC_PASSWORD && process.env.APPLE_TEAM_ID)
     && !(process.env.APPLE_KEYCHAIN && process.env.APPLE_KEYCHAIN_PROFILE)
@@ -162,6 +183,13 @@ async function main() {
     throw new Error('已指定 Mac 签名身份但缺少公证凭据；设置 STONEMARK_MAC_ALLOW_UNNOTARIZED=1 才能生成明确未公证候选');
   }
 
+  const existingArtifacts = await lstat(artifactsRoot).catch(error => (error?.code === 'ENOENT' ? undefined : Promise.reject(error)));
+  if (existingArtifacts) {
+    if (existingArtifacts.isSymbolicLink() || !existingArtifacts.isDirectory()) throw new Error('发行根目录 .artifacts 不是安全目录');
+  } else {
+    await mkdir(artifactsRoot, { recursive: true });
+  }
+  await assertSafeDirectory(artifactsRoot, root, false);
   await assertSafeDirectory(d16Root, artifactsRoot, true);
   await mkdir(d16Root, { recursive: true });
   const d16Identity = await lstat(d16Root);
@@ -215,15 +243,16 @@ async function main() {
       STONEMARK_D16_APP_DIR: stagedApp,
       STONEMARK_D16_OUTPUT_DIR: outputPath,
       STONEMARK_D16_TARGET: options.platform,
+      ...(macArch ? { STONEMARK_D16_MAC_ARCH: macArch.configArch } : {}),
       ELECTRON_BUILDER_CACHE: cacheRoot,
-      CSC_IDENTITY_AUTO_DISCOVERY: options.platform === 'mac' && process.env.STONEMARK_MAC_SIGN_IDENTITY ? 'true' : 'false',
+      CSC_IDENTITY_AUTO_DISCOVERY: options.platform === 'mac' && hasFormalMacIdentity ? 'true' : 'false',
     };
     const builder = path.join(root, 'node_modules', 'electron-builder', 'cli.js');
     const args = options.platform === 'windows'
       ? [builder, '--config', path.join(root, 'release', 'electron-builder.config.cjs'), '--win', 'nsis', '--x64', '--publish', 'never']
-      : [builder, '--config', path.join(root, 'release', 'electron-builder.config.cjs'), '--mac', 'dmg', 'zip', '--arm64', '--x64', '--publish', 'never'];
-    if (options.platform === 'mac' && !process.env.STONEMARK_MAC_SIGN_IDENTITY) process.stdout.write('提示：正在生成未签名 Mac 候选，未进行公证。\n');
-    if (options.platform === 'mac' && process.env.STONEMARK_MAC_SIGN_IDENTITY && process.env.STONEMARK_MAC_ALLOW_UNNOTARIZED === '1'
+      : [builder, '--config', path.join(root, 'release', 'electron-builder.config.cjs'), '--mac', 'dmg', 'zip', ...macArch.cliFlags, '--publish', 'never'];
+    if (options.platform === 'mac' && !hasFormalMacIdentity) process.stdout.write('提示：未指定正式 Mac 签名身份，正在生成本地 ad-hoc 签名候选（未公证）。\n');
+    if (options.platform === 'mac' && hasFormalMacIdentity && process.env.STONEMARK_MAC_ALLOW_UNNOTARIZED === '1'
       && !(process.env.APPLE_API_KEY && process.env.APPLE_API_KEY_ID && process.env.APPLE_API_ISSUER)
       && !(process.env.APPLE_ID && process.env.APPLE_APP_SPECIFIC_PASSWORD && process.env.APPLE_TEAM_ID)
       && !(process.env.APPLE_KEYCHAIN && process.env.APPLE_KEYCHAIN_PROFILE)) {

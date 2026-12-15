@@ -68,7 +68,9 @@ async function stageRuntime(item, archivePath) {
   await copyFile(licensePath, stagedLicense);
   await verifyHash(stagedLicense, licenseSha256, `${item.key} LICENSE`);
   let runtimeCheck = { executed: false, version: null, arch: item.arch };
-  if (item.key === 'win-x64' && process.platform === 'win32') {
+  const canExecuteLocally = (item.key === 'win-x64' && process.platform === 'win32')
+    || (process.platform === 'darwin' && item.key === `darwin-${process.arch}`);
+  if (canExecuteLocally) {
     const actual = execFileSync(executable, ['-p', 'JSON.stringify({version:process.version,arch:process.arch})'], { encoding: 'utf8', windowsHide: true }).trim();
     const parsed = JSON.parse(actual);
     if (parsed.version !== version || parsed.arch !== item.arch) throw new Error(`Node.js 运行时自报版本/架构不匹配：${actual}`);

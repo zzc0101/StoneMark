@@ -10,10 +10,17 @@ import { requestWorkspaceTransport } from '../src/workspace-service/transport.js
 import { managementKeyPath } from '../src/workspace-service/management-key.js';
 
 const repo=path.resolve('.');
-const endpoint=process.platform==='win32'?`\\\\.\\pipe\\stonemark-d03-${process.pid}-${randomUUID().slice(0,8)}`:path.join(await realpath(os.tmpdir()),`stonemark-${process.getuid?.()??'user'}-${process.pid}-${randomUUID().slice(0,8)}`,'s.sock');
+const fallbackTmp = process.platform === 'darwin' ? '/private/tmp' : '/tmp';
+const endpoint = await (async () => {
+  if (process.platform === 'win32') return `\\\\.\\pipe\\stonemark-d03-${process.pid}-${randomUUID().slice(0,8)}`;
+  const dirName = `sm-d03-${process.pid}-${randomUUID().slice(0,6)}`;
+  const candidate = path.join(await realpath(os.tmpdir()), dirName, 's.sock');
+  return Buffer.byteLength(candidate) <= 96 ? candidate : path.join(fallbackTmp, dirName, 's.sock');
+})();
 const env={...process.env,STONEMARK_PIPE:endpoint,STONEMARK_DATA_DIR:''};
 
 test('D03 目录选择、HTML 初始化和动态项目索引',async()=>{
+ await mkdir(path.join(repo,'.artifacts'),{recursive:true});
  const oldDataDir=process.env.STONEMARK_DATA_DIR; const sandbox=await mkdtemp(path.join(repo,'.artifacts','d03-')); env.STONEMARK_DATA_DIR=path.join(sandbox,'data'); process.env.STONEMARK_DATA_DIR=env.STONEMARK_DATA_DIR;
  const root=path.join(sandbox,'项目 空间'); await mkdir(path.join(root,'modules','main'),{recursive:true}); await writeFile(path.join(root,'modules','main','index.html'),'<h1>首页</h1>');
  let proc:ChildProcess|undefined;
@@ -51,7 +58,7 @@ test('D03 目录选择、HTML 初始化和动态项目索引',async()=>{
   controlKey=(await readFile(managementKeyPath(endpoint),'utf8')).trim();
   const afterRestart=await requestWorkspaceTransport(endpoint,{method:'project_get_context',workspaceId:ctx.workspaceId}) as any;
   assert.equal(afterRestart.workspaceId,ctx.workspaceId);
- } finally { if(proc) await stop(proc); if(oldDataDir===undefined) delete process.env.STONEMARK_DATA_DIR; else process.env.STONEMARK_DATA_DIR=oldDataDir; if(await realpath(sandbox)===sandbox) await rm(sandbox,{recursive:true,force:true}); if(process.platform!=='win32') {const d=path.dirname(endpoint);try{if(await realpath(d)===d&&path.dirname(d)===await realpath(os.tmpdir()))await rm(d,{recursive:true,force:true});}catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')throw e;}} }
+ } finally { if(proc) await stop(proc); if(oldDataDir===undefined) delete process.env.STONEMARK_DATA_DIR; else process.env.STONEMARK_DATA_DIR=oldDataDir; if(await realpath(sandbox)===sandbox) await rm(sandbox,{recursive:true,force:true}); if(process.platform!=='win32') {const d=path.dirname(endpoint);try{const parent=path.dirname(d);if(await realpath(d)===d&&(parent===await realpath(os.tmpdir())||parent===fallbackTmp))await rm(d,{recursive:true,force:true});}catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')throw e;}} }
 });
 async function start(){const child=spawn(process.execPath,['--experimental-sqlite','--import','tsx','src/workspace-service/main.ts'],{cwd:repo,env,stdio:['ignore','ignore','pipe'],windowsHide:true});let stderr='';child.stderr!.setEncoding('utf8');child.stderr!.on('data',(s:string)=>stderr+=s);const deadline=Date.now()+15000;while(Date.now()<deadline){if(child.exitCode!==null)throw new Error(`服务启动失败：${stderr}`);try{await requestWorkspaceTransport(endpoint,{method:'project_get_context'},500);return child;}catch{await new Promise(r=>setTimeout(r,100));}}child.kill();throw new Error(`服务启动超时：${stderr}`);}
 async function stop(child:ChildProcess){child.kill();await Promise.race([once(child,'exit'),new Promise((_,reject)=>setTimeout(()=>reject(new Error('服务进程未退出')),5000))]);}

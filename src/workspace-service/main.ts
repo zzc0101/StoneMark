@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { readFile, writeFile, lstat, realpath, mkdir, open, rename, chmod, rm, readdir, rmdir, link, unlink, statfs } from 'node:fs/promises';
-import type { BigIntStats } from 'node:fs';
+import { realpathSync, type BigIntStats } from 'node:fs';
 import { randomUUID, randomBytes, createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -12,7 +12,7 @@ import { WorkspaceDatabase } from './database.js';
 import { WorkspaceObjects } from './objects.js';
 import type { WorkspaceContext, WorkspaceDiagnostic, WorkspaceDiagnostics, WorkspaceServiceStatus } from '../contracts/workspace-service.js';
 import { timingSafeEqual } from 'node:crypto';
-import { workspaceDataRoot, writeManagementKey, validateManagementDirectory } from './management-key.js';
+import { workspaceDataRoot, writeManagementKey, validateManagementDirectory, normalizeSystemRootPath } from './management-key.js';
 import { scanProjectDirectory, getProjectIndex, initializeProjectManifest, registerProjectPageInManifest, readProjectManifest } from './project-index.js';
 import type { ProjectInspection, ProjectImportInput, ProjectIndex, ProjectRegisterInput, RegisteredWorkspace, ProjectTemplate, ProjectTemplateInput, ProjectTemplateInitializeInput, WorkspaceLifecycle } from '../contracts/project-index.js';
 import type { RevisionDraft, RevisionHistory, RevisionInfo, RevisionPreview } from '../contracts/revisions.js';
@@ -30,6 +30,8 @@ import { validateTransferTables } from './transfer-validator.js';
 import { planWorkspaceTransferMerge } from './transfer-merge.js';
 import { resolveWindowsPipeHelper } from './windows-helper-path.js';
 import { normalizeAllowedOrigins, resolveWorkspacePreviewDefaults, saveWorkspaceSettingsInputSchema, workspaceSettingsPayloadSchema } from '../contracts/workspace-settings.js';
+import type { GlobalOverview } from '../contracts/global-overview.js';
+import { buildGlobalOverview } from './global-overview.js';
 import { applicationVersion } from '../shared/app-version.js';
 
 type RegistryEntry = { workspaceId: string; directory: string; identity: string; projectId: string; lifecycle: WorkspaceLifecycle; archivedAt: string | null; deletedAt: string | null };
@@ -488,21 +490,24 @@ function remapWorkspaceTransferTables(tables: Record<string, unknown[]>, sourceW
   return mapped;
 }
 async function ensureControlKey() {
-  await ensureRealDir(dataRoot(),true);
+  const { absolute, st } = await ensureRealDir(dataRoot(), true);
+  if (process.platform !== 'win32' && st.uid === BigInt(process.getuid?.() ?? 0) && (st.mode & 0o077n) !== 0n) {
+    await chmod(absolute, 0o700);
+  }
   try { await validateManagementDirectory(); controlKey=await writeManagementKey(endpoint); }
   catch(e) { throw fail('UNSAFE_CONTROL_KEY',`无法安全创建本地控制凭据：${(e as Error).message}`); }
 }
 export async function closeDatabases() { for (const pending of opened.values()) { const value=await pending.catch(()=>undefined); if(value){await value.monitor?.close(); for(const p of value.previews?.values()??[]) await p.close(); value.db.close();} } opened.clear(); }
 
 async function ensureRealDir(dir: string, create = false) {
-  const absolute = path.resolve(dir);
+  const absolute = normalizeSystemRootPath(dir);
   if (create) { const parent=path.dirname(absolute); await mkdir(parent,{recursive:true}); await mkdir(absolute,{mode:0o700}).catch(e=>{if((e as NodeJS.ErrnoException).code!=='EEXIST') throw e;}); }
   const st = await lstat(absolute, { bigint: true });
   if (!st.isDirectory() || st.isSymbolicLink() || await realpath(absolute) !== absolute) throw fail('UNSAFE_DIRECTORY', '目录必须是真实目录，不能包含符号链接或目录联接');
   return { absolute, st };
 }
 async function verifyTransferArchive(archivePath: string, retainStage = false) {
-  const absolute = path.resolve(archivePath);
+  const absolute = normalizeSystemRootPath(archivePath);
   const info = await lstat(absolute);
   if (!info.isFile() || info.isSymbolicLink() || await realpath(absolute) !== absolute) throw fail('INVALID_TRANSFER_ARCHIVE','归档必须是路径稳定的普通文件');
   const entries = await readSafeZip(absolute);
@@ -889,7 +894,7 @@ async function saveRegistry(entries: RegistryEntry[]) {
 function authorizedDirectory(directory: string) {
   if (!path.isAbsolute(directory)) throw fail('INVALID_WORKSPACE_PATH', '授权目录必须是绝对路径');
   if(directory.startsWith('\\\\')) throw fail('INVALID_WORKSPACE_PATH','仅允许本机磁盘目录，不能授权网络共享路径');
-  return path.resolve(directory);
+  return normalizeSystemRootPath(directory);
 }
 const helperPath = () => resolveWindowsPipeHelper(here, (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath);
 async function directoryIdentity(directory:string, stat?: BigIntStats):Promise<string> {
@@ -1434,6 +1439,15 @@ async function registryView(entry: RegistryEntry): Promise<RegisteredWorkspace> 
 async function listWorkspaces():Promise<RegisteredWorkspace[]> {
   return serialized(async()=>{const entries=await loadRegistry(); return await Promise.all(entries.filter(entry=>entry.lifecycle==='active').map(registryView));});
 }
+async function collectGlobalOverview(): Promise<GlobalOverview> {
+  const entries = await serialized(() => loadRegistry());
+  return await buildGlobalOverview(entries, {
+    verifyDirectoryIdentity: async (directory, expectedIdentity) => {
+      const { absolute, st } = await ensureRealDir(directory);
+      return absolute === directory && await directoryIdentity(absolute, st) === expectedIdentity;
+    },
+  });
+}
 async function listTrash(): Promise<RegisteredWorkspace[]> {
   return serialized(async()=>{const entries=await loadRegistry(); return (await Promise.all(entries.filter(entry=>entry.lifecycle==='deleted').map(registryView))).sort((a,b)=>(b.deletedAt ?? '').localeCompare(a.deletedAt ?? ''));});
 }
@@ -1554,7 +1568,7 @@ async function dispatchRequest(input: unknown) {
   const aiHostMethods=['ai_host_configuration_get','ai_host_configuration_save','ai_host_run_list','ai_host_run_get','ai_host_run_create','ai_host_run_update','ai_host_run_confirm_exit'];
   const transferMethods=['workspace_transfer_export','workspace_transfer_inspect','workspace_transfer_import','workspace_transfer_materialize','workspace_materialization_status','workspace_materialization_ack'];
   const publishedMethods=['published_review_list','published_review_get','published_batch_list','published_batch_get','published_evidence_get','published_flow_get'];
-  const management=['project_inspect_directory','project_open_directory','project_initialize_directory','project_list_workspaces','project_list_archived','project_list_trash','project_archive_workspace','project_unarchive_workspace','project_delete_workspace','project_restore_workspace','project_purge_workspace','project_template_save','project_template_list','project_template_initialize','project_register_page','project_relocate_workspace','workspace_settings_get','workspace_settings_save','workspace_get_diagnostics',...replayMethods,...aiHostMethods,...transferMethods];
+  const management=['project_inspect_directory','project_open_directory','project_initialize_directory','project_list_workspaces','project_list_archived','project_list_trash','project_archive_workspace','project_unarchive_workspace','project_delete_workspace','project_restore_workspace','project_purge_workspace','project_template_save','project_template_list','project_template_initialize','project_register_page','project_relocate_workspace','workspace_settings_get','workspace_settings_save','workspace_get_diagnostics','global_overview_get','/v1/global-overview',...replayMethods,...aiHostMethods,...transferMethods];
   const revisionMethods=['revision_list','revision_get','revision_changes','revision_refresh','revision_open_preview','revision_close_preview','revision_set_baseline'];
   const draftMethods=['review_draft_list','review_draft_get','review_draft_save','review_draft_delete'];
   const feedbackMethods=['review_issue_list','review_issue_get','review_verification_get','feedback_batch_list','feedback_batch_get','feedback_batch_create','feedback_batch_resume','feedback_comment_add','feedback_revision_resolve','feedback_issue_decide','feedback_attempt_finish','review_claim_batch','review_submit_fix'];
@@ -1574,7 +1588,7 @@ async function dispatchRequest(input: unknown) {
   Object.assign(fields,{published_review_list:['method','workspaceId','batchId','status','offset'],published_review_get:['method','workspaceId','batchId','reviewId'],published_batch_list:['method','workspaceId','offset'],published_batch_get:['method','workspaceId','batchId'],published_evidence_get:['method','workspaceId','batchId','evidenceId'],published_flow_get:['method','workspaceId','batchId','flowId']});
   Object.assign(fields,{ai_host_configuration_get:['method','workspaceId','host','controlKey'],ai_host_configuration_save:['method','workspaceId','configuration','expectedVersion','controlKey'],ai_host_run_list:['method','workspaceId','offset','batchId','controlKey'],ai_host_run_get:['method','workspaceId','runId','controlKey'],ai_host_run_create:['method','workspaceId','input','controlKey'],ai_host_run_update:['method','workspaceId','input','controlKey'],ai_host_run_confirm_exit:['method','workspaceId','input','controlKey']});
   Object.assign(fields,{workspace_transfer_export:['method','workspaceId','input','controlKey'],workspace_transfer_inspect:['method','input','controlKey'],workspace_transfer_import:['method','input','controlKey'],workspace_transfer_materialize:['method','workspaceId','input','controlKey'],workspace_materialization_status:['method','workspaceId','operationId','controlKey'],workspace_materialization_ack:['method','workspaceId','input','controlKey']});
-  Object.assign(fields,{workspace_settings_get:['method','workspaceId','controlKey'],workspace_settings_save:['method','workspaceId','input','controlKey'],workspace_get_diagnostics:['method','workspaceId','controlKey']});
+  Object.assign(fields,{workspace_settings_get:['method','workspaceId','controlKey'],workspace_settings_save:['method','workspaceId','input','controlKey'],workspace_get_diagnostics:['method','workspaceId','controlKey'],global_overview_get:['method','controlKey'],'/v1/global-overview':['method','controlKey']});
   if(Object.keys(req).some(key=>!fields[req.method as string]!.includes(key))) throw fail('INVALID_REQUEST','请求包含未支持的字段');
   const optional=new Set(['workspaceId','offset','fromRevisionId','scenarioId','pageId','pagePath','expectedBatchId','status','flowId','controlKey','batchId','previousRunId']);
   if((req.method==='review_draft_save'||req.method==='recorded_flow_save'||req.method==='replay_run_save')&&req.expectedVersion!==null&&(!Number.isSafeInteger(req.expectedVersion)||Number(req.expectedVersion)<1))throw fail('INVALID_REQUEST','版本号无效');
@@ -1589,6 +1603,7 @@ async function dispatchRequest(input: unknown) {
   if (req.method === 'project_get_contract') return { contract };
   if(req.method==='project_inspect_directory') return await inspectDirectory(req.directory);
   if(req.method==='project_list_workspaces') return await listWorkspaces();
+  if(req.method==='global_overview_get'||req.method==='/v1/global-overview') return await collectGlobalOverview();
   if(req.method==='project_list_archived') return await listArchived();
   if(req.method==='project_list_trash') return await listTrash();
   if(req.method==='project_archive_workspace') return await updateLifecycle(req.workspaceId, 'archive');
@@ -1620,7 +1635,7 @@ async function dispatchRequest(input: unknown) {
     let input;try{input=exportWorkspacePackageInputSchema.parse(req.input);}catch(cause){throw fail('INVALID_TRANSFER_REQUEST',(cause as Error).message);}
     const value=await getWorkspace(req.workspaceId);
     if(value.kind!=='workspace'||!value.entry)throw fail('WORKSPACE_MISMATCH','演示工作区不支持归档');
-    const target=path.resolve(input.destinationPath);
+    const target=normalizeSystemRootPath(input.destinationPath);
     const parent=await ensureRealDir(path.dirname(target));
     if(parent.absolute!==path.dirname(target))throw fail('UNSAFE_TRANSFER_PATH','归档目录身份校验失败');
     const requestDirectory=path.join(value.entry.directory,'.stonemark','transfer-requests');
@@ -1683,7 +1698,7 @@ async function dispatchRequest(input: unknown) {
   }
   if(req.method==='workspace_transfer_inspect') {
     let input;try{input=inspectWorkspacePackageInputSchema.parse(req.input);}catch(cause){throw fail('INVALID_TRANSFER_REQUEST',(cause as Error).message);}
-    const archivePath=path.resolve(input.archivePath);
+    const archivePath=normalizeSystemRootPath(input.archivePath);
     const verified=await verifyTransferArchive(archivePath);
     const {manifest,info,digest,manifestSha256}=verified;
     const previewToken=randomUUID();
@@ -1990,7 +2005,7 @@ async function dispatchRequest(input: unknown) {
         if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))throw new Error();
       } catch { throw fail('INVALID_TRANSFER_SELECTION','场景固定数据不是有效 JSON object'); }
     }
-    const target = path.resolve(input.destinationDirectory);
+    const target = normalizeSystemRootPath(input.destinationDirectory);
     const parent = await ensureRealDir(path.dirname(target));
     if (parent.absolute !== path.dirname(target)) throw fail('UNSAFE_TRANSFER_PATH', '物化目标父目录身份校验失败');
     const targetExists = await lstat(target).then(() => true, cause => {
@@ -2276,7 +2291,7 @@ async function dispatchRequest(input: unknown) {
 }
 function workspaceArgs(args: string[]) { const dirs: string[] = []; for (let i=0;i<args.length;i++) { if (args[i] === '--workspace' && args[i+1]) dirs.push(args[++i]!); else throw fail('INVALID_ARGUMENT', '启动参数仅支持 --workspace <目录>'); } return dirs; }
 async function serve() {
-  const helper = helperPath();
+  const helper = process.platform === 'win32' ? helperPath() : '';
   const transport = await startWorkspaceTransport(endpoint, helper, dispatch);
   try {
     await ensureControlKey();
@@ -2291,4 +2306,11 @@ async function serve() {
     await transport.closed;
   } finally { initialized=false; await transport.close(); await closeDatabases(); }
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) void serve().catch(e=>{process.stderr.write(`工作区服务启动失败：${(e as Error).message}\n`);process.exitCode=1;});
+function isDirectEntry(): boolean {
+  if (!process.argv[1]) return false;
+  let resolved: string;
+  try { resolved = realpathSync(process.argv[1]); }
+  catch { resolved = path.resolve(process.argv[1]); }
+  return import.meta.url === pathToFileURL(resolved).href;
+}
+if (isDirectEntry()) void serve().catch(e=>{process.stderr.write(`工作区服务启动失败：${(e as Error).message}\n`);process.exitCode=1;});

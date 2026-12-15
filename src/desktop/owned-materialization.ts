@@ -256,9 +256,10 @@ export class OwnedMaterializationJournal {
     const root = path.resolve(rootInput);
     if (normalize(path.dirname(root)) !== normalize(tempRoot) || !/^stonemark-prototype-(?:export|inspect)-/.test(path.basename(root))) throw new Error('物化临时目录不属于本应用');
     const info = await lstat(root, { bigint: true });
-    if (!info.isDirectory() || info.isSymbolicLink() || normalize(await realpath(root)) !== normalize(root)) throw new Error('物化临时目录身份无效');
+    const realRoot = await realpath(root);
+    if (!info.isDirectory() || info.isSymbolicLink() || normalize(realRoot) !== normalize(root)) throw new Error('物化临时目录身份无效');
     if (normalize(path.resolve(targetInput)) !== normalize(path.join(root, 'revision'))) throw new Error('物化目标不属于登记的临时目录');
-    return root;
+    return realRoot;
   }
 
   private async verifyCompletion(receipt: MaterializationReceipt): Promise<boolean> {
@@ -395,8 +396,51 @@ function isCompleteReceipt(status: MaterializationStatus): status is Materializa
     && typeof status.completionMarkerPath === 'string';
 }
 
+export function isMacSystemRootSymlink(value: string, platform: NodeJS.Platform = process.platform): boolean {
+  if (platform !== 'darwin') return false;
+  const resolved = platform === process.platform ? path.resolve(value) : path.posix.resolve(value);
+  return resolved === '/tmp' || resolved === '/var' || resolved === '/etc';
+}
+
+export async function resolveSafeLocalDirectory(
+  directory: string,
+  errorMessage = '保存位置必须是普通本地目录',
+): Promise<string> {
+  const resolved = path.resolve(directory);
+  const info = await lstat(resolved);
+  const real = await realpath(resolved);
+  const allowedSystemLink = isMacSystemRootSymlink(resolved) && info.isSymbolicLink();
+  if (allowedSystemLink) {
+    const realInfo = await lstat(real);
+    if (!realInfo.isDirectory() || realInfo.isSymbolicLink() || !sameLocalPath(real, resolved)) {
+      throw new Error(errorMessage);
+    }
+    return real;
+  }
+  if (!info.isDirectory() || info.isSymbolicLink() || !sameLocalPath(real, resolved)) {
+    throw new Error(errorMessage);
+  }
+  return real;
+}
+
+export function normalizeLocalPath(value: string, platform: NodeJS.Platform = process.platform): string {
+  if (platform === 'win32') {
+    const resolved = platform === process.platform ? path.resolve(value) : path.win32.resolve(value);
+    return path.win32.normalize(resolved).toLocaleLowerCase('en-US');
+  }
+  const resolved = platform === process.platform ? path.resolve(value) : path.posix.resolve(value);
+  if (platform === 'darwin') {
+    const canonical = /^\/(?:var|tmp|etc)(?:\/|$)/.test(resolved) ? `/private${resolved}` : resolved;
+    return canonical.normalize('NFC').toLocaleLowerCase('en-US');
+  }
+  return resolved;
+}
+
+export function sameLocalPath(left: string, right: string, platform: NodeJS.Platform = process.platform): boolean {
+  return normalizeLocalPath(left, platform) === normalizeLocalPath(right, platform);
+}
+
 function normalize(value: string): string {
-  const resolved = path.resolve(value);
-  return process.platform === 'win32' ? resolved.toLocaleLowerCase('en-US') : resolved;
+  return normalizeLocalPath(value);
 }
 

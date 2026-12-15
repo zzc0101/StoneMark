@@ -1,13 +1,41 @@
 import os from 'node:os';
 import path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
+import { realpathSync } from 'node:fs';
 import { chmod, lstat, open, readFile, realpath, rename, unlink } from 'node:fs/promises';
 
+const macSystemRootPrefixes: ReadonlyArray<readonly [string, string]> = process.platform === 'darwin'
+  ? (['/var', '/tmp'] as const).flatMap(prefix => {
+      try {
+        const resolved = realpathSync(prefix);
+        return resolved !== prefix ? [[prefix, resolved] as const] : [];
+      } catch {
+        return [];
+      }
+    })
+  : [];
+
+/**
+ * 仅在 macOS 上规范化已知的系统根级软链前缀（`/var` → `/private/var`、`/tmp` → `/private/tmp`）。
+ * 绝不解析目标路径自身或其任何子目录/文件的符号链接，确保用户软链与目录逃逸检查保持严格。
+ */
+export function normalizeSystemRootPath(target: string): string {
+  const absolute = path.resolve(target);
+  if (process.platform !== 'darwin') return absolute;
+  for (const [prefix, resolved] of macSystemRootPrefixes) {
+    if (absolute === prefix || absolute.startsWith(`${prefix}/`)) {
+      return `${resolved}${absolute.slice(prefix.length)}`;
+    }
+  }
+  return absolute;
+}
+
 export function workspaceDataRoot():string {
-  return path.resolve(process.env.STONEMARK_DATA_DIR||(process.platform==='win32'?path.join(process.env.LOCALAPPDATA||path.join(os.homedir(),'AppData','Local'),'StoneMark'):path.join(os.homedir(),'Library','Application Support','StoneMark')));
+  return normalizeSystemRootPath(process.env.STONEMARK_DATA_DIR||(process.platform==='win32'?path.join(process.env.LOCALAPPDATA||path.join(os.homedir(),'AppData','Local'),'StoneMark'):path.join(os.homedir(),'Library','Application Support','StoneMark')));
 }
 export function managementKeyPath(endpoint:string):string {
-  const digest=createHash('sha256').update(endpoint).digest('hex').slice(0,32);
+  const normalizedEndpoint = process.platform === 'darwin' && path.isAbsolute(endpoint) ? normalizeSystemRootPath(endpoint) : endpoint;
+  const digest=createHash('sha256').update(normalizedEndpoint).digest('hex').slice(0,32);
   return path.join(workspaceDataRoot(),`control-${digest}.key`);
 }
 function currentUid():bigint { return BigInt(process.getuid?.()??0); }

@@ -85,7 +85,9 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
       : `${zoomPercentText()} · 适应窗口`;
     const hintText = handActive
       ? '抓手模式：滚轮直接缩放 · 左键拖动画布 · 按 Esc 退出'
-      : `${zoomModLabel}+滚轮或空白处滚轮缩放 · 空格/中键拖动画布 · 双击空白处复位`;
+      : isMacPlatform
+        ? '⌘+滚轮或双指捏合缩放 · 空格+拖动画布 · 双击空白处复位'
+        : `${zoomModLabel}+滚轮或空白处滚轮缩放 · 空格/中键拖动画布 · 双击空白处复位`;
     const barChildren = [
       h('span', { class: 'c-canvas-bar-meta', text: `${viewportCaption()} · ${scaleTag}` }),
       ...(previewLoading ? [h('span', { class: 'c-canvas-loading-pill' }, [h('i', { class: 'c-canvas-loading-dot', 'aria-hidden': 'true' }), '正在加载页面…'])] : []),
@@ -386,10 +388,17 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
     const altOnly = event.altKey && !event.ctrlKey && !event.metaKey;
     const onCanvasBackdrop = Boolean(event.target === canvasWrap || event.target === canvasSlot || event.target === stage);
     if (!ctrlOrMeta && !altOnly && !onCanvasBackdrop && !viewportState.handMode) return;
+    const deltaMode = typeof event.deltaMode === 'number' ? event.deltaMode : 0;
+    if (!ctrlOrMeta && !altOnly && deltaMode === 0) {
+      const absX = Number.isFinite(event.deltaX) ? Math.abs(event.deltaX) : 0;
+      const absY = Math.abs(event.deltaY);
+      if (absX > absY) return;
+      if (isMacPlatform && !viewportState.handMode && absY < 4) return;
+    }
     event.preventDefault();
     const payload = {
       deltaY: event.deltaY,
-      deltaMode: typeof event.deltaMode === 'number' ? event.deltaMode : 0,
+      deltaMode,
     };
     if (typeof canvasSlot.getBoundingClientRect === 'function' && Number.isFinite(event.clientX) && Number.isFinite(event.clientY)) {
       const rect = canvasSlot.getBoundingClientRect();

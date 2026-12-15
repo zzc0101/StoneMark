@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
@@ -27,7 +27,7 @@ test('发行升级保留旧 userData，并支持标准参数两种形式', () =>
 });
 
 test('首次运行创建 userData，已有目录复用，普通文件路径给出中文错误', () => {
-  const temporaryRoot = mkdtempSync(path.join(os.tmpdir(), 'stonemark-userdata-'));
+  const temporaryRoot = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'stonemark-userdata-')));
   try {
     const appData = path.join(temporaryRoot, 'Roaming');
     const created = prepareUserDataPath([], appData);
@@ -154,7 +154,7 @@ test('Windows 目标忽略未配公证的 Mac 身份环境', () => {
 });
 
 test('Mac 源树暂存器生成独立 app 布局并携带完整依赖与静态资源', async () => {
-  const temporaryRoot = mkdtempSync(path.join(os.tmpdir(), 'stonemark-app-stage-'));
+  const temporaryRoot = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'stonemark-app-stage-')));
   const appDirectory = path.join(temporaryRoot, '输出目录', 'app');
   const assetFiles = [
     'preload.cjs', 'preview-input.cjs', 'shell.html', 'renderer.js', 'review-editor.js',
@@ -200,7 +200,7 @@ test('Mac 源树暂存器生成独立 app 布局并携带完整依赖与静态�
 });
 
 test('builder受控缓存给下载的CommonJS工具单独包作用域，不继承仓库ESM类型', async () => {
-  const temporaryRoot = mkdtempSync(path.join(os.tmpdir(), 'stonemark-builder-cache-'));
+  const temporaryRoot = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'stonemark-builder-cache-')));
   try {
     writeFileSync(path.join(temporaryRoot, 'package.json'), JSON.stringify({ type: 'module', private: true }));
     const cacheRoot = path.join(temporaryRoot, '.artifacts', 'd16', 'cache');
@@ -226,7 +226,7 @@ test('builder受控缓存给下载的CommonJS工具单独包作用域，不继�
 });
 
 test('builder缓存拒绝预存目录联接', async t => {
-  const temporaryRoot = mkdtempSync(path.join(os.tmpdir(), 'stonemark-builder-link-'));
+  const temporaryRoot = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'stonemark-builder-link-')));
   try {
     const cacheRoot = path.join(temporaryRoot, 'cache');
     const linkedCacheRoot = path.join(temporaryRoot, 'cache-link');
@@ -330,7 +330,7 @@ test('升级守卫检查所有 AI 宿主分页，不能漏掉后续页中的活�
 });
 
 test('升级守卫只接受旧安装中指针与哈希一致的管道 helper', () => {
-  const temporaryRoot = mkdtempSync(path.join(os.tmpdir(), 'stonemark-upgrade-helper-'));
+  const temporaryRoot = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'stonemark-upgrade-helper-')));
   try {
     const directory = path.join(temporaryRoot, 'resources', 'app', 'dist', 'workspace-service');
     mkdirSync(directory, { recursive: true });
@@ -349,5 +349,60 @@ test('升级守卫只接受旧安装中指针与哈希一致的管道 helper', (
     assert.throws(() => upgradeGuard.resolveInstalledPipeHelper(temporaryRoot), /哈希不匹配/);
   } finally {
     rmSync(temporaryRoot, { recursive: true, force: true });
+  }
+});
+
+test('Mac 本地候选默认使用 ad-hoc 签名并支持按 --arch 选择架构', async () => {
+  const { parseArguments, resolveMacArchOption } = await import('../scripts/build-release.mjs') as unknown as {
+    parseArguments(args: string[]): { platform: string; appRoot: string; output: string; arch: string; help?: boolean };
+    resolveMacArchOption(arch: string, hostArch?: string): { configArch: string; cliFlags: string[] };
+  };
+  assert.deepEqual(parseArguments(['--mac', '--arch', 'arm64', '--output', '.artifacts/d16/out']), {
+    platform: 'mac',
+    appRoot: '',
+    output: '.artifacts/d16/out',
+    arch: 'arm64',
+  });
+  assert.deepEqual(resolveMacArchOption(''), { configArch: 'both', cliFlags: ['--arm64', '--x64'] });
+  assert.deepEqual(resolveMacArchOption('both'), { configArch: 'both', cliFlags: ['--arm64', '--x64'] });
+  assert.deepEqual(resolveMacArchOption('arm64'), { configArch: 'arm64', cliFlags: ['--arm64'] });
+  assert.deepEqual(resolveMacArchOption('x64'), { configArch: 'x64', cliFlags: ['--x64'] });
+  assert.deepEqual(resolveMacArchOption('universal'), { configArch: 'universal', cliFlags: ['--universal'] });
+  assert.deepEqual(resolveMacArchOption('current', 'arm64'), { configArch: 'arm64', cliFlags: ['--arm64'] });
+  assert.deepEqual(resolveMacArchOption('current', 'x64'), { configArch: 'x64', cliFlags: ['--x64'] });
+  assert.throws(() => resolveMacArchOption('ia32'), /仅支持/);
+
+  const names = ['STONEMARK_D16_APP_DIR', 'STONEMARK_D16_OUTPUT_DIR', 'STONEMARK_D16_TARGET',
+    'STONEMARK_D16_MAC_ARCH', 'STONEMARK_MAC_SIGN_IDENTITY'];
+  const previous = new Map(names.map(name => [name, process.env[name]]));
+  process.env.STONEMARK_D16_APP_DIR = path.resolve('.artifacts/d16/test-app');
+  process.env.STONEMARK_D16_OUTPUT_DIR = path.resolve('.artifacts/d16/test-output');
+  process.env.STONEMARK_D16_TARGET = 'mac';
+  delete process.env.STONEMARK_MAC_SIGN_IDENTITY;
+  delete process.env.STONEMARK_D16_MAC_ARCH;
+  try {
+    const configPath = path.resolve('release/electron-builder.config.cjs');
+    delete require.cache[configPath];
+    const defaultMacConfig = require(configPath);
+    assert.equal(defaultMacConfig.mac.identity, '-');
+    assert.equal(defaultMacConfig.mac.hardenedRuntime, false);
+    assert.equal(defaultMacConfig.mac.notarize, false);
+    assert.deepEqual(defaultMacConfig.mac.target, [
+      { target: 'dmg', arch: ['arm64', 'x64'] },
+      { target: 'zip', arch: ['arm64', 'x64'] },
+    ]);
+
+    process.env.STONEMARK_D16_MAC_ARCH = 'arm64';
+    delete require.cache[configPath];
+    const singleArchConfig = require(configPath);
+    assert.deepEqual(singleArchConfig.mac.target, [
+      { target: 'dmg', arch: ['arm64'] },
+      { target: 'zip', arch: ['arm64'] },
+    ]);
+  } finally {
+    for (const [name, value] of previous) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
   }
 });

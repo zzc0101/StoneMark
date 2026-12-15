@@ -37,7 +37,8 @@ function runCodesign(binaryPath, identity) {
 
 module.exports = async context => {
   if (context.electronPlatformName !== 'darwin') return;
-  const identity = process.env.STONEMARK_MAC_SIGN_IDENTITY;
+  const identity = process.env.STONEMARK_MAC_SIGN_IDENTITY || '';
+  const hasFormalIdentity = Boolean(identity && identity !== '-');
   const metadataFiles = await findRuntimeMetadata(context.appOutDir);
   if (metadataFiles.length !== 2) throw new Error(`Mac 应用必须包含 arm64/x64 两份 Node 元数据，当前找到 ${metadataFiles.length} 份`);
 
@@ -51,7 +52,7 @@ module.exports = async context => {
       throw new Error(`Mac Node 运行时元数据与原始二进制不符：${metadataPath}`);
     }
     await chmod(nodePath, 0o755);
-    if (!identity) continue;
+    if (!hasFormalIdentity) continue;
 
     runCodesign(nodePath, identity);
     metadata.nodeSha256 = await sha256(nodePath);

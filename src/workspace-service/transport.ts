@@ -7,30 +7,53 @@ import os from 'node:os';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
+import { normalizeSystemRootPath } from './management-key.js';
 
 const MAX = 13 * 1024 * 1024;
 const WINDOWS_PIPE = /^\\\\\.\\pipe\\[a-z0-9._-]{1,180}$/i;
+const UNIX_SOCKET_SAFE_BYTES = 96;
+const UNIX_SOCKET_MAX_BYTES = 100;
+const UNIX_ENOENT_RETRY_MS = 200;
 const codeError = (code: string, message: string) => Object.assign(new Error(message), { code });
+function normalizeUnixEndpoint(endpoint: string): string {
+  return process.platform === 'darwin' && path.isAbsolute(endpoint) ? normalizeSystemRootPath(endpoint) : endpoint;
+}
 export function workspaceEndpoint(): string {
-  if (process.env.STONEMARK_PIPE) return process.env.STONEMARK_PIPE;
+  if (process.env.STONEMARK_PIPE) {
+    return process.platform === 'win32' ? process.env.STONEMARK_PIPE : normalizeUnixEndpoint(process.env.STONEMARK_PIPE);
+  }
   if (process.platform === 'win32') {
     const identity = execFileSync(path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'whoami.exe'), ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8', windowsHide: true }).trim();
     const match = identity.match(/"([^"]+)"\s*$/);
     if (!match?.[1]) throw codeError('IDENTITY_UNAVAILABLE', '无法读取当前 Windows 用户身份');
     return `\\\\.\\pipe\\stonemark-workspace-${createHash('sha256').update(match[1]).digest('hex').slice(0, 24)}`;
   }
-  return path.join(realpathSync(os.tmpdir()), `stonemark-${process.getuid?.() ?? 'user'}`, 'workspace.sock');
+  const uid = process.getuid?.() ?? 'user';
+  if (process.platform === 'darwin') {
+    const candidate = path.join(realpathSync(os.tmpdir()), `sm-${uid}`, 'w.sock');
+    if (Buffer.byteLength(candidate) <= UNIX_SOCKET_SAFE_BYTES) return candidate;
+    return path.join('/private/tmp', `sm-${uid}`, 'w.sock');
+  }
+  const candidate = path.join(realpathSync(os.tmpdir()), `stonemark-${uid}`, 'workspace.sock');
+  if (Buffer.byteLength(candidate) <= UNIX_SOCKET_SAFE_BYTES) return candidate;
+  return path.join('/tmp', `sm-${uid}`, 'w.sock');
 }
 export async function startWorkspaceTransport(endpoint: string, helperPath: string, dispatch: (request: unknown) => unknown | Promise<unknown>): Promise<{ close(): Promise<void>; closed: Promise<void> }> {
   if (process.platform === 'win32') return startWindows(endpoint, helperPath, dispatch);
-  const dir = path.dirname(endpoint);
   if (!path.isAbsolute(endpoint)) throw codeError('INVALID_ENDPOINT', 'Unix 通信端点必须是绝对路径');
-  if (Buffer.byteLength(endpoint) > 100) throw codeError('ENDPOINT_TOO_LONG', 'Unix 套接字路径过长');
+  endpoint = normalizeUnixEndpoint(endpoint);
+  const dir = path.dirname(endpoint);
+  if (Buffer.byteLength(endpoint) > UNIX_SOCKET_MAX_BYTES) throw codeError('ENDPOINT_TOO_LONG', 'Unix 套接字路径过长');
   const existed = await lstat(dir).then(() => true, () => false);
   await mkdir(dir, { recursive: true, mode: 0o700 });
+  if (!existed) {
+    const created = await lstat(dir);
+    if (created.isDirectory() && !created.isSymbolicLink() && created.uid === (process.getuid?.() ?? created.uid)) {
+      await chmod(dir, 0o700);
+    }
+  }
   const info = await lstat(dir);
   if (!info.isDirectory() || info.isSymbolicLink() || info.uid !== (process.getuid?.() ?? info.uid) || (info.mode & 0o077) !== 0 || await realpath(dir) !== dir) throw codeError('UNSAFE_DIRECTORY', '通信目录必须是当前用户拥有的私有真实目录');
-  if (!existed) await chmod(dir, 0o700);
   const leasePath = path.join(dir, `${path.basename(endpoint)}.lease.sqlite`);
   let lease: InstanceType<(typeof import('node:sqlite'))['DatabaseSync']> | undefined;
   try {
@@ -108,7 +131,66 @@ function startWindows(endpoint: string, helperPath: string, dispatch: (r: unknow
 }
 export async function requestWorkspaceTransport(endpoint: string, request: unknown, timeoutMs=3000): Promise<unknown> {
   if (process.platform === 'win32' && !WINDOWS_PIPE.test(endpoint)) throw codeError('INVALID_ENDPOINT', '命名管道必须是限定长度的本机端点名');
-  if (process.platform !== 'win32' && (!path.isAbsolute(endpoint) || Buffer.byteLength(endpoint) > 100)) throw codeError('INVALID_ENDPOINT', 'Unix 通信端点必须是长度有效的绝对路径');
-  const started = Date.now();
-  return new Promise((resolve,reject)=>{const socket=net.createConnection(endpoint);let raw='';let settled=false;const finish=(e?:Error,v?:unknown)=>{if(settled)return;settled=true;clearTimeout(timer);socket.destroy();e?reject(e):resolve(v);};const timer=setTimeout(()=>finish(codeError('TIMEOUT','连接工作区服务超时')),timeoutMs);socket.setEncoding('utf8');socket.once('connect',()=>{const line=JSON.stringify(request)+'\n';if(Buffer.byteLength(line)>MAX)finish(codeError('FRAME_TOO_LARGE','请求超过最大长度'));else socket.write(line);});socket.on('data',(chunk:string)=>{raw+=chunk;if(Buffer.byteLength(raw)>MAX)return finish(codeError('FRAME_TOO_LARGE','响应超过最大长度'));const i=raw.indexOf('\n');if(i<0)return;try{const r=JSON.parse(raw.slice(0,i));if(r.ok===true)finish(undefined,r.result);else if(r.ok===false)finish(codeError(r.error?.code??'REMOTE_ERROR',r.error?.message??'服务请求失败'));else finish(codeError('INVALID_RESPONSE','服务响应格式无效'));}catch{finish(codeError('INVALID_RESPONSE','服务响应格式无效'));}});socket.once('error',e=>{if(process.platform==='win32'&&(e as NodeJS.ErrnoException).code==='ENOENT'&&Date.now()-started<timeoutMs-50){settled=true;clearTimeout(timer);socket.destroy();setTimeout(()=>requestWorkspaceTransport(endpoint,request,timeoutMs-(Date.now()-started)).then(resolve,reject),20);return;}const error=codeError('CONNECT_FAILED',`连接工作区服务失败：${e.message}`) as Error & {connectionCode?:string};error.connectionCode=(e as NodeJS.ErrnoException).code;finish(error);});socket.once('end',()=>{if(!settled)finish(codeError('INVALID_RESPONSE','服务响应缺少换行'));});});
+  if (process.platform !== 'win32') {
+    if (!path.isAbsolute(endpoint)) throw codeError('INVALID_ENDPOINT', 'Unix 通信端点必须是长度有效的绝对路径');
+    endpoint = normalizeUnixEndpoint(endpoint);
+    if (Buffer.byteLength(endpoint) > UNIX_SOCKET_MAX_BYTES) throw codeError('INVALID_ENDPOINT', 'Unix 通信端点必须是长度有效的绝对路径');
+  }
+  const now = Date.now();
+  const deadline = now + timeoutMs;
+  const enoentRetryDeadline = process.platform === 'win32'
+    ? deadline - 50
+    : Math.min(deadline - 50, now + UNIX_ENOENT_RETRY_MS);
+  const attempt = (): Promise<unknown> => {
+    const remaining = Math.max(1, deadline - Date.now());
+    return new Promise((resolve, reject) => {
+      const socket = net.createConnection(endpoint);
+      let raw = '';
+      let settled = false;
+      const finish = (e?: Error, v?: unknown) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        socket.destroy();
+        e ? reject(e) : resolve(v);
+      };
+      const timer = setTimeout(() => finish(codeError('TIMEOUT', '连接工作区服务超时')), remaining);
+      socket.setEncoding('utf8');
+      socket.once('connect', () => {
+        const line = JSON.stringify(request) + '\n';
+        if (Buffer.byteLength(line) > MAX) finish(codeError('FRAME_TOO_LARGE', '请求超过最大长度'));
+        else socket.write(line);
+      });
+      socket.on('data', (chunk: string) => {
+        raw += chunk;
+        if (Buffer.byteLength(raw) > MAX) return finish(codeError('FRAME_TOO_LARGE', '响应超过最大长度'));
+        const i = raw.indexOf('\n');
+        if (i < 0) return;
+        try {
+          const r = JSON.parse(raw.slice(0, i));
+          if (r.ok === true) finish(undefined, r.result);
+          else if (r.ok === false) finish(codeError(r.error?.code ?? 'REMOTE_ERROR', r.error?.message ?? '服务请求失败'));
+          else finish(codeError('INVALID_RESPONSE', '服务响应格式无效'));
+        } catch {
+          finish(codeError('INVALID_RESPONSE', '服务响应格式无效'));
+        }
+      });
+      socket.once('error', e => {
+        if ((e as NodeJS.ErrnoException).code === 'ENOENT' && Date.now() < enoentRetryDeadline) {
+          settled = true;
+          clearTimeout(timer);
+          socket.destroy();
+          setTimeout(() => attempt().then(resolve, reject), 20);
+          return;
+        }
+        const error = codeError('CONNECT_FAILED', `连接工作区服务失败：${e.message}`) as Error & { connectionCode?: string };
+        error.connectionCode = (e as NodeJS.ErrnoException).code;
+        finish(error);
+      });
+      socket.once('end', () => {
+        if (!settled) finish(codeError('INVALID_RESPONSE', '服务响应缺少换行'));
+      });
+    });
+  };
+  return attempt();
 }

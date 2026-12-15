@@ -3,6 +3,8 @@ import { applicationVersion } from '../shared/app-version.js';
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import { z } from 'zod';
 import { pathToFileURL } from 'node:url';
+import { realpathSync } from 'node:fs';
+import path from 'node:path';
 import { idSchema, reviewSubmitSchema } from '../contracts/index.js';
 import { reviewStatusSchema } from '../contracts/review-feedback.js';
 import { publishedReviewListOptionsSchema } from '../contracts/review-handoff.js';
@@ -182,6 +184,14 @@ export function createServer() {
   return server;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+function isDirectEntry(): boolean {
+  if (!process.argv[1]) return false;
+  let resolved: string;
+  try { resolved = realpathSync(process.argv[1]); }
+  catch { resolved = path.resolve(process.argv[1]); }
+  return import.meta.url === pathToFileURL(resolved).href;
+}
+
+if (isDirectEntry()) {
   serveStdio(createServer);
 }

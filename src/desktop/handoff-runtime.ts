@@ -35,9 +35,12 @@ export function handoffServer(input: {
     STONEMARK_PIPE: input.pipe,
   };
   if (input.dataDirectory) env.STONEMARK_DATA_DIR = input.dataDirectory;
+  const joinPath = /^[A-Za-z]:\\/.test(input.appRoot) || (input.appRoot.includes('\\') && !input.appRoot.includes('/'))
+    ? path.win32.join
+    : path.join;
   return {
     command: input.execPath,
-    args: [path.join(input.appRoot, 'dist', 'mcp-cli', 'main.js')],
+    args: [joinPath(input.appRoot, 'dist', 'mcp-cli', 'main.js')],
     env,
   };
 }

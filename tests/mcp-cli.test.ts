@@ -3,14 +3,24 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
-import { resolve } from 'node:path';
+import { realpathSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { contract } from '../src/contracts/index.js';
+
+function testPipeEndpoint(): string {
+  if (process.platform === 'win32') return `\\\\.\\pipe\\stonemark-mcp-test-${randomUUID()}`;
+  const name = `sm-mcp-${process.pid}-${randomUUID().slice(0, 8)}.sock`;
+  const candidate = join(realpathSync(tmpdir()), name);
+  if (Buffer.byteLength(candidate) <= 96) return candidate;
+  return join(process.platform === 'darwin' ? '/private/tmp' : '/tmp', name);
+}
 
 test('MCP CLI supports legacy stdio, reports missing service in protocol, and exits at EOF', async () => {
   const script = resolve('src/mcp-cli/main.ts');
   const child = spawn(process.execPath, ['--import', 'tsx', script], {
     cwd: process.cwd(),
-    env: { ...process.env, STONEMARK_WORKSPACE_ID: 'bound-workspace', STONEMARK_PIPE: `\\\\.\\pipe\\stonemark-mcp-test-${randomUUID()}` },
+    env: { ...process.env, STONEMARK_WORKSPACE_ID: 'bound-workspace', STONEMARK_PIPE: testPipeEndpoint() },
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   const stdoutLines: string[] = [];
