@@ -1,19 +1,60 @@
 import { h, button, confirmDeleteDrafts, formatDeleteDraftsToast, toast, getDefaultAIHost, hostDisplayName, hostSelectControl } from '../ui/components.js';
-import { icon } from '../ui/icons.js';
+import { iconEl } from '../ui/icons.js';
 import { navigate } from '../ui/router.js';
 import { statusText } from './issue-data.js';
-import { pageLabel, scenarioValue } from '../ui/labels.js';
+import { moduleLabel, pageLabel, scenarioLabel, scenarioValue, formatRevisionLabel } from '../ui/labels.js';
 
 const retainedDrafts = new Map();
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const STAGE_HANDOFF_TTL_MS = 15000;
+
+const BRAND_SWATCHES = Object.freeze([
+  { id: 'clay', label: '陶土朱砂', hex: '#AD6341' },
+  { id: 'pine', label: '松墨绿', hex: '#1F382C' },
+  { id: 'amber', label: '琥珀', hex: '#B98A3E' },
+]);
+
+const VECTOR_TOOLS = Object.freeze([
+  { id: 'select', label: '拾取', glyph: '↖', title: '拾取元素或选中已有矢量（点击/拖拽/Tab穿透）' },
+  { id: 'region', label: '框选', glyph: '▢', title: '框选需要修改的区域（支持二次拖拽缩放与方向键微调）' },
+  { id: 'ellipse', label: '椭圆', glyph: '◯', title: '拖动绘制椭圆圈注' },
+  { id: 'arrow', label: '箭头', glyph: '↗', title: '拖动绘制指向箭头' },
+  { id: 'highlight', label: '高亮', glyph: '▬', title: '拖动绘制半透明荧光高亮块' },
+  { id: 'text', label: '文字', glyph: 'T', title: '点击画面放置文字批注' },
+  { id: 'redact', label: '脱敏', glyph: '▦', title: '拖动遮盖隐私或敏感信息' },
+  { id: 'pen', label: '画笔', glyph: '✎', title: '在取证画面上自由圈画批注，保存时合并进证据截图', keepKindClass: true },
+]);
+
+const DELAY_OPTIONS = Object.freeze([2, 3, 5]);
+const MAX_HISTORY = 50;
+const SEVERITY_LABELS = Object.freeze({ low: '低', normal: '普通', high: '高', blocking: '阻塞' });
 
 function emptyFields() {
   return { expected: '', actual: '', severity: 'normal', reproduction: '' };
 }
 
+function cloneSelection(sel) {
+  if (!sel) return null;
+  if (sel.rect) return { ...sel, rect: { ...sel.rect } };
+  return { ...sel };
+}
+
+function cloneMark(mark) {
+  if (!mark) return null;
+  if (mark.kind === 'pen') {
+    return { ...mark, points: (mark.points || []).map((pt) => ({ x: pt.x, y: pt.y })) };
+  }
+  return { ...mark };
+}
+
+function cloneMarks(list) {
+  return (list || []).map(cloneMark).filter(Boolean);
+}
+
 function cloneRetained(entry) {
   return {
     fields: { ...emptyFields(), ...(entry?.fields || {}) },
-    selection: entry?.selection || null,
+    selection: cloneSelection(entry?.selection || null),
   };
 }
 
@@ -31,14 +72,382 @@ function makePageKey(workspaceId, pageIdOrPath, reviewId) {
   return `${workspaceId || 'none'}:${pageIdOrPath || 'none'}:${reviewId || 'new'}`;
 }
 
+function clamp(value, min, max) {
+  return Math.max(min, Math.min(max, value));
+}
+
+function isTextInputElement(node) {
+  if (!node) return false;
+  const tag = String(node.tagName || '').toUpperCase();
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (node.isContentEditable) return true;
+  return false;
+}
+
+function hexToRgba(hex, alpha) {
+  const clean = String(hex || '#AD6341').replace('#', '');
+  const full = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean;
+  const num = Number.parseInt(full, 16);
+  if (Number.isNaN(num)) return `rgba(173, 99, 65, ${alpha})`;
+  const r = (num >> 16) & 255;
+  const g = (num >> 8) & 255;
+  const b = num & 255;
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+function makeMarkId() {
+  return `mk-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function formatCandidateTag(candidate) {
+  if (!candidate) return '';
+  const rawLabel = String(candidate.label || candidate.text || '页面目标').replace(/\s+/g, ' ').trim();
+  const shortLabel = rawLabel.length > 26 ? `${rawLabel.slice(0, 26)}…` : rawLabel;
+  const prefix = candidate.tag
+    ? String(candidate.tag).toLowerCase()
+    : candidate.role
+      ? String(candidate.role).toLowerCase()
+      : candidate.kind === 'text' ? 'text' : 'element';
+  return `${prefix} · ${shortLabel}`;
+}
+
+function getMarkBounds(mark) {
+  if (!mark) return null;
+  if (mark.kind === 'ellipse' || mark.kind === 'highlight' || mark.kind === 'redact') {
+    return {
+      x: Math.min(mark.x, mark.x + mark.w),
+      y: Math.min(mark.y, mark.y + mark.h),
+      width: Math.max(0.004, Math.abs(mark.w)),
+      height: Math.max(0.004, Math.abs(mark.h)),
+    };
+  }
+  if (mark.kind === 'arrow') {
+    const x1 = mark.x1;
+    const y1 = mark.y1;
+    const x2 = mark.x2;
+    const y2 = mark.y2;
+    const pad = 0.012;
+    const minX = clamp(Math.min(x1, x2) - pad, 0, 0.99);
+    const minY = clamp(Math.min(y1, y2) - pad, 0, 0.99);
+    const maxX = clamp(Math.max(x1, x2) + pad, minX + 0.01, 1);
+    const maxY = clamp(Math.max(y1, y2) + pad, minY + 0.01, 1);
+    return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+  }
+  if (mark.kind === 'pen') {
+    const pts = mark.points || [];
+    if (!pts.length) return null;
+    let minX = pts[0].x;
+    let maxX = pts[0].x;
+    let minY = pts[0].y;
+    let maxY = pts[0].y;
+    for (const pt of pts) {
+      if (pt.x < minX) minX = pt.x;
+      if (pt.x > maxX) maxX = pt.x;
+      if (pt.y < minY) minY = pt.y;
+      if (pt.y > maxY) maxY = pt.y;
+    }
+    const pad = 0.008;
+    const x = clamp(minX - pad, 0, 0.99);
+    const y = clamp(minY - pad, 0, 0.99);
+    return {
+      x,
+      y,
+      width: clamp(maxX - minX + pad * 2, 0.016, 1 - x),
+      height: clamp(maxY - minY + pad * 2, 0.016, 1 - y),
+    };
+  }
+  if (mark.kind === 'text') {
+    const text = String(mark.text || '');
+    const approxCharW = 0.014;
+    const width = clamp(Math.max(0.06, text.length * approxCharW + 0.024), 0.06, 0.8);
+    const height = 0.044;
+    const x = clamp(mark.x, 0, Math.max(0, 1 - width));
+    const y = clamp(mark.y - height * 0.72, 0, Math.max(0, 1 - height));
+    return { x, y, width, height };
+  }
+  return null;
+}
+
+function pointToSegmentDist(px, py, x1, y1, x2, y2) {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq <= 1e-8) return Math.hypot(px - x1, py - y1);
+  const t = clamp(((px - x1) * dx + (py - y1) * dy) / lenSq, 0, 1);
+  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+}
+
+function hitTestMark(mark, nx, ny) {
+  if (!mark) return false;
+  if (mark.kind === 'arrow') {
+    return pointToSegmentDist(nx, ny, mark.x1, mark.y1, mark.x2, mark.y2) <= 0.018;
+  }
+  if (mark.kind === 'pen') {
+    const pts = mark.points || [];
+    if (pts.length === 1) return Math.hypot(nx - pts[0].x, ny - pts[0].y) <= 0.018;
+    for (let i = 1; i < pts.length; i++) {
+      if (pointToSegmentDist(nx, ny, pts[i - 1].x, pts[i - 1].y, pts[i].x, pts[i].y) <= 0.018) return true;
+    }
+    return false;
+  }
+  const b = getMarkBounds(mark);
+  if (!b) return false;
+  return nx >= b.x - 0.008 && nx <= b.x + b.width + 0.008 && ny >= b.y - 0.008 && ny <= b.y + b.height + 0.008;
+}
+
+function translateMark(mark, dx, dy) {
+  if (!mark) return;
+  if (mark.kind === 'ellipse' || mark.kind === 'highlight' || mark.kind === 'redact') {
+    const w = Math.abs(mark.w);
+    const hVal = Math.abs(mark.h);
+    mark.x = clamp(mark.x + dx, 0, Math.max(0, 1 - w));
+    mark.y = clamp(mark.y + dy, 0, Math.max(0, 1 - hVal));
+    mark.w = w;
+    mark.h = hVal;
+    return;
+  }
+  if (mark.kind === 'arrow') {
+    const minX = Math.min(mark.x1, mark.x2);
+    const maxX = Math.max(mark.x1, mark.x2);
+    const minY = Math.min(mark.y1, mark.y2);
+    const maxY = Math.max(mark.y1, mark.y2);
+    const clampedDx = clamp(dx, -minX, 1 - maxX);
+    const clampedDy = clamp(dy, -minY, 1 - maxY);
+    mark.x1 += clampedDx;
+    mark.x2 += clampedDx;
+    mark.y1 += clampedDy;
+    mark.y2 += clampedDy;
+    return;
+  }
+  if (mark.kind === 'text') {
+    mark.x = clamp(mark.x + dx, 0.01, 0.96);
+    mark.y = clamp(mark.y + dy, 0.04, 0.98);
+    return;
+  }
+  if (mark.kind === 'pen') {
+    const pts = mark.points || [];
+    if (!pts.length) return;
+    let minX = pts[0].x;
+    let maxX = pts[0].x;
+    let minY = pts[0].y;
+    let maxY = pts[0].y;
+    for (const pt of pts) {
+      if (pt.x < minX) minX = pt.x;
+      if (pt.x > maxX) maxX = pt.x;
+      if (pt.y < minY) minY = pt.y;
+      if (pt.y > maxY) maxY = pt.y;
+    }
+    const clampedDx = clamp(dx, -minX, 1 - maxX);
+    const clampedDy = clamp(dy, -minY, 1 - maxY);
+    for (const pt of pts) {
+      pt.x += clampedDx;
+      pt.y += clampedDy;
+    }
+  }
+}
+
+function resizeRectByHandle(origRect, handle, dx, dy) {
+  const minSize = 0.008;
+  let left = origRect.x;
+  let top = origRect.y;
+  let right = origRect.x + origRect.width;
+  let bottom = origRect.y + origRect.height;
+  if (handle.includes('w')) left = clamp(origRect.x + dx, 0, right - minSize);
+  if (handle.includes('e')) right = clamp(origRect.x + origRect.width + dx, left + minSize, 1);
+  if (handle.includes('n')) top = clamp(origRect.y + dy, 0, bottom - minSize);
+  if (handle.includes('s')) bottom = clamp(origRect.y + origRect.height + dy, top + minSize, 1);
+  return { x: left, y: top, width: Math.max(minSize, right - left), height: Math.max(minSize, bottom - top) };
+}
+
+function drawMarkOnContext(ctx, mark, w, hVal) {
+  if (!ctx || !mark || !w || !hVal) return;
+  const color = mark.color || BRAND_SWATCHES[0].hex;
+  const baseLine = Math.max(3, Math.round(w * 0.0032));
+  ctx.save?.();
+  ctx.strokeStyle = color;
+  ctx.fillStyle = color;
+  ctx.lineWidth = baseLine;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  if (mark.kind === 'pen') {
+    const pts = mark.points || [];
+    if (pts.length > 0) {
+      ctx.beginPath();
+      ctx.moveTo(pts[0].x * w, pts[0].y * hVal);
+      if (pts.length === 1) {
+        ctx.lineTo(pts[0].x * w + 0.5, pts[0].y * hVal + 0.5);
+      } else {
+        for (let i = 1; i < pts.length; i++) {
+          ctx.lineTo(pts[i].x * w, pts[i].y * hVal);
+        }
+      }
+      ctx.stroke();
+    }
+    ctx.restore?.();
+    return;
+  }
+
+  if (mark.kind === 'ellipse') {
+    const x = Math.min(mark.x, mark.x + mark.w) * w;
+    const y = Math.min(mark.y, mark.y + mark.h) * hVal;
+    const rw = Math.abs(mark.w) * w;
+    const rh = Math.abs(mark.h) * hVal;
+    ctx.beginPath();
+    if (typeof ctx.ellipse === 'function') {
+      ctx.ellipse(x + rw / 2, y + rh / 2, Math.max(1, rw / 2), Math.max(1, rh / 2), 0, 0, Math.PI * 2);
+      ctx.stroke();
+    } else if (typeof ctx.strokeRect === 'function') {
+      ctx.strokeRect(x, y, rw, rh);
+    } else {
+      ctx.moveTo(x, y);
+      ctx.lineTo(x + rw, y + rh);
+      ctx.stroke();
+    }
+    ctx.restore?.();
+    return;
+  }
+
+  if (mark.kind === 'arrow') {
+    const x1 = mark.x1 * w;
+    const y1 = mark.y1 * hVal;
+    const x2 = mark.x2 * w;
+    const y2 = mark.y2 * hVal;
+    const angle = Math.atan2(y2 - y1, x2 - x1);
+    const head = Math.max(14, w * 0.015);
+    const shaftEndX = x2 - Math.cos(angle) * head * 0.65;
+    const shaftEndY = y2 - Math.sin(angle) * head * 0.65;
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(shaftEndX, shaftEndY);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(x2, y2);
+    ctx.lineTo(x2 - head * Math.cos(angle - 0.42), y2 - head * Math.sin(angle - 0.42));
+    ctx.lineTo(x2 - head * Math.cos(angle + 0.42), y2 - head * Math.sin(angle + 0.42));
+    ctx.closePath?.();
+    if (typeof ctx.fill === 'function') ctx.fill();
+    else ctx.stroke();
+    ctx.restore?.();
+    return;
+  }
+
+  if (mark.kind === 'highlight') {
+    const x = Math.min(mark.x, mark.x + mark.w) * w;
+    const y = Math.min(mark.y, mark.y + mark.h) * hVal;
+    const rw = Math.abs(mark.w) * w;
+    const rh = Math.abs(mark.h) * hVal;
+    ctx.fillStyle = hexToRgba(color, 0.28);
+    ctx.fillRect?.(x, y, rw, rh);
+    ctx.strokeStyle = hexToRgba(color, 0.72);
+    ctx.lineWidth = Math.max(1.5, baseLine * 0.55);
+    ctx.strokeRect?.(x, y, rw, rh);
+    ctx.restore?.();
+    return;
+  }
+
+  if (mark.kind === 'redact') {
+    const x = Math.min(mark.x, mark.x + mark.w) * w;
+    const y = Math.min(mark.y, mark.y + mark.h) * hVal;
+    const rw = Math.abs(mark.w) * w;
+    const rh = Math.abs(mark.h) * hVal;
+    ctx.fillStyle = '#192922';
+    ctx.fillRect?.(x, y, rw, rh);
+    if (typeof ctx.fillRect === 'function') {
+      const cell = Math.max(8, Math.round(w * 0.009));
+      ctx.fillStyle = 'rgba(255, 253, 248, 0.08)';
+      for (let gx = x; gx < x + rw; gx += cell) {
+        for (let gy = y; gy < y + rh; gy += cell) {
+          if (((Math.floor((gx - x) / cell) + Math.floor((gy - y) / cell)) & 1) === 0) {
+            ctx.fillRect(gx, gy, Math.min(cell, x + rw - gx), Math.min(cell, y + rh - gy));
+          }
+        }
+      }
+    }
+    ctx.strokeStyle = 'rgba(255, 253, 248, 0.22)';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect?.(x, y, rw, rh);
+    ctx.restore?.();
+    return;
+  }
+
+  if (mark.kind === 'text') {
+    const fontSize = Math.max(16, Math.round(w * (mark.fontSizeRatio || 0.02)));
+    const x = mark.x * w;
+    const y = mark.y * hVal;
+    const text = String(mark.text || '').trim();
+    if (text) {
+      ctx.font = `600 ${fontSize}px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif`;
+      const measuredW = typeof ctx.measureText === 'function' ? ctx.measureText(text).width : text.length * fontSize * 0.65;
+      const padX = Math.max(8, Math.round(fontSize * 0.45));
+      const padY = Math.max(5, Math.round(fontSize * 0.28));
+      const boxX = x - padX;
+      const boxY = y - fontSize - padY * 0.4;
+      const boxW = measuredW + padX * 2;
+      const boxH = fontSize + padY * 2;
+      ctx.fillStyle = 'rgba(255, 253, 248, 0.94)';
+      ctx.fillRect?.(boxX, boxY, boxW, boxH);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = Math.max(2, baseLine * 0.6);
+      ctx.strokeRect?.(boxX, boxY, boxW, boxH);
+      ctx.fillStyle = color;
+      ctx.fillText?.(text, x, y);
+    }
+    ctx.restore?.();
+  }
+}
+
+function drawRegionForExport(ctx, rect, w, hVal, color) {
+  if (!ctx || !rect || !w || !hVal) return;
+  const x = rect.x * w;
+  const y = rect.y * hVal;
+  const rw = rect.width * w;
+  const rh = rect.height * hVal;
+  ctx.save?.();
+  ctx.fillStyle = hexToRgba(color || '#AD6341', 0.12);
+  ctx.fillRect?.(x, y, rw, rh);
+  ctx.strokeStyle = color || '#AD6341';
+  ctx.lineWidth = Math.max(3, Math.round(w * 0.003));
+  ctx.strokeRect?.(x, y, rw, rh);
+  ctx.restore?.();
+}
+
 export async function mountAnnotate(root, params = {}, ctx = {}) {
   await window.stonemarkDesktop?.setProductSurface?.('workbench');
   if (!ctx.isCurrent?.()) return;
+
+  const uiHost = document.querySelector?.('.c-ui') || null;
+  uiHost?.classList?.add('c-annotate-focus');
+
   const snapshot = window.stonemarkViewBridge?.snapshot?.() || {};
   const reviewId = ctx.search?.get('relocate') || null;
-  let activePageId = snapshot.preview?.pageId || null;
+  const requestedMode = ctx.search?.get('mode');
+  const requestedDelayRaw = Number(ctx.search?.get('delay'));
+  const requestedDelay = !reviewId && DELAY_OPTIONS.includes(requestedDelayRaw) ? requestedDelayRaw : null;
+
+  let handoffStage = null;
+  let preCapturedEditor = null;
+  const rawHandoff = window.__stonemarkStageHandoff;
+  if (rawHandoff && rawHandoff.direction === 'to-annotate') {
+    delete window.__stonemarkStageHandoff;
+    const fresh = Date.now() - (Number(rawHandoff.createdAt) || 0) < STAGE_HANDOFF_TTL_MS;
+    const sameWorkspace = !rawHandoff.workspaceId || !snapshot.workspaceId || rawHandoff.workspaceId === snapshot.workspaceId;
+    if (fresh && sameWorkspace) {
+      if (rawHandoff.stage) handoffStage = rawHandoff.stage;
+      if (rawHandoff.captured?.image?.dataUrl && !reviewId && !requestedDelay) {
+        preCapturedEditor = rawHandoff.captured;
+      } else if (rawHandoff.captured?.editorId) {
+        void window.stonemarkDesktop?.endReview?.(rawHandoff.captured.editorId)?.catch?.(() => undefined);
+      }
+    } else if (rawHandoff.captured?.editorId) {
+      void window.stonemarkDesktop?.endReview?.(rawHandoff.captured.editorId)?.catch?.(() => undefined);
+    }
+  }
+
+  let activePageId = snapshot.preview?.pageId || handoffStage?.pageId || null;
   let pageKey = makePageKey(snapshot.workspaceId, activePageId || snapshot.preview?.pagePath, reviewId);
   let retained = cloneRetained(retainedDrafts.get(pageKey));
+
   let editor = null;
   let owner = Symbol('product-annotation');
   let canvasOwned = false;
@@ -48,20 +457,54 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
   let capturing = false;
   let switching = false;
   let exiting = false;
-  let mode = 'element';
-  let brushActive = false;
-  let brushHasInk = false;
-  let brushDrawing = false;
-  let brushCanvas = null;
-  let brushCtx = null;
+
+  let mode = ['element', 'text', 'region', 'page'].includes(requestedMode) ? requestedMode : 'element';
+  let activeTool = mode === 'region' ? 'region' : 'select';
+  let activeColor = BRAND_SWATCHES[0].hex;
+  let candidateQuery = '';
+  let panelCollapsed = false;
+
+  let marks = [];
+  let draftMark = null;
+  let selectedMarkId = null;
+  let undoStack = [];
+  let redoStack = [];
+  let vectorCanvas = null;
+  let vectorCtx = null;
+
+  let delaySeconds = requestedDelay || 2;
   let delayedTimer = null;
+  let delayedInterval = null;
+  let delayRemainingMs = 0;
+  let delayTotalMs = 0;
+  let countdownPill = null;
+  let shutterTimer = null;
+
+  let hoverCandidates = [];
+  let hoverCycleIndex = 0;
+  let hoveredCandidateId = null;
+  let hoverSource = null;
+
+  let viewportInfo = handoffStage?.viewport || null;
   let selectedHost = getDefaultAIHost();
   let selectedCandidate = retained.selection?.candidateId || null;
-  let regionStart = null;
   let selection = retained.selection || null;
-  const frame = h('div', { class: 'c-annotate-view' });
+  let attachments = [];
+
+  let dragOp = null;
+  let suppressNextClick = false;
+  let textEditorNode = null;
+
+  let currentDrafts = [];
+  let pagePins = [];
+  let activePinReviewId = null;
+  let hoveredPinReviewId = null;
+  const sessionPinMeta = new Map();
+
+  const frame = h('div', { class: `c-annotate-view${preCapturedEditor ? ' c-stage-seamless' : ''}` });
   const header = h('header', { class: 'c-page-head c-workbench-head c-annotate-head' });
   const pageTabs = h('div', { class: 'c-tabstrip c-annotate-pages', role: 'tablist', 'aria-label': '页面标签' });
+  const contextBar = h('div', { class: 'c-annotate-context', 'aria-label': '当前取证上下文' });
   const stage = h('section', { class: 'c-annotate-shot-stage' });
   const shot = h('div', { class: 'c-annotate-shot', role: 'group', 'aria-label': '取证画面' });
   const toolbar = h('div', { class: 'c-annotate-toolbar' });
@@ -71,22 +514,49 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
   const queueListHost = h('div', { class: 'c-annotate-queue-list' });
   const candidateHost = h('div', { class: 'c-annotate-candidates-host' });
   const body = h('div', { class: 'c-annotate-body' });
+
   queuePane.append(queueListHost, candidateHost);
   footer.append(editorPane, queuePane);
   stage.append(shot);
   body.append(stage, footer);
+
+  const panelToggleBtn = button(iconEl('panel-right'), {
+    size: 'sm',
+    class: 'c-annotate-panel-toggle c-wb-icon-btn',
+    title: '收起右侧标注面板',
+    'aria-label': '收起右侧标注面板',
+    'aria-pressed': 'false',
+    dataset: { panelToggle: '' },
+    onClick: () => {
+      panelCollapsed = !panelCollapsed;
+      body.classList.toggle('c-panel-collapsed', panelCollapsed);
+      const nextLabel = panelCollapsed ? '展开右侧标注面板' : '收起右侧标注面板';
+      panelToggleBtn.title = nextLabel;
+      panelToggleBtn.setAttribute('aria-label', nextLabel);
+      panelToggleBtn.setAttribute('aria-pressed', String(panelCollapsed));
+    },
+  });
+
   const modeActions = h('div', { class: 'c-wb-toolbar-actions' }, [
+    contextBar,
+    panelToggleBtn,
     h('div', { class: 'c-wb-modes', role: 'group', 'aria-label': '工作台模式' }, [
-      button('浏览', { 'aria-pressed': 'false', dataset: { modeBrowse: '' }, onClick: () => void exitAnnotate('/workbench') }),
-      button('标注', { class: 'c-on', 'aria-pressed': 'true', dataset: { modeAnnotate: '' } }),
+      button('浏览', { 'aria-pressed': 'false', title: '返回浏览模式 (V)', dataset: { modeBrowse: '' }, onClick: () => void exitAnnotate('/workbench') }),
+      button('标注', { class: 'c-on', 'aria-pressed': 'true', title: '当前处于标注取证模式', dataset: { modeAnnotate: '' } }),
     ]),
   ]);
+
   header.append(h('div', { class: 'c-wb-nav-row' }, [pageTabs, modeActions]));
   frame.append(header, toolbar, body);
   root.replaceChildren(frame);
+
   const inputs = {};
-  const setHint = (text) => { const hint = toolbar.querySelector('[data-hint]'); if (hint) hint.textContent = text; };
+  const setHint = (text) => {
+    const hint = toolbar.querySelector('[data-hint]');
+    if (hint) hint.textContent = text;
+  };
   const currentSnapshot = () => window.stonemarkViewBridge?.snapshot?.() || snapshot;
+
   const updateRetained = () => {
     const fields = {
       expected: inputs.expected?.value ?? retained.fields.expected ?? '',
@@ -95,46 +565,216 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
       reproduction: inputs.reproduction?.value ?? retained.fields.reproduction ?? '',
     };
     retained.fields = fields;
-    retained.selection = selection;
-    if (hasDraftContent(fields, selection)) retainedDrafts.set(pageKey, { fields: { ...fields }, selection });
+    retained.selection = cloneSelection(selection);
+    if (hasDraftContent(fields, selection)) retainedDrafts.set(pageKey, { fields: { ...fields }, selection: cloneSelection(selection) });
     else retainedDrafts.delete(pageKey);
   };
-  const drawSelection = () => {
-    shot.querySelectorAll('.c-selection-outline').forEach((node) => node.remove());
-    const candidate = editor?.candidates?.find((item) => item.id === selectedCandidate);
-    const rect = mode === 'region' ? selection?.rect : candidate?.rect;
-    if (!rect) return;
-    shot.append(h('div', { class: 'c-selection-outline', style: { left: `${rect.x * 100}%`, top: `${rect.y * 100}%`, width: `${rect.width * 100}%`, height: `${rect.height * 100}%` }, 'aria-hidden': 'true' }));
-  };
-  const mountBrushLayer = () => {
-    shot.querySelector('.c-annotate-brush')?.remove();
-    brushCanvas = null;
-    brushCtx = null;
-    brushHasInk = false;
-    if (!editor?.image?.width || !editor?.image?.height) return;
-    brushCanvas = document.createElement('canvas');
-    brushCanvas.className = `c-annotate-brush${brushActive ? ' c-active' : ''}`;
-    brushCanvas.width = editor.image.width;
-    brushCanvas.height = editor.image.height;
-    brushCtx = brushCanvas.getContext('2d');
-    if (brushCtx) {
-      brushCtx.strokeStyle = '#C94A2A';
-      brushCtx.lineWidth = Math.max(3, Math.round(editor.image.width * 0.0035));
-      brushCtx.lineCap = 'round';
-      brushCtx.lineJoin = 'round';
+
+  const renderContextBadges = () => {
+    contextBar.replaceChildren();
+    const snap = currentSnapshot();
+    const preview = snap.preview || {};
+    const revId = editor?.captureEvidence?.revisionId || preview.revisionId || snap.history?.latestRevisionId || '';
+    const isBaseline = Boolean(revId && snap.history?.baseline?.revisionId === revId);
+    const scenarios = snap.index?.project?.scenarios || snap.index?.scenarios || [];
+    const sceneText = scenarioLabel(editor?.captureEvidence?.scenarioId ?? preview, scenarios);
+    const vp = editor?.captureEvidence?.viewport || viewportInfo || null;
+    const vpW = vp?.width || editor?.image?.width || 0;
+    const vpH = vp?.height || editor?.image?.height || 0;
+    const vpModeName = viewportInfo?.mode === 'mobile' ? '手机' : viewportInfo?.mode === 'custom' ? '自定义' : '桌面';
+    const vpIcon = viewportInfo?.mode === 'mobile' || (vpW > 0 && vpW <= 480)
+      ? 'smartphone'
+      : (vpW === 768 && vpH === 1024)
+        ? 'tablet'
+        : (vpW === 1280 && vpH === 800)
+          ? 'laptop'
+          : 'monitor';
+    const vpText = vpW && vpH ? `${vpModeName} ${Math.round(vpW)}×${Math.round(vpH)}` : '';
+
+    if (revId) {
+      const revShortLabel = formatRevisionLabel(revId, { isBaseline, short: true });
+      const revFullLabel = formatRevisionLabel(revId, { isBaseline });
+      contextBar.append(h('span', {
+        class: 'c-annotate-ctx-badge c-ctx-rev',
+        title: `当前版本：${revFullLabel}`,
+        dataset: { ctxRev: revId },
+      }, [
+        iconEl('clock', 'c-ctx-icon'),
+        h('span', { class: 'c-ctx-text', text: revShortLabel }),
+      ]));
     }
-    shot.append(brushCanvas);
+    if (sceneText) {
+      contextBar.append(h('span', {
+        class: 'c-annotate-ctx-badge c-ctx-scene',
+        title: `当前场景：${sceneText}`,
+        dataset: { ctxScene: sceneText },
+      }, [
+        iconEl('layers', 'c-ctx-icon'),
+        h('span', { class: 'c-ctx-text', text: sceneText }),
+      ]));
+    }
+    if (vpText) {
+      contextBar.append(h('span', {
+        class: 'c-annotate-ctx-badge c-ctx-vp',
+        title: `当前视口：${vpText}`,
+        dataset: { ctxViewport: vpText },
+      }, [
+        iconEl(vpIcon, 'c-ctx-icon'),
+        h('span', { class: 'c-ctx-text', text: vpText }),
+      ]));
+    }
   };
-  const clearBrush = (announce = true) => {
-    if (brushCanvas && brushCtx) brushCtx.clearRect(0, 0, brushCanvas.width, brushCanvas.height);
-    brushHasInk = false;
+
+  const captureHistoryState = () => ({
+    marks: cloneMarks(marks),
+    selection: cloneSelection(selection),
+    selectedCandidate,
+    selectedMarkId,
+  });
+
+  const pushHistory = (prevSnapshot = captureHistoryState()) => {
+    undoStack.push(prevSnapshot);
+    if (undoStack.length > MAX_HISTORY) undoStack.shift();
+    redoStack = [];
+  };
+
+  const applyHistoryState = (state) => {
+    const prevSelKey = JSON.stringify(selection);
+    marks = cloneMarks(state.marks);
+    selection = cloneSelection(state.selection);
+    selectedCandidate = state.selectedCandidate || null;
+    selectedMarkId = state.selectedMarkId || null;
+    if (selectedMarkId && !marks.some((m) => m.id === selectedMarkId)) selectedMarkId = null;
+    updateRetained();
+    renderVectorCanvas();
+    drawSelection();
+    renderToolbar();
+    if (JSON.stringify(selection) !== prevSelKey) renderEditor();
+    syncCandidateSelectionUI();
+  };
+
+  const undoAction = () => {
+    if (!undoStack.length || !editor) return false;
+    redoStack.push(captureHistoryState());
+    const prev = undoStack.pop();
+    applyHistoryState(prev);
+    setHint('已撤销上一步批注。');
+    return true;
+  };
+
+  const redoAction = () => {
+    if (!redoStack.length || !editor) return false;
+    undoStack.push(captureHistoryState());
+    const next = redoStack.pop();
+    applyHistoryState(next);
+    setHint('已重做批注。');
+    return true;
+  };
+
+  const closeInlineTextEditor = (commit = false) => {
+    if (!textEditorNode) return;
+    const { box, input, normPt, editMarkId } = textEditorNode;
+    const text = String(input.value || '').trim();
+    textEditorNode = null;
+    box.remove();
+    if (commit && text) {
+      pushHistory();
+      if (editMarkId) {
+        const target = marks.find((m) => m.id === editMarkId);
+        if (target) target.text = text;
+        selectedMarkId = editMarkId;
+      } else {
+        const created = { id: makeMarkId(), kind: 'text', color: activeColor, x: normPt.x, y: normPt.y, text, fontSizeRatio: 0.02 };
+        marks.push(created);
+        selectedMarkId = created.id;
+        if (!selection) { selection = { kind: 'page' }; updateRetained(); renderEditor(); }
+      }
+      renderVectorCanvas();
+      drawSelection();
+      renderToolbar();
+      setHint('已添加文字批注，可拖拽位置或按 Delete 删除。');
+    }
+  };
+
+  const openInlineTextEditor = (normPt, existingMark = null) => {
+    closeInlineTextEditor(true);
+    const input = h('input', {
+      type: 'text',
+      class: 'c-annotate-text-input',
+      placeholder: '输入文字批注，回车确认…',
+      'aria-label': '文字批注内容',
+      value: existingMark?.text || '',
+    });
+    const box = h('div', {
+      class: 'c-annotate-text-editor',
+      style: {
+        left: `${clamp(normPt.x * 100, 2, 76)}%`,
+        top: `${clamp(normPt.y * 100, 4, 88)}%`,
+      },
+    }, [input]);
+    input.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        event.stopPropagation();
+        closeInlineTextEditor(true);
+      } else if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        closeInlineTextEditor(false);
+      }
+    });
+    input.addEventListener('blur', () => {
+      closeInlineTextEditor(true);
+    });
+    box.addEventListener('pointerdown', (event) => event.stopPropagation());
+    box.addEventListener('click', (event) => event.stopPropagation());
+    shot.append(box);
+    textEditorNode = { box, input, normPt, editMarkId: existingMark?.id || null };
+    input.focus();
+  };
+
+  const renderVectorCanvas = () => {
+    if (!vectorCanvas || !vectorCtx) return;
+    vectorCtx.clearRect(0, 0, vectorCanvas.width, vectorCanvas.height);
+    for (const mark of marks) {
+      drawMarkOnContext(vectorCtx, mark, vectorCanvas.width, vectorCanvas.height);
+    }
+    if (draftMark) {
+      drawMarkOnContext(vectorCtx, draftMark, vectorCanvas.width, vectorCanvas.height);
+    }
+  };
+
+  const mountVectorLayer = () => {
+    shot.querySelector('.c-annotate-brush')?.remove();
+    vectorCanvas = null;
+    vectorCtx = null;
+    if (!editor?.image?.width || !editor?.image?.height) return;
+    vectorCanvas = document.createElement('canvas');
+    vectorCanvas.className = `c-annotate-brush${activeTool !== 'select' ? ' c-active' : ''}`;
+    vectorCanvas.width = editor.image.width;
+    vectorCanvas.height = editor.image.height;
+    vectorCtx = vectorCanvas.getContext('2d');
+    shot.append(vectorCanvas);
+    renderVectorCanvas();
+  };
+
+  const clearMarks = (announce = true) => {
+    closeInlineTextEditor(false);
+    if (marks.length && announce) pushHistory();
+    marks = [];
+    draftMark = null;
+    selectedMarkId = null;
+    if (vectorCanvas && vectorCtx) vectorCtx.clearRect(0, 0, vectorCanvas.width, vectorCanvas.height);
+    drawSelection();
     if (announce) {
       renderToolbar();
-      setHint('已清除画笔涂鸦。');
+      setHint('已清除全部矢量批注。');
     }
   };
+
   const buildAnnotatedImage = async () => {
-    if (!brushHasInk || !brushCanvas || !editor?.image?.dataUrl) return undefined;
+    const hasRegionOverlay = Boolean(selection?.kind === 'region' && selection.rect);
+    if ((!marks.length && !hasRegionOverlay) || !vectorCanvas || !editor?.image?.dataUrl) return undefined;
     const baseImg = await new Promise((resolve, reject) => {
       const img = new Image();
       img.onload = () => resolve(img);
@@ -146,28 +786,398 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
     merged.height = editor.image.height;
     const ctx2d = merged.getContext('2d');
     ctx2d.drawImage(baseImg, 0, 0, merged.width, merged.height);
-    ctx2d.drawImage(brushCanvas, 0, 0, merged.width, merged.height);
+    if (hasRegionOverlay) {
+      drawRegionForExport(ctx2d, selection.rect, merged.width, merged.height, activeColor);
+    }
+    if (marks.length) {
+      renderVectorCanvas();
+      ctx2d.drawImage(vectorCanvas, 0, 0, merged.width, merged.height);
+    }
     return merged.toDataURL('image/png');
   };
+
+  const syncCandidateSelectionUI = () => {
+    candidateHost.querySelectorAll('[data-candidate]').forEach((node) => {
+      const selected = Boolean(selectedCandidate && node.dataset.candidate === selectedCandidate);
+      node.classList.toggle('c-on', selected);
+      node.setAttribute('aria-selected', String(selected));
+    });
+  };
+
+  const syncCandidateHoverUI = () => {
+    candidateHost.querySelectorAll('[data-candidate]').forEach((node) => {
+      node.classList.toggle('c-hover-sync', Boolean(hoveredCandidateId && node.dataset.candidate === hoveredCandidateId));
+    });
+  };
+
+  const renderHoverOverlay = () => {
+    shot.querySelectorAll('.c-annotate-hover-box').forEach((node) => node.remove());
+    syncCandidateHoverUI();
+    if (!editor || !hoveredCandidateId || dragOp) return;
+    const candidate = editor.candidates?.find((item) => item.id === hoveredCandidateId);
+    if (!candidate?.rect) return;
+    const rect = candidate.rect;
+    const flipBottom = rect.y < 0.085;
+    const tagChildren = [h('span', { text: formatCandidateTag(candidate) })];
+    if (hoverSource === 'canvas' && hoverCandidates.length > 1) {
+      tagChildren.push(h('span', {
+        class: 'c-annotate-hover-cycle',
+        text: `${hoverCycleIndex + 1}/${hoverCandidates.length} · Tab 切换`,
+      }));
+    }
+    const hoverBox = h('div', {
+      class: 'c-annotate-hover-box',
+      dataset: { hoverCandidate: candidate.id },
+      style: {
+        left: `${rect.x * 100}%`,
+        top: `${rect.y * 100}%`,
+        width: `${rect.width * 100}%`,
+        height: `${rect.height * 100}%`,
+      },
+      'aria-hidden': 'true',
+    }, [
+      h('div', { class: `c-annotate-hover-tag${flipBottom ? ' c-flip-bottom' : ''}` }, tagChildren),
+    ]);
+    shot.append(hoverBox);
+  };
+
+  const clearHover = (onlySource = null) => {
+    if (onlySource && hoverSource !== onlySource) return;
+    hoverCandidates = [];
+    hoverCycleIndex = 0;
+    hoveredCandidateId = null;
+    hoverSource = null;
+    renderHoverOverlay();
+  };
+
+  const makeHandles = (type, id = null) => {
+    const handles = type === 'arrow'
+      ? ['start', 'end']
+      : ['nw', 'ne', 'sw', 'se'];
+    return handles.map((pos) => h('span', {
+      class: `c-resize-handle c-handle-${pos}`,
+      dataset: { handle: pos, editType: type, ...(id ? { editId: id } : {}) },
+      'aria-hidden': 'true',
+    }));
+  };
+
+  const drawSelection = () => {
+    shot.querySelectorAll('.c-selection-outline').forEach((node) => node.remove());
+    shot.querySelectorAll('.c-vector-selection-box').forEach((node) => node.remove());
+
+    const candidate = editor?.candidates?.find((item) => item.id === selectedCandidate);
+    const regionRect = selection?.kind === 'region' ? selection.rect : null;
+    const rect = regionRect || candidate?.rect;
+    if (rect) {
+      const editable = Boolean(regionRect && (activeTool === 'select' || activeTool === 'region'));
+      const outline = h('div', {
+        class: `c-selection-outline${editable ? ' c-editable' : ''}`,
+        dataset: editable ? { editType: 'region' } : {},
+        style: {
+          left: `${rect.x * 100}%`,
+          top: `${rect.y * 100}%`,
+          width: `${rect.width * 100}%`,
+          height: `${rect.height * 100}%`,
+        },
+        'aria-hidden': 'true',
+      }, editable ? makeHandles('region') : []);
+      shot.append(outline);
+    }
+
+    if (selectedMarkId) {
+      const mark = marks.find((m) => m.id === selectedMarkId);
+      const b = getMarkBounds(mark);
+      if (mark && b) {
+        if (mark.kind === 'arrow') {
+          const box = h('div', {
+            class: 'c-vector-selection-box c-vector-arrow-box',
+            dataset: { editType: 'mark', editId: mark.id },
+            style: {
+              left: `${b.x * 100}%`,
+              top: `${b.y * 100}%`,
+              width: `${b.width * 100}%`,
+              height: `${b.height * 100}%`,
+            },
+            'aria-hidden': 'true',
+          }, [
+            h('span', {
+              class: 'c-resize-handle c-handle-start',
+              dataset: { handle: 'start', editType: 'mark', editId: mark.id },
+              style: {
+                left: `${((mark.x1 - b.x) / Math.max(0.001, b.width)) * 100}%`,
+                top: `${((mark.y1 - b.y) / Math.max(0.001, b.height)) * 100}%`,
+              },
+            }),
+            h('span', {
+              class: 'c-resize-handle c-handle-end',
+              dataset: { handle: 'end', editType: 'mark', editId: mark.id },
+              style: {
+                left: `${((mark.x2 - b.x) / Math.max(0.001, b.width)) * 100}%`,
+                top: `${((mark.y2 - b.y) / Math.max(0.001, b.height)) * 100}%`,
+              },
+            }),
+          ]);
+          shot.append(box);
+        } else {
+          const resizable = mark.kind !== 'text';
+          const box = h('div', {
+            class: 'c-vector-selection-box',
+            dataset: { editType: 'mark', editId: mark.id },
+            style: {
+              left: `${b.x * 100}%`,
+              top: `${b.y * 100}%`,
+              width: `${b.width * 100}%`,
+              height: `${b.height * 100}%`,
+            },
+            'aria-hidden': 'true',
+          }, resizable ? makeHandles('mark', mark.id) : []);
+          shot.append(box);
+        }
+      }
+    }
+  };
+
+  const resolveIssuePinPosition = (item, fallbackIndex) => {
+    const snap = currentSnapshot();
+    const curPageId = activePageId || snap.preview?.pageId || null;
+    const curPagePath = editor?.captureEvidence?.path || snap.preview?.pagePath || null;
+
+    const cached = sessionPinMeta.get(item.reviewId);
+    if (cached) {
+      if (cached.pageId && curPageId && cached.pageId !== curPageId) return null;
+      return {
+        rect: cached.rect,
+        x: clamp(cached.rect.x + cached.rect.width * 0.5, 0.03, 0.96),
+        y: clamp(cached.rect.y, 0.04, 0.94),
+        label: cached.label || '已标注目标',
+      };
+    }
+
+    const evidence = item.draft?.relocation?.target ? item.draft.relocation : item.draft?.evidence;
+    if (evidence) {
+      const evPageId = evidence.pageId || null;
+      const evPath = evidence.path || null;
+      if (evPageId && curPageId && evPageId !== curPageId) return null;
+      if (!evPageId && evPath && curPagePath && evPath !== curPagePath) return null;
+
+      const target = evidence.target;
+      if (target) {
+        if (editor?.candidates?.length && (target.stonemarkId || target.name)) {
+          const matched = editor.candidates.find((c) => (
+            (target.stonemarkId && c.stonemarkId === target.stonemarkId)
+            || (target.name && c.label === target.name && c.kind === target.kind)
+          ));
+          if (matched?.rect) {
+            return {
+              rect: matched.rect,
+              x: clamp(matched.rect.x + matched.rect.width * 0.5, 0.03, 0.96),
+              y: clamp(matched.rect.y, 0.04, 0.94),
+              label: target.name || matched.label || '页面目标',
+            };
+          }
+        }
+        const vp = item.draft?.evidence?.viewport || editor?.captureEvidence?.viewport;
+        const scroll = item.draft?.evidence?.scroll || { x: 0, y: 0 };
+        if (target.rect && vp?.width > 0 && vp?.height > 0) {
+          const rx = clamp((target.rect.x - (scroll.x || 0)) / vp.width, 0.01, 0.96);
+          const ry = clamp((target.rect.y - (scroll.y || 0)) / vp.height, 0.01, 0.96);
+          const rw = clamp(target.rect.width / vp.width, 0.015, 1 - rx);
+          const rh = clamp(target.rect.height / vp.height, 0.015, 1 - ry);
+          return {
+            rect: { x: rx, y: ry, width: rw, height: rh },
+            x: clamp(rx + rw * 0.5, 0.03, 0.96),
+            y: clamp(ry, 0.04, 0.94),
+            label: target.name || target.text || (target.kind === 'region' ? '框选区域' : '已标注目标'),
+          };
+        }
+        if (target.kind === 'page' || target.kind === 'screenshot') {
+          const x = clamp(0.08 + (fallbackIndex % 6) * 0.06, 0.05, 0.92);
+          const y = clamp(0.08 + Math.floor(fallbackIndex / 6) * 0.08, 0.06, 0.9);
+          return { rect: { x: 0.01, y: 0.01, width: 0.98, height: 0.98 }, x, y, label: '整页' };
+        }
+      }
+    }
+    return null;
+  };
+
+  const syncIssueRowHighlight = () => {
+    queueListHost.querySelectorAll('.c-annotate-issue').forEach((row) => {
+      const located = Boolean(activePinReviewId && row.dataset.reviewId === activePinReviewId);
+      row.classList.toggle('c-is-located', located);
+      if (located) row.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
+    });
+  };
+
+  const renderPins = () => {
+    shot.querySelectorAll('.c-annotate-pins-layer').forEach((node) => node.remove());
+    shot.querySelectorAll('.c-annotate-pin-region').forEach((node) => node.remove());
+    pagePins = [];
+    if (!editor || !currentDrafts.length) return;
+
+    let pinNum = 0;
+    for (const item of currentDrafts) {
+      const pos = resolveIssuePinPosition(item, pinNum);
+      if (!pos) continue;
+      pinNum += 1;
+      pagePins.push({ num: pinNum, item, ...pos });
+    }
+
+    if (!pagePins.length) return;
+
+    const activePin = pagePins.find((p) => p.item.reviewId === activePinReviewId) || null;
+    if (activePin?.rect) {
+      shot.append(h('div', {
+        class: 'c-annotate-pin-region',
+        dataset: { pinRegion: activePin.item.reviewId },
+        style: {
+          left: `${activePin.rect.x * 100}%`,
+          top: `${activePin.rect.y * 100}%`,
+          width: `${activePin.rect.width * 100}%`,
+          height: `${activePin.rect.height * 100}%`,
+        },
+        'aria-hidden': 'true',
+      }));
+    }
+
+    const layer = h('div', { class: 'c-annotate-pins-layer', 'aria-label': '已保存问题图钉' });
+    for (const pin of pagePins) {
+      const isActive = pin.item.reviewId === activePinReviewId;
+      const showPopover = isActive || pin.item.reviewId === hoveredPinReviewId;
+      const flipLeft = pin.x > 0.72;
+      const flipBottom = pin.y < 0.22;
+
+      const pinBtn = button(String(pin.num), {
+        class: `c-annotate-pin${isActive ? ' c-active c-pulse' : ''}`,
+        title: `#${pin.num} ${pin.item.draft?.fields?.expected || '未命名问题'}`,
+        'aria-label': `问题 ${pin.num}：${pin.item.draft?.fields?.expected || '未命名问题'}`,
+        dataset: { pinReviewId: pin.item.reviewId },
+        style: { left: `${pin.x * 100}%`, top: `${pin.y * 100}%` },
+        onClick: (event) => {
+          event.stopPropagation();
+          activePinReviewId = activePinReviewId === pin.item.reviewId ? null : pin.item.reviewId;
+          renderPins();
+          syncIssueRowHighlight();
+          if (activePinReviewId) {
+            setHint(`已定位问题 #${pin.num}：${pin.item.draft?.fields?.expected || '未命名问题'}`);
+          }
+        },
+      });
+      pinBtn.addEventListener('pointerdown', (event) => event.stopPropagation());
+      pinBtn.addEventListener('mouseenter', () => {
+        if (hoveredPinReviewId !== pin.item.reviewId) {
+          hoveredPinReviewId = pin.item.reviewId;
+          renderPins();
+        }
+      });
+      pinBtn.addEventListener('mouseleave', () => {
+        if (hoveredPinReviewId === pin.item.reviewId) {
+          hoveredPinReviewId = null;
+          renderPins();
+        }
+      });
+      layer.append(pinBtn);
+
+      if (showPopover) {
+        const sev = pin.item.draft?.fields?.severity || 'normal';
+        const pop = h('div', {
+          class: `c-annotate-pin-popover${flipLeft ? ' c-flip-left' : ''}${flipBottom ? ' c-flip-bottom' : ''}`,
+          style: { left: `${pin.x * 100}%`, top: `${pin.y * 100}%` },
+          role: 'tooltip',
+        }, [
+          h('div', { class: 'c-pin-pop-title', text: `#${pin.num} ${pin.item.draft?.fields?.expected || '未命名问题'}` }),
+          h('div', { class: 'c-pin-pop-meta', text: `${statusText[pin.item.status] || '待处理'} · ${SEVERITY_LABELS[sev] || '普通'} · ${pin.label}` }),
+        ]);
+        layer.append(pop);
+      }
+    }
+    shot.append(layer);
+  };
+
+  const locateIssueOnCanvas = async (item) => {
+    const pin = pagePins.find((p) => p.item.reviewId === item.reviewId);
+    if (pin) {
+      activePinReviewId = item.reviewId;
+      hoveredPinReviewId = null;
+      renderPins();
+      syncIssueRowHighlight();
+      setHint(`已定位问题 #${pin.num}：${item.draft?.fields?.expected || '未命名问题'}`);
+      return;
+    }
+    const targetPageId = item.draft?.relocation?.pageId || item.draft?.evidence?.pageId || null;
+    const snap = currentSnapshot();
+    const pages = snap.index?.pages || [];
+    if (targetPageId && targetPageId !== activePageId) {
+      const targetPage = pages.find((p) => p.pageId === targetPageId);
+      if (targetPage) {
+        activePinReviewId = item.reviewId;
+        await switchPage(targetPage);
+        renderPins();
+        syncIssueRowHighlight();
+        return;
+      }
+    }
+    if (window.stonemarkDesktop?.locateReviewDraft) {
+      try {
+        const res = await window.stonemarkDesktop.locateReviewDraft(item.reviewId);
+        setHint(res?.status === 'matched' ? '已在预览页高亮该问题目标。' : '该问题暂无当前画面坐标，可点击进入问题详情查看。');
+      } catch {
+        setHint('暂时无法在当前画面定位该问题。');
+      }
+    } else {
+      setHint('该问题位于其他页面或尚未绑定区域坐标。');
+    }
+  };
+
+  const setActiveTool = (toolId) => {
+    closeInlineTextEditor(true);
+    activeTool = toolId;
+    if (toolId === 'region') {
+      mode = 'region';
+      selectedCandidate = null;
+    } else if (toolId === 'select') {
+      if (mode === 'region' || mode === 'page') mode = 'element';
+    } else {
+      if (!selection) {
+        selection = { kind: 'page' };
+        updateRetained();
+        renderEditor();
+      }
+      clearHover();
+    }
+    if (vectorCanvas) vectorCanvas.classList.toggle('c-active', activeTool !== 'select');
+    drawSelection();
+    renderToolbar();
+    const tips = {
+      select: '悬停预览元素，按 Tab 在重叠层级间穿透切换，或点选已绘制矢量拖动缩放。',
+      region: '在截图上拖动框选区域；框选完成后可拖拽平移、拖动角点缩放或方向键微调。',
+      ellipse: '在截图上拖动绘制椭圆圈注。',
+      arrow: '在截图上拖动绘制指向箭头。',
+      highlight: '在截图上拖动绘制半透明荧光高亮。',
+      text: '点击截图放置文字批注，回车确认。',
+      redact: '在截图上拖动遮盖隐私或敏感区域。',
+      pen: '画笔已开启：直接在截图上拖动圈画，保存时会自动合成到证据截图。',
+    };
+    setHint(tips[toolId] || '点选截图候选目标，或使用矢量工具批注。');
+  };
+
   const chooseCandidate = (candidate) => {
+    closeInlineTextEditor(true);
     selectedCandidate = candidate.id;
+    selectedMarkId = null;
     selection = { kind: candidate.kind, candidateId: candidate.id };
     mode = candidate.kind;
-    brushActive = false;
-    if (brushCanvas) brushCanvas.classList.remove('c-active');
+    activeTool = 'select';
+    if (vectorCanvas) vectorCanvas.classList.remove('c-active');
     updateRetained();
     renderToolbar();
     setHint(`已选中：${candidate.label}`);
     drawSelection();
     renderEditor();
-    candidateHost.querySelectorAll('[data-candidate]').forEach((node) => {
-      const selected = node.dataset.candidate === candidate.id;
-      node.classList.toggle('c-on', selected);
-      node.setAttribute('aria-selected', String(selected));
-    });
+    syncCandidateSelectionUI();
   };
-  let attachments = [];
+
   const resetDraftForNext = () => {
+    closeInlineTextEditor(false);
     retained = { fields: emptyFields(), selection: null };
     retainedDrafts.delete(pageKey);
     if (inputs.expected) inputs.expected.value = '';
@@ -176,36 +1186,82 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
     if (inputs.reproduction) inputs.reproduction.value = '';
     selectedCandidate = null;
     selection = null;
-    regionStart = null;
-    brushDrawing = false;
-    brushActive = false;
-    if (brushCanvas) brushCanvas.classList.remove('c-active');
-    clearBrush(false);
+    selectedMarkId = null;
+    dragOp = null;
+    marks = [];
+    draftMark = null;
+    undoStack = [];
+    redoStack = [];
+    activeTool = 'select';
+    if (vectorCanvas) vectorCanvas.classList.remove('c-active');
+    if (vectorCanvas && vectorCtx) vectorCtx.clearRect(0, 0, vectorCanvas.width, vectorCanvas.height);
     attachments = [];
     if (mode === 'page') mode = 'element';
+    clearHover();
     drawSelection();
   };
-  const releaseActiveEditor = async () => {
+
+  const clearCountdown = () => {
     if (delayedTimer) { clearTimeout(delayedTimer); delayedTimer = null; }
+    if (delayedInterval) { clearInterval(delayedInterval); delayedInterval = null; }
+    delayRemainingMs = 0;
+    delayTotalMs = 0;
+    if (countdownPill) {
+      countdownPill.remove();
+      countdownPill = null;
+    }
+  };
+
+  const playShutterFlash = () => {
+    shot.querySelectorAll('.c-annotate-shutter-flash').forEach((node) => node.remove());
+    if (shutterTimer) { clearTimeout(shutterTimer); shutterTimer = null; }
+    const flash = h('div', { class: 'c-annotate-shutter-flash', 'aria-hidden': 'true' });
+    shot.append(flash);
+    shutterTimer = setTimeout(() => {
+      shutterTimer = null;
+      flash.remove();
+    }, 200);
+    shutterTimer?.unref?.();
+  };
+
+  const releaseActiveEditor = async () => {
+    clearCountdown();
+    closeInlineTextEditor(false);
     if (editor) {
       const old = editor;
       editor = null;
       window.__stonemarkAnnotateActive = false;
       await window.stonemarkDesktop?.endReview?.(old.editorId).catch(() => undefined);
     }
-    brushActive = false;
-    brushDrawing = false;
-    brushHasInk = false;
+    activeTool = mode === 'region' ? 'region' : 'select';
+    marks = [];
+    draftMark = null;
+    undoStack = [];
+    redoStack = [];
+    selectedMarkId = null;
     selectedCandidate = null;
     selection = null;
-    regionStart = null;
+    dragOp = null;
     attachments = [];
+    clearHover();
   };
+
   const exitAnnotate = async (destination = '/workbench') => {
     if (exiting || saving) return;
     exiting = true;
     try {
       updateRetained();
+      const snap = currentSnapshot();
+      const returnViewport = handoffStage?.viewport || viewportInfo || null;
+      if (destination === '/workbench' && (returnViewport || activePageId || handoffStage)) {
+        window.__stonemarkStageHandoff = {
+          direction: 'to-workbench',
+          workspaceId: snap.workspaceId || handoffStage?.workspaceId || null,
+          pageId: activePageId || snap.preview?.pageId || handoffStage?.pageId || null,
+          viewport: returnViewport ? { ...returnViewport } : null,
+          createdAt: Date.now(),
+        };
+      }
       await releaseActiveEditor();
       await window.stonemarkViewBridge?.bindCanvas?.(null);
       if (canvasOwned) {
@@ -217,12 +1273,15 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
       exiting = false;
     }
   };
+
   const renderPageTabs = () => {
     pageTabs.replaceChildren();
     const snap = currentSnapshot();
     const pageItems = snap.index?.pages?.filter((item) => item.status === 'present') || [];
-    for (const page of pageItems.slice(0, 5)) {
-      const isActive = page.pageId === (activePageId || snap.preview?.pageId);
+    const currentId = activePageId || snap.preview?.pageId;
+    const visibleTabs = pageItems.slice(0, 5);
+    for (const page of visibleTabs) {
+      const isActive = page.pageId === currentId;
       pageTabs.append(button(pageLabel(page, snap.index), {
         class: `c-tab${isActive ? ' c-on' : ''}`,
         role: 'tab',
@@ -231,35 +1290,103 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
         onClick: () => void switchPage(page),
       }));
     }
+    if (pageItems.length > 5) {
+      const modules = snap.index?.project?.modules || [];
+      const fileStem = (item) => String(item.path || '').split('/').filter(Boolean).pop() || '';
+      const optionFor = (item) => {
+        const name = pageLabel(item, snap.index);
+        const file = fileStem(item);
+        const text = file && !name.toLowerCase().includes(file.toLowerCase()) ? `${name} (${file})` : name;
+        return h('option', { value: item.pageId, text, selected: item.pageId === currentId });
+      };
+      const groupedNodes = [];
+      if (modules.length > 1) {
+        const covered = new Set();
+        for (const mod of modules) {
+          const modPages = pageItems.filter((item) => item.moduleId === mod.id);
+          if (!modPages.length) continue;
+          modPages.forEach((item) => covered.add(item.pageId));
+          groupedNodes.push(h('optgroup', { label: moduleLabel(mod) }, modPages.map(optionFor)));
+        }
+        const rest = pageItems.filter((item) => !covered.has(item.pageId));
+        if (rest.length) groupedNodes.push(...rest.map(optionFor));
+      } else {
+        groupedNodes.push(...pageItems.map(optionFor));
+      }
+      const inVisibleTabs = visibleTabs.some((item) => item.pageId === currentId);
+      const allPagesSelect = h('select', {
+        class: 'c-wb-select c-wb-page-select c-annotate-page-select',
+        'aria-label': '全部页面',
+        title: `共 ${pageItems.length} 个已登记页面`,
+        dataset: { annotateAllPages: '' },
+        onChange: (event) => {
+          const nextPage = pageItems.find((item) => item.pageId === event.target.value);
+          if (nextPage) void switchPage(nextPage);
+        },
+      }, [
+        h('option', { value: '', text: `全部页面 (${pageItems.length})`, selected: inVisibleTabs || !currentId }),
+        ...groupedNodes,
+      ]);
+      pageTabs.append(allPagesSelect);
+    }
     if (!pageItems.length) pageTabs.append(h('span', { class: 'c-tab c-on', text: '当前页面' }));
   };
+
   const renderEvidenceStrip = (dataUrl = '') => {
     editorPane.querySelector('.c-evidence-strip')?.remove();
     const strip = h('div', { class: 'c-evidence-strip', 'aria-label': '现场证据与附件' });
     const media = dataUrl
       ? h('img', { src: dataUrl, alt: '当前取证画面' })
       : h('div', { class: 'c-evidence-placeholder', role: 'img', 'aria-label': '取证画面未捕获' }, [
-        h('span', { class: 'c-evidence-placeholder-icon', 'aria-hidden': 'true', text: '▧' }),
+        h('span', { class: 'c-evidence-placeholder-icon', 'aria-hidden': 'true' }, [iconEl('image')]),
         h('span', { class: 'c-evidence-placeholder-text', text: '未捕获' }),
       ]);
     strip.append(h('figure', {}, [media, h('figcaption', { text: dataUrl ? '当前取证画面' : '等待捕获' })]));
+
+    const attachList = attachments.length
+      ? h('div', { class: 'c-annotate-attach-list', role: 'list', 'aria-label': '已添加附件' }, attachments.map((att) => h('span', {
+        class: 'c-annotate-attach-chip',
+        role: 'listitem',
+        dataset: { attachmentChip: att.evidenceId },
+      }, [
+        h('span', { class: 'c-annotate-attach-name', title: att.fileName || att.evidenceId, text: att.fileName || '附件' }),
+        button(iconEl('close'), {
+          class: 'c-ghost c-annotate-attach-remove',
+          size: 'sm',
+          title: `移除附件 ${att.fileName || ''}`,
+          'aria-label': `移除附件 ${att.fileName || ''}`,
+          dataset: { removeAttachment: att.evidenceId },
+          onClick: () => {
+            attachments = attachments.filter((item) => item.evidenceId !== att.evidenceId);
+            renderEvidenceStrip(editor?.image?.dataUrl || '');
+            setHint(`已移除附件：${att.fileName || '附件'}`);
+          },
+        }),
+      ])))
+      : h('span', { class: 'c-muted', text: '可附加日志或补充截图' });
+
     const attachBox = h('div', { class: 'c-annotate-attach' }, [
-      button('＋ 添加附件', { size: 'sm', disabled: !editor, onClick: async () => {
-        if (!editor || !window.stonemarkDesktop?.attachReviewFile) return;
-        try {
-          const added = await window.stonemarkDesktop.attachReviewFile(editor.editorId);
-          if (added?.evidenceId) {
-            attachments = [...attachments.filter((a) => a.evidenceId !== added.evidenceId), added];
-            renderEvidenceStrip(editor.image.dataUrl);
-            setHint(`已附加文件：${added.fileName || '附件'}`);
-          }
-        } catch { setHint('添加附件失败，请确认文件格式后重试。'); }
-      } }),
-      h('span', { class: 'c-muted', text: attachments.length ? `已附 ${attachments.map((a) => a.fileName || a.evidenceId).join('、')}` : '可附加日志或补充截图' }),
+      button([iconEl('plus'), h('span', { text: '添加附件' })], {
+        size: 'sm',
+        disabled: !editor,
+        onClick: async () => {
+          if (!editor || !window.stonemarkDesktop?.attachReviewFile) return;
+          try {
+            const added = await window.stonemarkDesktop.attachReviewFile(editor.editorId);
+            if (added?.evidenceId) {
+              attachments = [...attachments.filter((a) => a.evidenceId !== added.evidenceId), added];
+              renderEvidenceStrip(editor.image.dataUrl);
+              setHint(`已附加文件：${added.fileName || '附件'}`);
+            }
+          } catch { setHint('添加附件失败，请确认文件格式后重试。'); }
+        },
+      }),
+      attachList,
     ]);
     strip.append(attachBox);
     editorPane.prepend(strip);
   };
+
   const recapture = async () => {
     if (saving || capturing || switching || exiting) return;
     await releaseActiveEditor();
@@ -273,8 +1400,9 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
     renderEvidenceStrip();
     renderCandidateList();
     setHint('正在重新捕获当前画面…');
-    if (ctx.isCurrent?.()) await startCapture();
+    if (ctx.isCurrent?.()) await startCapture({ shutterFlash: true });
   };
+
   const switchPage = async (page) => {
     if (saving || capturing || switching || exiting) return;
     const snap = currentSnapshot();
@@ -284,9 +1412,12 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
     try {
       updateRetained();
       activePageId = page.pageId;
+      activePinReviewId = null;
+      hoveredPinReviewId = null;
       pageKey = makePageKey(snap.workspaceId, activePageId, reviewId);
       retained = cloneRetained(retainedDrafts.get(pageKey));
       renderPageTabs();
+      renderContextBadges();
       await releaseActiveEditor();
       shot.replaceChildren();
       if (canvasOwned) {
@@ -310,8 +1441,51 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
     }
     if (ctx.isCurrent?.()) await startCapture();
   };
-  const triggerDelayedCapture = async () => {
+
+  const buildCountdownRing = () => {
+    const r = 11;
+    const circumference = 2 * Math.PI * r;
+    if (typeof document.createElementNS !== 'function') {
+      const fallback = h('span', { class: 'c-annotate-countdown-ring', 'aria-hidden': 'true' });
+      return { node: fallback, setProgress: () => {} };
+    }
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('class', 'c-annotate-countdown-ring');
+    svg.setAttribute('viewBox', '0 0 28 28');
+    svg.setAttribute('aria-hidden', 'true');
+    const track = document.createElementNS(SVG_NS, 'circle');
+    track.setAttribute('class', 'c-ring-track');
+    track.setAttribute('cx', '14');
+    track.setAttribute('cy', '14');
+    track.setAttribute('r', String(r));
+    const progress = document.createElementNS(SVG_NS, 'circle');
+    progress.setAttribute('class', 'c-ring-progress');
+    progress.setAttribute('cx', '14');
+    progress.setAttribute('cy', '14');
+    progress.setAttribute('r', String(r));
+    progress.setAttribute('stroke-dasharray', String(circumference));
+    progress.setAttribute('stroke-dashoffset', '0');
+    svg.append(track, progress);
+    return {
+      node: svg,
+      setProgress: (ratio) => {
+        const clamped = clamp(ratio, 0, 1);
+        progress.setAttribute('stroke-dashoffset', String(circumference * (1 - clamped)));
+      },
+    };
+  };
+
+  const cancelDelayedCapture = async () => {
+    if (!delayedTimer && !countdownPill) return;
+    clearCountdown();
+    setHint('已取消延迟捕获，正在重新冻结当前画面…');
+    if (ctx.isCurrent?.() && !editor) await startCapture();
+  };
+
+  const triggerDelayedCapture = async (seconds = delaySeconds) => {
     if (saving || capturing || switching || exiting) return;
+    const sec = DELAY_OPTIONS.includes(Number(seconds)) ? Number(seconds) : 2;
+    delaySeconds = sec;
     await releaseActiveEditor();
     shot.replaceChildren();
     if (canvasOwned) {
@@ -324,58 +1498,241 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
     renderEditor();
     renderEvidenceStrip();
     renderCandidateList();
-    setHint('2 秒后自动捕获当前画面，现在可在预览中悬停菜单或打开弹窗…');
+
+    delayTotalMs = sec * 1000;
+    delayRemainingMs = delayTotalMs;
+    const startedAt = Date.now();
+    const ring = buildCountdownRing();
+    const textEl = h('span', { class: 'c-annotate-countdown-text', text: `${sec}s 后捕获` });
+    const cancelBtn = button('取消 (Esc)', {
+      size: 'sm',
+      class: 'c-annotate-countdown-cancel',
+      dataset: { cancelDelay: '' },
+      onClick: () => void cancelDelayedCapture(),
+    });
+    countdownPill = h('div', {
+      class: 'c-annotate-countdown-pill',
+      role: 'status',
+      'aria-live': 'polite',
+      dataset: { delayCountdown: '' },
+    }, [ring.node, textEl, cancelBtn]);
+    stage.append(countdownPill);
+    setHint(`${sec} 秒后自动捕获当前画面，现在可在预览中悬停菜单或打开弹窗（按 Esc 取消）…`);
+
+    delayedInterval = setInterval(() => {
+      const elapsed = Date.now() - startedAt;
+      delayRemainingMs = Math.max(0, delayTotalMs - elapsed);
+      const secLeft = Math.max(1, Math.ceil(delayRemainingMs / 1000));
+      textEl.textContent = `${secLeft}s 后捕获`;
+      ring.setProgress(delayRemainingMs / Math.max(1, delayTotalMs));
+    }, 80);
+    delayedInterval?.unref?.();
+
     delayedTimer = setTimeout(() => {
-      delayedTimer = null;
-      if (ctx.isCurrent?.()) void startCapture();
-    }, 2000);
+      clearCountdown();
+      if (ctx.isCurrent?.()) void startCapture({ shutterFlash: true });
+    }, delayTotalMs);
+    delayedTimer?.unref?.();
   };
+
   const renderToolbar = () => {
-    toolbar.replaceChildren(h('strong', { text: '标注目标' }));
-    const kinds = [['element', '元素'], ['text', '文字'], ['region', '区域'], ['page', '整页']];
-    for (const [kind, label] of kinds) toolbar.append(button(label, { class: `c-annotate-kind${!brushActive && mode === kind ? ' c-on' : ''}`, onClick: () => {
-      mode = kind;
-      brushActive = false;
-      if (brushCanvas) brushCanvas.classList.remove('c-active');
-      if (kind === 'page') { selection = { kind: 'page' }; selectedCandidate = null; setHint('已选择整页。'); }
-      else if (kind === 'region') { selection = null; selectedCandidate = null; setHint('在截图上拖动，框出需要修改的区域。'); }
-      else { selection = null; selectedCandidate = null; setHint(`从右侧候选列表选择${label}目标，或直接点截图中的区域。`); }
-      updateRetained(); drawSelection(); renderToolbar();
-      renderCandidateList();
-      renderEditor();
-    } }));
-    toolbar.append(...[
-      h('span', { class: 'c-wb-sep', 'aria-hidden': 'true' }),
-      button('画笔', { class: `c-annotate-kind${brushActive ? ' c-on' : ''}`, disabled: !editor, title: '在取证画面上自由圈画批注，保存时合并进证据截图', onClick: () => {
-        brushActive = !brushActive;
-        if (brushCanvas) brushCanvas.classList.toggle('c-active', brushActive);
-        if (brushActive && !selection) { selection = { kind: 'page' }; updateRetained(); renderEditor(); }
-        renderToolbar();
-        setHint(brushActive ? '画笔已开启：直接在截图上拖动圈画，保存时会自动合成到证据截图。' : '已关闭画笔。');
-      } }),
-      brushHasInk ? button('清除画笔', { size: 'sm', onClick: () => clearBrush(true) }) : null,
-      button('延迟 2s 捕获', { size: 'sm', title: '恢复预览 2 秒后自动冻结取证，用于抓取悬停菜单或瞬时弹窗', onClick: () => void triggerDelayedCapture() }),
-      h('span', { class: 'c-annotate-hint', dataset: { hint: '' }, role: 'status', text: editor ? '点选截图候选目标，或拖动框选/画笔批注。' : '正在捕获页面…' }),
+    const isMac = window.stonemarkDesktop?.platform === 'darwin';
+    const undoShortcut = isMac ? '⌘Z' : 'Ctrl+Z';
+    const redoShortcut = isMac ? '⌘⇧Z' : 'Ctrl+Y';
+
+    const targetMeta = [
+      ['element', '元素', '拾取页面中的单个组件元素（重叠时按 Tab 切换层级）'],
+      ['text', '文字', '拾取页面中的具体文字段落或标签'],
+      ['region', '区域', '拖拽框选任意局部画面区域'],
+      ['page', '整页', '针对整个当前页面提出修改意见'],
+    ];
+    const targetGroup = h('div', { class: 'c-annotate-toolbar-group' }, [
+      h('strong', { text: '目标' }),
+      ...targetMeta.map(([kind, label, tip]) => button(label, {
+        class: `c-annotate-kind${activeTool === (kind === 'region' ? 'region' : 'select') && mode === kind ? ' c-on' : ''}`,
+        title: tip,
+        'aria-pressed': String(activeTool === (kind === 'region' ? 'region' : 'select') && mode === kind),
+        dataset: { targetKind: kind },
+        onClick: () => {
+          closeInlineTextEditor(true);
+          mode = kind;
+          activeTool = kind === 'region' ? 'region' : 'select';
+          selectedMarkId = null;
+          if (vectorCanvas) vectorCanvas.classList.toggle('c-active', activeTool !== 'select');
+          if (kind === 'page') { selection = { kind: 'page' }; selectedCandidate = null; clearHover(); setHint('已选择整页。'); }
+          else if (kind === 'region') { selection = null; selectedCandidate = null; clearHover(); setHint('在截图上拖动，框出需要修改的区域。'); }
+          else { selection = null; selectedCandidate = null; setHint(`悬停并点击截图拾取${label}（重叠时按 Tab 切换层级），或从右侧列表选择。`); }
+          updateRetained();
+          drawSelection();
+          renderToolbar();
+          renderCandidateList();
+          renderEditor();
+        },
+      })),
+    ]);
+
+    const toolIsland = h('div', { class: 'c-annotate-tool-island', role: 'group', 'aria-label': '矢量批注工具' }, VECTOR_TOOLS.map((tool) => {
+      const isOn = activeTool === tool.id;
+      const cls = `${tool.keepKindClass ? 'c-annotate-kind ' : ''}c-annotate-tool${isOn ? ' c-on' : ''}`;
+      return button(tool.label, {
+        class: cls,
+        disabled: !editor && tool.id !== 'select' && tool.id !== 'region',
+        title: tool.title,
+        'aria-label': tool.label,
+        'aria-pressed': String(isOn),
+        dataset: { tool: tool.id },
+        onClick: () => {
+          if (tool.id === 'pen' && activeTool === 'pen') {
+            setActiveTool('select');
+            return;
+          }
+          setActiveTool(tool.id);
+        },
+      });
+    }));
+
+    const swatches = h('div', { class: 'c-annotate-swatches', role: 'group', 'aria-label': '墨盒颜色' }, BRAND_SWATCHES.map((swatch) => {
+      const isOn = activeColor.toLowerCase() === swatch.hex.toLowerCase();
+      return button('', {
+        class: `c-annotate-swatch${isOn ? ' c-on' : ''}`,
+        title: `${swatch.label}（${swatch.hex}）`,
+        'aria-label': swatch.label,
+        'aria-pressed': String(isOn),
+        dataset: { color: swatch.hex },
+        style: { backgroundColor: swatch.hex },
+        onClick: () => {
+          activeColor = swatch.hex;
+          if (selectedMarkId) {
+            const target = marks.find((m) => m.id === selectedMarkId);
+            if (target && target.color !== swatch.hex) {
+              pushHistory();
+              target.color = swatch.hex;
+              renderVectorCanvas();
+            }
+          }
+          renderToolbar();
+          setHint(`已切换墨色：${swatch.label}`);
+        },
+      });
+    }));
+
+    const historyGroup = h('div', { class: 'c-annotate-history-group', role: 'group', 'aria-label': '撤销重做' }, [
+      button([iconEl('undo'), h('span', { text: '撤销' })], {
+        size: 'sm',
+        disabled: !editor || !undoStack.length,
+        title: `撤销上一步（${undoShortcut}）`,
+        dataset: { undo: '' },
+        onClick: () => undoAction(),
+      }),
+      button([iconEl('redo'), h('span', { text: '重做' })], {
+        size: 'sm',
+        disabled: !editor || !redoStack.length,
+        title: `重做（${redoShortcut}）`,
+        dataset: { redo: '' },
+        onClick: () => redoAction(),
+      }),
+      marks.length ? button([iconEl('trash'), h('span', { text: '清除' })], {
+        size: 'sm',
+        title: '清除全部矢量批注',
+        dataset: { clearMarks: '' },
+        onClick: () => clearMarks(true),
+      }) : null,
     ].filter(Boolean));
+
+    const delaySelect = h('select', {
+      class: 'c-annotate-delay-select',
+      'aria-label': '延迟捕获秒数',
+      title: '选择延迟捕获倒计时档位',
+      dataset: { delaySelect: '' },
+      onChange: (event) => {
+        const next = Number(event.target.value);
+        if (DELAY_OPTIONS.includes(next)) {
+          delaySeconds = next;
+          renderToolbar();
+        }
+      },
+    }, DELAY_OPTIONS.map((sec) => h('option', { value: String(sec), text: `${sec}s`, selected: sec === delaySeconds })));
+
+    const delayGroup = h('div', { class: 'c-annotate-delay-group' }, [
+      delaySelect,
+      button([iconEl('clock'), h('span', { text: `延迟 ${delaySeconds}s 捕获` })], {
+        size: 'sm',
+        dataset: { delayCapture: '' },
+        title: `恢复实时预览 ${delaySeconds} 秒后自动冻结取证，用于抓取悬停菜单或瞬时弹窗`,
+        onClick: () => void triggerDelayedCapture(delaySeconds),
+      }),
+    ]);
+
+    const hintEl = h('span', {
+      class: 'c-annotate-hint',
+      dataset: { hint: '' },
+      role: 'status',
+      text: editor ? '悬停拾取元素（Tab 穿透层级），或使用矢量工具批注。' : '正在捕获页面…',
+    });
+
+    toolbar.replaceChildren(
+      targetGroup,
+      h('span', { class: 'c-wb-sep', 'aria-hidden': 'true' }),
+      toolIsland,
+      swatches,
+      h('span', { class: 'c-wb-sep', 'aria-hidden': 'true' }),
+      historyGroup,
+      delayGroup,
+      hintEl,
+    );
   };
+
   const renderEditor = () => {
     const evidenceStrip = editorPane.querySelector('.c-evidence-strip');
-    editorPane.replaceChildren(h('div', { class: 'c-head' }, [h('strong', { class: 'c-t', text: '想改成什么样' }), h('span', { class: 'c-target', text: selection?.kind === 'page' ? '整页' : selectedCandidate ? editor?.candidates?.find((item) => item.id === selectedCandidate)?.label || '已选择目标' : mode === 'region' ? '框选区域' : '请选一个目标' })]));
+    const wasDetailsOpen = editorPane.querySelector('.c-annotate-details')?.open || false;
+    const targetText = selection?.kind === 'page'
+      ? '整页'
+      : selectedCandidate
+        ? editor?.candidates?.find((item) => item.id === selectedCandidate)?.label || '已选择目标'
+        : mode === 'region'
+          ? (selection?.rect ? '已框选区域' : '请在画布框选区域')
+          : '请先选择目标';
+    editorPane.replaceChildren(h('div', { class: 'c-head c-annotate-editor-head' }, [
+      h('strong', { class: 'c-t', text: '标注说明' }),
+      h('span', { class: 'c-target c-annotate-target-pill', title: targetText, text: targetText }),
+    ]));
     const form = h('form', { class: 'c-annotate-form' });
-    const field = (key, label, multiline = false) => {
-      const input = h(multiline ? 'textarea' : 'input', { id: `c-annotate-${key}`, 'data-field': key, class: 'c-input', name: key, ...(multiline ? { rows: key === 'expected' ? 3 : 2 } : { type: 'text' }), placeholder: label, value: retained.fields[key] || '', required: key === 'expected', onInput: (event) => { retained.fields[key] = event.target.value; updateRetained(); } });
+    const makeField = (key, label, { multiline = false, placeholder = label, rows = 2 } = {}) => {
+      const input = h(multiline ? 'textarea' : 'input', {
+        id: `c-annotate-${key}`,
+        'data-field': key,
+        class: 'c-input',
+        name: key,
+        ...(multiline ? { rows } : { type: 'text' }),
+        placeholder,
+        value: retained.fields[key] || '',
+        required: key === 'expected',
+        onInput: (event) => { retained.fields[key] = event.target.value; updateRetained(); },
+      });
       inputs[key] = input;
-      form.append(h('label', { class: 'c-annotate-field' }, [h('span', { text: label }), input]));
+      return h('label', { class: 'c-annotate-field' }, [
+        h('span', { class: 'c-annotate-field-label', text: label }),
+        input,
+      ]);
     };
-    field('expected', '期望结果', true);
-    const details = h('details', { class: 'c-annotate-details' }, [h('summary', { text: '更多字段' })]);
-    field('actual', '实际情况');
-    details.append(form.lastChild);
-    const severity = h('select', { class: 'c-input', name: 'severity' }, [['low', '低'], ['normal', '普通'], ['high', '高'], ['blocking', '阻塞']].map(([value, label]) => h('option', { value, selected: retained.fields.severity === value, text: label })));
+    form.append(makeField('expected', '期望结果', { multiline: true, rows: 3, placeholder: '描述希望修改成的效果（必填）' }));
+    const details = h('details', { class: 'c-annotate-details', ...(wasDetailsOpen ? { open: true } : {}) }, [
+      h('summary', { text: '更多字段' }),
+    ]);
+    details.append(makeField('actual', '实际情况', { placeholder: '当前页面的实际表现（可选）' }));
+    const severity = h('select', {
+      id: 'c-annotate-severity',
+      'data-field': 'severity',
+      class: 'c-input',
+      name: 'severity',
+    }, [['low', '低'], ['normal', '普通'], ['high', '高'], ['blocking', '阻塞']].map(([value, label]) => h('option', { value, selected: retained.fields.severity === value, text: label })));
     inputs.severity = severity;
-    const reproduction = h('textarea', { class: 'c-input', name: 'reproduction', rows: 2, placeholder: '复现步骤（可选）', value: retained.fields.reproduction || '', onInput: (event) => { retained.fields.reproduction = event.target.value; updateRetained(); } });
-    inputs.reproduction = reproduction;
-    details.append(h('label', { text: '严重程度' }), severity, h('label', { text: '复现步骤' }), reproduction); form.append(details);
+    details.append(h('label', { class: 'c-annotate-field' }, [
+      h('span', { class: 'c-annotate-field-label', text: '严重程度' }),
+      severity,
+    ]));
+    details.append(makeField('reproduction', '复现步骤', { multiline: true, rows: 2, placeholder: '复现步骤（可选）' }));
+    form.append(details);
     form.addEventListener('input', updateRetained);
     form.addEventListener('change', updateRetained);
     form.addEventListener('submit', (event) => { event.preventDefault(); void saveDraft(); });
@@ -390,6 +1747,7 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
     editorPane.append(form, footerActions);
     if (evidenceStrip) editorPane.prepend(evidenceStrip);
   };
+
   const handleDeleteDraft = async (item, trigger) => {
     const confirmed = await confirmDeleteDrafts({ count: 1, trigger });
     if (!confirmed || ctx.signal?.aborted) return;
@@ -399,10 +1757,14 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
       const deletedIds = res?.deletedIds || [];
       const deletedCount = deletedIds.length;
       const skippedCount = res?.skippedIds?.length ?? 0;
+      for (const id of deletedIds) {
+        sessionPinMeta.delete(id);
+        if (activePinReviewId === id) activePinReviewId = null;
+      }
       if (ctx.signal?.aborted) return;
       if (reviewId && deletedIds.includes(reviewId)) {
         saved = true;
-        if (delayedTimer) { clearTimeout(delayedTimer); delayedTimer = null; }
+        clearCountdown();
         resetDraftForNext();
         editor = null;
         window.__stonemarkAnnotateActive = false;
@@ -426,10 +1788,13 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
       toast('删除草稿失败，请稍后重试。', { tone: 'error' });
     }
   };
+
   const renderQueue = async () => {
     queueListHost.replaceChildren(h('div', { class: 'c-qhead' }, h('strong', { text: '本次问题' })));
     const snap = currentSnapshot();
     if (!snap.workspaceId || snap.context?.kind !== 'workspace') {
+      currentDrafts = [];
+      renderPins();
       queueListHost.append(h('p', { class: 'c-muted', text: '请先打开已登记的工作区。' }), button(`交给 ${hostDisplayName(selectedHost)}（0）`, { class: 'c-annotate-ai-button', size: 'sm', disabled: true }));
       return;
     }
@@ -437,10 +1802,26 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
       const result = await window.stonemarkDesktop.listFeedbackIssues(null, 0);
       if (ctx.signal?.aborted) return;
       const drafts = (result.items || []).filter((item) => ['draft', 'returned'].includes(item.status));
+      currentDrafts = drafts;
+      renderPins();
+      const pinMap = new Map(pagePins.map((p) => [p.item.reviewId, p.num]));
       if (!drafts.length) queueListHost.append(h('p', { class: 'c-muted', text: '保存的问题会显示在这里。' }));
       for (const item of drafts) {
+        const pinNum = pinMap.get(item.reviewId);
+        const locateBtn = button(iconEl('locate'), {
+          class: 'c-ghost c-row-locate-btn',
+          size: 'sm',
+          title: pinNum ? `定位画布图钉 #${pinNum}` : '定位问题位置',
+          'aria-label': '定位问题',
+          dataset: { locateIssue: item.reviewId },
+          onClick: (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            void locateIssueOnCanvas(item);
+          },
+        });
         const delBtn = item.status === 'draft'
-          ? button(icon('close', '删除草稿').glyph, {
+          ? button(iconEl('close'), {
             class: 'c-ghost c-row-delete-btn',
             size: 'sm',
             title: '删除草稿',
@@ -453,38 +1834,120 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
             },
           })
           : null;
-        queueListHost.append(h('div', { class: 'c-annotate-issue', dataset: { reviewId: item.reviewId } }, [
+        queueListHost.append(h('div', {
+          class: `c-annotate-issue${activePinReviewId === item.reviewId ? ' c-is-located' : ''}`,
+          dataset: { reviewId: item.reviewId },
+        }, [
+          pinNum ? h('span', { class: 'c-annotate-issue-num', text: String(pinNum), title: `画布图钉 #${pinNum}` }) : null,
           h('span', { class: 'c-status c-draft', text: statusText[item.status] || '待处理' }),
           h('span', { class: 'c-annotate-issue-title', text: item.draft.fields.expected || '未命名问题' }),
+          locateBtn,
           delBtn,
-        ]));
+        ].filter(Boolean)));
       }
-      const sendBtn = button(`交给 ${hostDisplayName(selectedHost)}（${drafts.length}）`, { class: 'c-annotate-ai-button', size: 'sm', disabled: !drafts.length, onClick: async (event) => {
-        event.currentTarget.disabled = true;
-        try {
-          const batch = await window.stonemarkDesktop.createFeedbackBatch({ requestId: crypto.randomUUID(), host: selectedHost, items: drafts.map((item) => ({ reviewId: item.reviewId, version: item.draft.version })) });
-          navigate(`/handoff?batch=${encodeURIComponent(batch.batchId)}`);
-        } catch { event.currentTarget.disabled = false; setHint('交给 AI 失败，请稍后重试。'); }
-      } });
+      const sendBtn = button(`交给 ${hostDisplayName(selectedHost)}（${drafts.length}）`, {
+        class: 'c-annotate-ai-button',
+        size: 'sm',
+        disabled: !drafts.length,
+        onClick: async (event) => {
+          event.currentTarget.disabled = true;
+          try {
+            const batch = await window.stonemarkDesktop.createFeedbackBatch({ requestId: crypto.randomUUID(), host: selectedHost, items: drafts.map((item) => ({ reviewId: item.reviewId, version: item.draft.version })) });
+            navigate(`/handoff?batch=${encodeURIComponent(batch.batchId)}`);
+          } catch { event.currentTarget.disabled = false; setHint('交给 AI 失败，请稍后重试。'); }
+        },
+      });
       const hostSelect = hostSelectControl({ value: selectedHost, onChange: (next) => { selectedHost = next; sendBtn.textContent = `交给 ${hostDisplayName(selectedHost)}（${drafts.length}）`; } });
       queueListHost.append(h('div', { class: 'c-annotate-queue-actions' }, [
-        button('重新捕获画面', { size: 'sm', dataset: { recapture: '' }, title: '重新抓取当前预览画面以标注新状态或弹窗', onClick: () => void recapture() }),
+        button([iconEl('refresh'), h('span', { text: '重新捕获画面' })], { size: 'sm', dataset: { recapture: '' }, title: '重新抓取当前预览画面以标注新状态或弹窗', onClick: () => void recapture() }),
         h('div', { class: 'c-annotate-host-group' }, [hostSelect, sendBtn]),
       ]));
     } catch { queueListHost.append(h('p', { class: 'c-error', text: '暂时无法读取问题清单，请稍后重试。' })); }
   };
+
   const renderCandidateList = () => {
     const wasOpen = candidateHost.querySelector('.c-candidate-details')?.open || false;
     candidateHost.replaceChildren();
     if (!editor) return;
+    const modeCandidates = (editor.candidates || [])
+      .map((candidate, index) => ({ candidate, index }))
+      .filter(({ candidate }) => (
+        (mode !== 'element' || candidate.kind === 'element')
+        && (mode !== 'text' || candidate.kind === 'text')
+      ));
     const list = h('div', { class: 'c-candidate-list', role: 'listbox', 'aria-label': '可定位目标' });
-    for (const [index, candidate] of (editor.candidates || []).entries()) {
-      if (mode === 'element' && candidate.kind !== 'element' || mode === 'text' && candidate.kind !== 'text') continue;
-      const isSelected = candidate.id === selectedCandidate;
-      const candidateButton = button(`${index + 1}. ${candidate.label || '页面目标'}`, { class: `c-candidate${isSelected ? ' c-on' : ''}`, dataset: { candidate: candidate.id }, role: 'option', 'aria-selected': String(isSelected), onClick: () => chooseCandidate(candidate) });
-      list.append(candidateButton);
-    }
-    const details = h('details', { class: 'c-candidate-details', ...(wasOpen ? { open: true } : {}) }, [h('summary', { text: '选择目标' }), list]);
+    const renderOptions = () => {
+      list.replaceChildren();
+      const q = candidateQuery.trim().toLowerCase();
+      const matched = q
+        ? modeCandidates.filter(({ candidate, index }) => {
+          const hay = `${index + 1} ${candidate.label || ''} ${candidate.selector || ''} ${candidate.text || ''} ${candidate.tag || ''}`.toLowerCase();
+          return hay.includes(q);
+        })
+        : modeCandidates;
+      if (!matched.length) {
+        list.append(h('p', { class: 'c-muted c-candidate-empty', text: q ? '没有匹配的候选目标' : '当前模式暂无可选目标' }));
+        return;
+      }
+      for (const { candidate, index } of matched) {
+        const isSelected = candidate.id === selectedCandidate;
+        const isHoverSync = candidate.id === hoveredCandidateId;
+        const labelText = `${index + 1}. ${candidate.label || '页面目标'}`;
+        const titleText = candidate.selector && candidate.selector !== candidate.label
+          ? `${labelText} — ${candidate.selector}`
+          : labelText;
+        const candidateButton = button(labelText, {
+          class: `c-candidate${isSelected ? ' c-on' : ''}${isHoverSync ? ' c-hover-sync' : ''}`,
+          title: titleText,
+          dataset: { candidate: candidate.id },
+          role: 'option',
+          'aria-selected': String(isSelected),
+          onClick: () => chooseCandidate(candidate),
+        });
+        candidateButton.addEventListener('mouseenter', () => {
+          hoverSource = 'list';
+          hoverCandidates = [candidate];
+          hoverCycleIndex = 0;
+          hoveredCandidateId = candidate.id;
+          renderHoverOverlay();
+        });
+        candidateButton.addEventListener('mouseleave', () => {
+          if (hoverSource === 'list' && hoveredCandidateId === candidate.id) clearHover('list');
+        });
+        candidateButton.addEventListener('focus', () => {
+          hoverSource = 'list';
+          hoverCandidates = [candidate];
+          hoverCycleIndex = 0;
+          hoveredCandidateId = candidate.id;
+          renderHoverOverlay();
+        });
+        candidateButton.addEventListener('blur', () => {
+          if (hoverSource === 'list' && hoveredCandidateId === candidate.id) clearHover('list');
+        });
+        list.append(candidateButton);
+      }
+    };
+    renderOptions();
+    const searchInput = h('input', {
+      type: 'search',
+      class: 'c-input c-candidate-search',
+      placeholder: '搜索元素或文字目标…',
+      'aria-label': '搜索候选目标',
+      dataset: { candidateSearch: '' },
+      value: candidateQuery,
+      onInput: (event) => {
+        candidateQuery = event.target.value;
+        renderOptions();
+      },
+    });
+    const details = h('details', {
+      class: 'c-candidate-details',
+      ...(wasOpen || candidateQuery.trim() ? { open: true } : {}),
+    }, [
+      h('summary', { text: `选择目标（${modeCandidates.length}）` }),
+      searchInput,
+      list,
+    ]);
     candidateHost.append(details);
     list.addEventListener('keydown', (event) => {
       if (!['ArrowDown', 'ArrowUp'].includes(event.key)) return;
@@ -494,10 +1957,18 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
       options[Math.max(0, Math.min(options.length - 1, currentIndex + (event.key === 'ArrowDown' ? 1 : -1)))]?.focus();
     });
   };
-  const applyCapturedEditor = async (captured, isQuick = false) => {
+
+  const applyCapturedEditor = async (captured, isQuick = false, { shutterFlash = false } = {}) => {
     editor = captured;
     window.__stonemarkAnnotateActive = true;
-    if (!ctx.isCurrent?.()) { const stale = editor; editor = null; window.__stonemarkAnnotateActive = false; await window.stonemarkDesktop.endReview(stale.editorId).catch(() => undefined); await window.stonemarkViewBridge?.bindCanvas?.(null); return; }
+    if (!ctx.isCurrent?.()) {
+      const stale = editor;
+      editor = null;
+      window.__stonemarkAnnotateActive = false;
+      await window.stonemarkDesktop.endReview(stale.editorId).catch(() => undefined);
+      await window.stonemarkViewBridge?.bindCanvas?.(null);
+      return;
+    }
     if (reviewId && editor.draft?.fields) { retained.fields = { ...emptyFields(), ...editor.draft.fields }; renderEditor(); }
     attachments = [...(editor.draft?.attachments || [])];
     canvasOwned = true;
@@ -512,26 +1983,58 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
       return;
     }
     shot.replaceChildren(h('img', { class: 'c-annotate-image', src: editor.image.dataUrl, alt: '标注时的页面截图', draggable: false }));
-    mountBrushLayer();
+    marks = [];
+    draftMark = null;
+    undoStack = [];
+    redoStack = [];
+    selectedMarkId = null;
+    mountVectorLayer();
+    candidateQuery = '';
     selectedCandidate = null;
-    selection = isQuick ? { kind: 'page' } : null;
+    selection = isQuick || mode === 'page' ? { kind: 'page' } : null;
+    activeTool = mode === 'region' ? 'region' : 'select';
+    if (vectorCanvas) vectorCanvas.classList.toggle('c-active', activeTool !== 'select');
+    renderContextBadges();
     renderToolbar();
-    setHint(isQuick ? '快捷取证已捕获（默认整页，可直接保存或改选目标/画笔批注）。' : '点选截图候选目标，或拖动框选/画笔批注。');
+    setHint(isQuick
+      ? '快捷取证已捕获（默认整页，可直接保存或改选目标/矢量批注）。'
+      : mode === 'region'
+        ? '在截图上拖动，框出需要修改的区域。'
+        : '悬停拾取元素（重叠时按 Tab 穿透切换），或使用矢量工具批注。');
     renderEditor();
     renderEvidenceStrip(editor.image.dataUrl);
     renderCandidateList();
     drawSelection();
+    renderPins();
+    if (shutterFlash) playShutterFlash();
     if (isQuick) inputs.expected?.focus();
   };
-  const startCapture = async () => {
-    if (editor || capturing || !window.stonemarkDesktop?.beginReview) return;
+
+  const startCapture = async ({ shutterFlash = false } = {}) => {
+    if (editor || capturing || (!preCapturedEditor && !window.__stonemarkPendingQuickCapture && !window.stonemarkDesktop?.beginReview)) return;
     capturing = true;
     try {
+      const preCaptured = preCapturedEditor;
+      preCapturedEditor = null;
+      if (preCaptured && !reviewId && preCaptured.image?.dataUrl) {
+        try {
+          await applyCapturedEditor(preCaptured, false, { shutterFlash });
+          return;
+        } catch {
+          setHint('无法载入预捕取证画面，请重试。');
+          if (editor) { const failed = editor; editor = null; window.__stonemarkAnnotateActive = false; await window.stonemarkDesktop?.endReview?.(failed.editorId)?.catch?.(() => undefined); }
+          await window.stonemarkViewBridge?.bindCanvas?.(null);
+          if (canvasOwned) { canvasOwned = false; await window.stonemarkReviewCanvas?.restore?.(owner).catch(() => undefined); }
+          return;
+        }
+      } else if (preCaptured?.editorId) {
+        void window.stonemarkDesktop?.endReview?.(preCaptured.editorId)?.catch?.(() => undefined);
+      }
       const pending = window.__stonemarkPendingQuickCapture;
       if (pending) delete window.__stonemarkPendingQuickCapture;
       if (pending && !reviewId && pending.image?.dataUrl) {
         try {
-          await applyCapturedEditor(pending, true);
+          await applyCapturedEditor(pending, true, { shutterFlash });
           return;
         } catch {
           setHint('无法载入快捷取证画面，请重试。');
@@ -572,7 +2075,7 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
         }
         if (!ctx.isCurrent?.()) { await window.stonemarkViewBridge?.bindCanvas?.(null); return; }
         const captured = await window.stonemarkDesktop.beginReview(reviewId ? 'relocate' : 'annotate', reviewId || undefined);
-        await applyCapturedEditor(captured, false);
+        await applyCapturedEditor(captured, false, { shutterFlash });
       } catch {
         setHint('无法捕获当前画面，请确认预览已打开后重试。');
         if (editor) { const failed = editor; editor = null; window.__stonemarkAnnotateActive = false; await window.stonemarkDesktop.endReview(failed.editorId).catch(() => undefined); }
@@ -583,7 +2086,28 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
       capturing = false;
     }
   };
+
+  const currentSelectionPinMeta = () => {
+    const snap = currentSnapshot();
+    const curPageId = activePageId || snap.preview?.pageId || null;
+    if (selection?.kind === 'region' && selection.rect) {
+      return { pageId: curPageId, rect: { ...selection.rect }, label: '框选区域' };
+    }
+    if (selectedCandidate) {
+      const cand = editor?.candidates?.find((c) => c.id === selectedCandidate);
+      if (cand?.rect) return { pageId: curPageId, rect: { ...cand.rect }, label: cand.label || '页面目标' };
+    }
+    if (selection?.kind === 'page') {
+      const idx = pagePins.length;
+      const x = clamp(0.08 + (idx % 6) * 0.06, 0.05, 0.92);
+      const y = clamp(0.08 + Math.floor(idx / 6) * 0.08, 0.06, 0.9);
+      return { pageId: curPageId, rect: { x, y, width: 0.02, height: 0.02 }, label: '整页' };
+    }
+    return null;
+  };
+
   const saveDraft = async () => {
+    closeInlineTextEditor(true);
     if (!editor || saving || exiting || !selection) return;
     await Promise.race([new Promise((resolve) => requestAnimationFrame(resolve)), new Promise((resolve) => setTimeout(resolve, 80))]);
     const expected = editorPane.querySelector('[name="expected"]')?.value.trim() || retained.fields.expected?.trim() || '';
@@ -592,9 +2116,10 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
     const saveBtn = editorPane.querySelector('[data-save-annotate]');
     if (saveBtn) saveBtn.disabled = true;
     const continueAnnotating = !reviewId;
+    const pinSnapshot = currentSelectionPinMeta();
     try {
       const imageDataUrl = await buildAnnotatedImage();
-      await window.stonemarkDesktop.saveReviewDraft({
+      const savedResult = await window.stonemarkDesktop.saveReviewDraft({
         editorId: editor.editorId,
         fields: {
           expected,
@@ -607,6 +2132,9 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
         attachmentIds: attachments.map((item) => item.evidenceId),
         ...(continueAnnotating ? { continueAnnotating: true } : {}),
       });
+      if (savedResult?.reviewId && pinSnapshot) {
+        sessionPinMeta.set(savedResult.reviewId, pinSnapshot);
+      }
       if (continueAnnotating) {
         savedCount += 1;
         resetDraftForNext();
@@ -616,7 +2144,7 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
         renderEvidenceStrip(editor.image.dataUrl);
         renderCandidateList();
         drawSelection();
-        setHint('已保存，可继续点选截图目标、框选区域或画笔批注下一处。');
+        setHint('已保存，可继续点选截图目标、框选区域或矢量批注下一处。');
         await renderQueue();
         window.dispatchEvent(new Event('stonemark:issues-updated'));
         await window.stonemarkReview?.refresh?.();
@@ -646,79 +2174,625 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
       if (currentSaveBtn) currentSaveBtn.disabled = !selection || !editor;
     }
   };
-  const canvasPoint = (event) => {
+
+  const normPoint = (event) => {
     const bounds = shot.getBoundingClientRect();
     return {
-      x: Math.max(0, Math.min(brushCanvas.width, ((event.clientX - bounds.left) / Math.max(1, bounds.width)) * brushCanvas.width)),
-      y: Math.max(0, Math.min(brushCanvas.height, ((event.clientY - bounds.top) / Math.max(1, bounds.height)) * brushCanvas.height)),
+      x: clamp((event.clientX - bounds.left) / Math.max(1, bounds.width), 0, 1),
+      y: clamp((event.clientY - bounds.top) / Math.max(1, bounds.height), 0, 1),
     };
   };
+
+  const updateHoverAtPoint = (pt) => {
+    if (!editor || activeTool !== 'select' || (mode !== 'element' && mode !== 'text') || dragOp) {
+      if (hoverSource === 'canvas') clearHover('canvas');
+      return;
+    }
+    const hits = (editor.candidates || [])
+      .filter((item) => item.kind === mode && pt.x >= item.rect.x && pt.x <= item.rect.x + item.rect.width && pt.y >= item.rect.y && pt.y <= item.rect.y + item.rect.height)
+      .sort((a, b) => a.rect.width * a.rect.height - b.rect.width * b.rect.height);
+
+    if (!hits.length) {
+      if (hoverSource === 'canvas') clearHover('canvas');
+      return;
+    }
+
+    const sameSet = hoverSource === 'canvas'
+      && hits.length === hoverCandidates.length
+      && hits.every((item, idx) => item.id === hoverCandidates[idx]?.id);
+
+    hoverSource = 'canvas';
+    hoverCandidates = hits;
+    if (!sameSet) {
+      hoverCycleIndex = 0;
+    } else if (hoverCycleIndex >= hits.length) {
+      hoverCycleIndex = 0;
+    }
+    hoveredCandidateId = hits[hoverCycleIndex]?.id || hits[0].id;
+    renderHoverOverlay();
+  };
+
   const onCanvasPointerDown = (event) => {
-    if (brushActive && brushCanvas && brushCtx) {
-      brushDrawing = true;
-      const pt = canvasPoint(event);
-      brushCtx.beginPath();
-      brushCtx.moveTo(pt.x, pt.y);
+    if (!editor) return;
+    if (event.target?.closest?.('.c-annotate-pin') || event.target?.closest?.('.c-annotate-text-editor')) return;
+    closeInlineTextEditor(true);
+
+    const pt = normPoint(event);
+    const handleEl = event.target?.closest?.('.c-resize-handle');
+    if (handleEl) {
+      const editType = handleEl.dataset.editType;
+      const handle = handleEl.dataset.handle;
+      const editId = handleEl.dataset.editId;
+      if (editType === 'region' && selection?.kind === 'region' && selection.rect) {
+        dragOp = {
+          kind: 'resize-region',
+          handle,
+          startPt: pt,
+          origRect: { ...selection.rect },
+          historyBefore: captureHistoryState(),
+          moved: false,
+        };
+        shot.setPointerCapture(event.pointerId);
+        return;
+      }
+      if (editType === 'mark' && editId) {
+        const target = marks.find((m) => m.id === editId);
+        if (target) {
+          dragOp = {
+            kind: 'resize-mark',
+            handle,
+            markId: editId,
+            startPt: pt,
+            origMark: cloneMark(target),
+            origBounds: getMarkBounds(target),
+            historyBefore: captureHistoryState(),
+            moved: false,
+          };
+          shot.setPointerCapture(event.pointerId);
+          return;
+        }
+      }
+    }
+
+    if (activeTool === 'text') {
+      const hitText = [...marks].reverse().find((m) => m.kind === 'text' && hitTestMark(m, pt.x, pt.y));
+      if (hitText) {
+        selectedMarkId = hitText.id;
+        dragOp = {
+          kind: 'move-mark',
+          markId: hitText.id,
+          startPt: pt,
+          origMark: cloneMark(hitText),
+          historyBefore: captureHistoryState(),
+          moved: false,
+        };
+        drawSelection();
+        shot.setPointerCapture(event.pointerId);
+        return;
+      }
+      openInlineTextEditor(pt);
+      return;
+    }
+
+    if (activeTool === 'select') {
+      const hitMark = [...marks].reverse().find((m) => hitTestMark(m, pt.x, pt.y));
+      if (hitMark) {
+        selectedMarkId = hitMark.id;
+        dragOp = {
+          kind: 'move-mark',
+          markId: hitMark.id,
+          startPt: pt,
+          origMark: cloneMark(hitMark),
+          historyBefore: captureHistoryState(),
+          moved: false,
+        };
+        clearHover();
+        drawSelection();
+        renderToolbar();
+        shot.setPointerCapture(event.pointerId);
+        return;
+      }
+      if (selection?.kind === 'region' && selection.rect) {
+        const r = selection.rect;
+        if (pt.x >= r.x && pt.x <= r.x + r.width && pt.y >= r.y && pt.y <= r.y + r.height) {
+          selectedMarkId = null;
+          dragOp = {
+            kind: 'move-region',
+            startPt: pt,
+            origRect: { ...r },
+            historyBefore: captureHistoryState(),
+            moved: false,
+          };
+          drawSelection();
+          shot.setPointerCapture(event.pointerId);
+          return;
+        }
+      }
+      if (selectedMarkId) {
+        selectedMarkId = null;
+        drawSelection();
+      }
+      return;
+    }
+
+    if (activeTool === 'region') {
+      if (selection?.kind === 'region' && selection.rect) {
+        const r = selection.rect;
+        if (pt.x >= r.x && pt.x <= r.x + r.width && pt.y >= r.y && pt.y <= r.y + r.height) {
+          selectedMarkId = null;
+          dragOp = {
+            kind: 'move-region',
+            startPt: pt,
+            origRect: { ...r },
+            historyBefore: captureHistoryState(),
+            moved: false,
+          };
+          drawSelection();
+          shot.setPointerCapture(event.pointerId);
+          return;
+        }
+      }
+      selectedMarkId = null;
+      selectedCandidate = null;
+      dragOp = {
+        kind: 'draw-region',
+        startPt: { x: clamp(pt.x, 0, 0.998), y: clamp(pt.y, 0, 0.998) },
+        historyBefore: captureHistoryState(),
+        moved: false,
+      };
       shot.setPointerCapture(event.pointerId);
       return;
     }
-    if (mode !== 'region' || !editor) return;
-    const bounds = shot.getBoundingClientRect();
-    regionStart = { x: Math.max(0, Math.min(.998, (event.clientX - bounds.left) / bounds.width)), y: Math.max(0, Math.min(.998, (event.clientY - bounds.top) / bounds.height)) };
-    shot.setPointerCapture(event.pointerId);
-  };
-  const onCanvasPointerMove = (event) => {
-    if (brushDrawing && brushCtx) {
-      const pt = canvasPoint(event);
-      brushCtx.lineTo(pt.x, pt.y);
-      brushCtx.stroke();
-      if (!brushHasInk) { brushHasInk = true; renderToolbar(); }
+
+    if (activeTool === 'pen') {
+      selectedMarkId = null;
+      draftMark = { id: makeMarkId(), kind: 'pen', color: activeColor, points: [pt] };
+      dragOp = {
+        kind: 'draw-mark',
+        startPt: pt,
+        historyBefore: captureHistoryState(),
+        moved: false,
+      };
+      renderVectorCanvas();
+      shot.setPointerCapture(event.pointerId);
       return;
     }
-    if (!regionStart || mode !== 'region') return;
-    const bounds = shot.getBoundingClientRect();
-    const x = Math.max(0, Math.min(.998, (event.clientX - bounds.left) / bounds.width));
-    const y = Math.max(0, Math.min(.998, (event.clientY - bounds.top) / bounds.height));
-    const left = Math.min(x, regionStart.x), top = Math.min(y, regionStart.y);
-    selection = { kind: 'region', rect: { x: left, y: top, width: Math.max(.002, Math.abs(x - regionStart.x)), height: Math.max(.002, Math.abs(y - regionStart.y)) } };
-    updateRetained(); drawSelection();
+
+    if (['ellipse', 'arrow', 'highlight', 'redact'].includes(activeTool)) {
+      selectedMarkId = null;
+      draftMark = activeTool === 'arrow'
+        ? { id: makeMarkId(), kind: 'arrow', color: activeColor, x1: pt.x, y1: pt.y, x2: pt.x, y2: pt.y }
+        : { id: makeMarkId(), kind: activeTool, color: activeColor, x: pt.x, y: pt.y, w: 0, h: 0 };
+      dragOp = {
+        kind: 'draw-mark',
+        startPt: pt,
+        historyBefore: captureHistoryState(),
+        moved: false,
+      };
+      shot.setPointerCapture(event.pointerId);
+    }
   };
+
+  const onCanvasPointerMove = (event) => {
+    if (!editor) return;
+    const pt = normPoint(event);
+
+    if (!dragOp) {
+      updateHoverAtPoint(pt);
+      return;
+    }
+
+    const dx = pt.x - dragOp.startPt.x;
+    const dy = pt.y - dragOp.startPt.y;
+    if (Math.hypot(dx, dy) > 0.002) dragOp.moved = true;
+
+    if (dragOp.kind === 'draw-region') {
+      const x = clamp(pt.x, 0, 0.998);
+      const y = clamp(pt.y, 0, 0.998);
+      const left = Math.min(x, dragOp.startPt.x);
+      const top = Math.min(y, dragOp.startPt.y);
+      selection = {
+        kind: 'region',
+        rect: {
+          x: left,
+          y: top,
+          width: Math.max(0.002, Math.abs(x - dragOp.startPt.x)),
+          height: Math.max(0.002, Math.abs(y - dragOp.startPt.y)),
+        },
+      };
+      updateRetained();
+      drawSelection();
+      return;
+    }
+
+    if (dragOp.kind === 'move-region' && selection?.kind === 'region') {
+      const r = dragOp.origRect;
+      selection = {
+        kind: 'region',
+        rect: {
+          x: clamp(r.x + dx, 0, Math.max(0, 1 - r.width)),
+          y: clamp(r.y + dy, 0, Math.max(0, 1 - r.height)),
+          width: r.width,
+          height: r.height,
+        },
+      };
+      updateRetained();
+      drawSelection();
+      return;
+    }
+
+    if (dragOp.kind === 'resize-region' && selection?.kind === 'region') {
+      selection = {
+        kind: 'region',
+        rect: resizeRectByHandle(dragOp.origRect, dragOp.handle, dx, dy),
+      };
+      updateRetained();
+      drawSelection();
+      return;
+    }
+
+    if (dragOp.kind === 'move-mark') {
+      const target = marks.find((m) => m.id === dragOp.markId);
+      if (target) {
+        const copy = cloneMark(dragOp.origMark);
+        translateMark(copy, dx, dy);
+        Object.assign(target, copy);
+        renderVectorCanvas();
+        drawSelection();
+      }
+      return;
+    }
+
+    if (dragOp.kind === 'resize-mark') {
+      const target = marks.find((m) => m.id === dragOp.markId);
+      if (!target) return;
+      if (target.kind === 'arrow') {
+        if (dragOp.handle === 'start') {
+          target.x1 = clamp(dragOp.origMark.x1 + dx, 0, 1);
+          target.y1 = clamp(dragOp.origMark.y1 + dy, 0, 1);
+        } else {
+          target.x2 = clamp(dragOp.origMark.x2 + dx, 0, 1);
+          target.y2 = clamp(dragOp.origMark.y2 + dy, 0, 1);
+        }
+      } else if (target.kind === 'ellipse' || target.kind === 'highlight' || target.kind === 'redact') {
+        const nextRect = resizeRectByHandle(dragOp.origBounds, dragOp.handle, dx, dy);
+        target.x = nextRect.x;
+        target.y = nextRect.y;
+        target.w = nextRect.width;
+        target.h = nextRect.height;
+      } else if (target.kind === 'pen' && dragOp.origBounds) {
+        const oldB = dragOp.origBounds;
+        const nextB = resizeRectByHandle(oldB, dragOp.handle, dx, dy);
+        target.points = (dragOp.origMark.points || []).map((origPt) => ({
+          x: nextB.x + ((origPt.x - oldB.x) / Math.max(0.001, oldB.width)) * nextB.width,
+          y: nextB.y + ((origPt.y - oldB.y) / Math.max(0.001, oldB.height)) * nextB.height,
+        }));
+      }
+      renderVectorCanvas();
+      drawSelection();
+      return;
+    }
+
+    if (dragOp.kind === 'draw-mark' && draftMark) {
+      if (draftMark.kind === 'pen') {
+        draftMark.points.push(pt);
+        dragOp.moved = true;
+      } else if (draftMark.kind === 'arrow') {
+        draftMark.x2 = pt.x;
+        draftMark.y2 = pt.y;
+      } else {
+        draftMark.x = Math.min(dragOp.startPt.x, pt.x);
+        draftMark.y = Math.min(dragOp.startPt.y, pt.y);
+        draftMark.w = Math.abs(pt.x - dragOp.startPt.x);
+        draftMark.h = Math.abs(pt.y - dragOp.startPt.y);
+      }
+      renderVectorCanvas();
+    }
+  };
+
   const onCanvasPointerUp = () => {
-    if (brushDrawing) { brushDrawing = false; return; }
-    if (regionStart) { regionStart = null; renderToolbar(); setHint('区域已选择。'); renderEditor(); }
+    if (!dragOp) return;
+    const op = dragOp;
+    dragOp = null;
+
+    if (op.kind === 'draw-region') {
+      if (op.moved && selection?.rect) {
+        pushHistory(op.historyBefore);
+        renderToolbar();
+        renderEditor();
+        drawSelection();
+        setHint('区域已选择：可拖拽平移、拖动角点缩放或使用方向键像素微调。');
+      }
+      suppressNextClick = true;
+      return;
+    }
+
+    if (op.kind === 'move-region' || op.kind === 'resize-region') {
+      if (op.moved) {
+        pushHistory(op.historyBefore);
+        renderToolbar();
+        setHint(op.kind === 'move-region' ? '已移动框选区域。' : '已缩放框选区域。');
+      }
+      suppressNextClick = true;
+      return;
+    }
+
+    if (op.kind === 'move-mark' || op.kind === 'resize-mark') {
+      if (op.moved) {
+        pushHistory(op.historyBefore);
+        renderToolbar();
+        setHint(op.kind === 'move-mark' ? '已移动矢量批注。' : '已缩放矢量批注。');
+      }
+      suppressNextClick = true;
+      return;
+    }
+
+    if (op.kind === 'draw-mark' && draftMark) {
+      const finished = draftMark;
+      draftMark = null;
+      const isValid = finished.kind === 'pen'
+        ? finished.points.length >= 2
+        : finished.kind === 'arrow'
+          ? Math.hypot(finished.x2 - finished.x1, finished.y2 - finished.y1) >= 0.008
+          : Math.max(Math.abs(finished.w || 0), Math.abs(finished.h || 0)) >= 0.006;
+
+      if (isValid) {
+        pushHistory(op.historyBefore);
+        marks.push(finished);
+        if (finished.kind !== 'pen') selectedMarkId = finished.id;
+        if (!selection) {
+          selection = { kind: 'page' };
+          updateRetained();
+          renderEditor();
+        }
+        renderVectorCanvas();
+        drawSelection();
+        renderToolbar();
+      } else {
+        renderVectorCanvas();
+      }
+      suppressNextClick = true;
+    }
   };
+
+  const onCanvasPointerLeave = () => {
+    if (!dragOp && hoverSource === 'canvas') clearHover('canvas');
+  };
+
+  const onCanvasDblClick = (event) => {
+    if (!editor || activeTool !== 'select') return;
+    const pt = normPoint(event);
+    const hitText = [...marks].reverse().find((m) => m.kind === 'text' && hitTestMark(m, pt.x, pt.y));
+    if (hitText) {
+      openInlineTextEditor({ x: hitText.x, y: hitText.y }, hitText);
+    }
+  };
+
+  const onCanvasClick = (event) => {
+    if (suppressNextClick) {
+      suppressNextClick = false;
+      return;
+    }
+    if (!editor || activeTool !== 'select' || mode === 'region' || mode === 'page') return;
+    if (event.target?.closest?.('.c-annotate-pin') || event.target?.closest?.('.c-annotate-text-editor') || event.target?.closest?.('.c-resize-handle')) return;
+
+    const pt = normPoint(event);
+    if (hoverSource === 'canvas' && hoveredCandidateId && hoverCandidates.length) {
+      const cycled = hoverCandidates.find((item) => item.id === hoveredCandidateId);
+      if (cycled) {
+        chooseCandidate(cycled);
+        return;
+      }
+    }
+    const candidate = [...(editor.candidates || [])]
+      .filter((item) => item.kind === mode && pt.x >= item.rect.x && pt.x <= item.rect.x + item.rect.width && pt.y >= item.rect.y && pt.y <= item.rect.y + item.rect.height)
+      .sort((a, b) => a.rect.width * a.rect.height - b.rect.width * b.rect.height)[0];
+    if (candidate) chooseCandidate(candidate);
+  };
+
   shot.addEventListener('pointerdown', onCanvasPointerDown);
   shot.addEventListener('pointermove', onCanvasPointerMove);
   shot.addEventListener('pointerup', onCanvasPointerUp);
-  shot.addEventListener('click', (event) => {
-    if (brushActive || !editor || mode === 'region' || mode === 'page' || event.target.closest('.c-selection-outline')) return;
-    const rect = shot.getBoundingClientRect();
-    const x = (event.clientX - rect.left) / rect.width, y = (event.clientY - rect.top) / rect.height;
-    const candidate = [...editor.candidates].filter((item) => item.kind === mode && x >= item.rect.x && x <= item.rect.x + item.rect.width && y >= item.rect.y && y <= item.rect.y + item.rect.height).sort((a, b) => a.rect.width * a.rect.height - b.rect.width * b.rect.height)[0];
-    if (candidate) chooseCandidate(candidate);
-  });
+  shot.addEventListener('pointerleave', onCanvasPointerLeave);
+  shot.addEventListener('dblclick', onCanvasDblClick);
+  shot.addEventListener('click', onCanvasClick);
+
+  const nudgeSelectedByKey = (event) => {
+    if (!editor) return false;
+    const w = Math.max(1, editor.image?.width || 1000);
+    const hVal = Math.max(1, editor.image?.height || 600);
+    const stepPx = event.shiftKey ? 10 : 1;
+    const dx = event.key === 'ArrowLeft' ? -stepPx / w : event.key === 'ArrowRight' ? stepPx / w : 0;
+    const dy = event.key === 'ArrowUp' ? -stepPx / hVal : event.key === 'ArrowDown' ? stepPx / hVal : 0;
+
+    if (selectedMarkId) {
+      const target = marks.find((m) => m.id === selectedMarkId);
+      if (!target) return false;
+      pushHistory();
+      if (event.altKey && (target.kind === 'ellipse' || target.kind === 'highlight' || target.kind === 'redact')) {
+        target.w = clamp(target.w + dx, 0.008, 1 - target.x);
+        target.h = clamp(target.h + dy, 0.008, 1 - target.y);
+      } else {
+        translateMark(target, dx, dy);
+      }
+      renderVectorCanvas();
+      drawSelection();
+      renderToolbar();
+      return true;
+    }
+
+    if (selection?.kind === 'region' && selection.rect) {
+      pushHistory();
+      const r = selection.rect;
+      if (event.altKey) {
+        r.width = clamp(r.width + dx, 1 / w, 1 - r.x);
+        r.height = clamp(r.height + dy, 1 / hVal, 1 - r.y);
+      } else {
+        r.x = clamp(r.x + dx, 0, Math.max(0, 1 - r.width));
+        r.y = clamp(r.y + dy, 0, Math.max(0, 1 - r.height));
+      }
+      updateRetained();
+      drawSelection();
+      renderToolbar();
+      return true;
+    }
+    return false;
+  };
+
+  const deleteSelectedByKey = () => {
+    if (!editor) return false;
+    if (selectedMarkId) {
+      const exists = marks.some((m) => m.id === selectedMarkId);
+      if (!exists) return false;
+      pushHistory();
+      marks = marks.filter((m) => m.id !== selectedMarkId);
+      selectedMarkId = null;
+      renderVectorCanvas();
+      drawSelection();
+      renderToolbar();
+      setHint('已删除选中的矢量批注。');
+      return true;
+    }
+    if (selection?.kind === 'region' && selection.rect) {
+      pushHistory();
+      selection = null;
+      updateRetained();
+      drawSelection();
+      renderToolbar();
+      renderEditor();
+      setHint('已清除框选区域。');
+      return true;
+    }
+    return false;
+  };
+
   const saveCurrent = () => saveDraft();
   const onQuickCapture = () => { if (!editor && ctx.isCurrent?.()) void startCapture(); };
+  const onDelayedCaptureEvent = (event) => {
+    if (!ctx.isCurrent?.()) return;
+    const sec = Number(event?.detail?.seconds);
+    void triggerDelayedCapture(DELAY_OPTIONS.includes(sec) ? sec : delaySeconds);
+  };
+
   const onKeyDown = (event) => {
     if (!ctx.isCurrent?.()) return;
+
     if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && !event.altKey && !event.shiftKey) {
       event.preventDefault();
       void saveDraft();
+      return;
+    }
+
+    if (event.key === 'Escape') {
+      if (textEditorNode) {
+        event.preventDefault();
+        event.stopPropagation();
+        closeInlineTextEditor(false);
+        return;
+      }
+      if (delayedTimer || countdownPill) {
+        event.preventDefault();
+        event.stopPropagation();
+        void cancelDelayedCapture();
+        return;
+      }
+      if (selectedMarkId || activePinReviewId) {
+        event.preventDefault();
+        selectedMarkId = null;
+        activePinReviewId = null;
+        drawSelection();
+        renderPins();
+        syncIssueRowHighlight();
+        return;
+      }
+      return;
+    }
+
+    const activeEl = event.target && event.target !== document ? event.target : document.activeElement;
+    if (isTextInputElement(activeEl)) return;
+
+    const keyLower = String(event.key || '').toLowerCase();
+    if (keyLower === 'v' && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+      event.preventDefault();
+      void exitAnnotate('/workbench');
+      return;
+    }
+    if ((event.metaKey || event.ctrlKey) && !event.altKey) {
+      if (keyLower === 'z' && !event.shiftKey) {
+        if (undoStack.length) {
+          event.preventDefault();
+          undoAction();
+        }
+        return;
+      }
+      if ((keyLower === 'z' && event.shiftKey) || (keyLower === 'y' && !event.metaKey)) {
+        if (redoStack.length) {
+          event.preventDefault();
+          redoAction();
+        }
+        return;
+      }
+    }
+
+    if (event.key === 'Tab' && editor && activeTool === 'select' && hoverSource === 'canvas' && hoverCandidates.length > 1) {
+      event.preventDefault();
+      const delta = event.shiftKey ? -1 : 1;
+      hoverCycleIndex = (hoverCycleIndex + delta + hoverCandidates.length) % hoverCandidates.length;
+      const nextCand = hoverCandidates[hoverCycleIndex];
+      hoveredCandidateId = nextCand.id;
+      renderHoverOverlay();
+      setHint(`层级穿透 ${hoverCycleIndex + 1}/${hoverCandidates.length}：${formatCandidateTag(nextCand)}（点击确认选中）`);
+      return;
+    }
+
+    if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key) && !event.metaKey && !event.ctrlKey) {
+      if (nudgeSelectedByKey(event)) {
+        event.preventDefault();
+      }
+      return;
+    }
+
+    if ((event.key === 'Delete' || event.key === 'Backspace') && !event.metaKey && !event.ctrlKey && !event.altKey) {
+      if (deleteSelectedByKey()) {
+        event.preventDefault();
+      }
     }
   };
+
   document.addEventListener('keydown', onKeyDown, true);
   window.addEventListener('stonemark:quick-capture', onQuickCapture);
+  window.addEventListener('stonemark:delayed-capture', onDelayedCaptureEvent);
   window.stonemarkSaveCurrent = saveCurrent;
+
+  void window.stonemarkDesktop?.previewViewport?.().then((vp) => {
+    if (vp?.mode && ctx.isCurrent?.()) {
+      viewportInfo = vp;
+      renderContextBadges();
+    }
+  }).catch(() => undefined);
+
   ctx.cleanup?.(() => {
+    uiHost?.classList?.remove('c-annotate-focus');
     document.removeEventListener('keydown', onKeyDown, true);
     window.removeEventListener('stonemark:quick-capture', onQuickCapture);
+    window.removeEventListener('stonemark:delayed-capture', onDelayedCaptureEvent);
     window.__stonemarkAnnotateActive = false;
-    if (delayedTimer) { clearTimeout(delayedTimer); delayedTimer = null; }
+    clearCountdown();
+    closeInlineTextEditor(false);
+    if (shutterTimer) { clearTimeout(shutterTimer); shutterTimer = null; }
     if (!saved) updateRetained();
     if (window.stonemarkSaveCurrent === saveCurrent) delete window.stonemarkSaveCurrent;
     shot.removeEventListener('pointerdown', onCanvasPointerDown);
     shot.removeEventListener('pointermove', onCanvasPointerMove);
     shot.removeEventListener('pointerup', onCanvasPointerUp);
+    shot.removeEventListener('pointerleave', onCanvasPointerLeave);
+    shot.removeEventListener('dblclick', onCanvasDblClick);
+    shot.removeEventListener('click', onCanvasClick);
+    if (preCapturedEditor?.editorId) {
+      const unused = preCapturedEditor;
+      preCapturedEditor = null;
+      void window.stonemarkDesktop?.endReview?.(unused.editorId)?.catch?.(() => undefined);
+    }
     const active = editor;
     editor = null;
     const shouldRestore = canvasOwned;
@@ -731,6 +2805,20 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
       });
     }
   });
-  renderPageTabs(); renderToolbar(); renderEditor(); renderEvidenceStrip(); await renderQueue();
-  if (ctx.isCurrent?.()) await startCapture();
+
+  renderPageTabs();
+  renderContextBadges();
+  renderToolbar();
+  renderEditor();
+  renderEvidenceStrip();
+  if (preCapturedEditor && !requestedDelay) {
+    await startCapture();
+    if (ctx.isCurrent?.()) await renderQueue();
+  } else {
+    await renderQueue();
+    if (ctx.isCurrent?.()) {
+      if (requestedDelay) await triggerDelayedCapture(requestedDelay);
+      else await startCapture();
+    }
+  }
 }
