@@ -1,8 +1,13 @@
 import { h } from '../ui/dom.js';
 import { navigate } from '../ui/router.js';
 import { statusText } from './issue-data.js';
-import { pageLabel } from '../ui/labels.js';
-import { priority, confirmDeleteDrafts, formatDeleteDraftsToast, toast, getDefaultAIHost, hostSelectControl } from '../ui/components.js';
+import { formatRevisionLabel, pageLabel } from '../ui/labels.js';
+import { brandMarkSvg, priority, confirmDeleteDrafts, formatDeleteDraftsToast, toast, getDefaultAIHost, hostSelectControl } from '../ui/components.js';
+import { iconEl } from '../ui/icons.js';
+
+function renderEmptyStoneSvg() {
+  return brandMarkSvg({ className: 'c-stone-sketch-svg c-brand-mark-hero' });
+}
 
 const columns = [
   { label: '待处理', statuses: ['draft', 'returned', 'needsRelocation', 'continuable'] },
@@ -16,6 +21,8 @@ export async function mountBoard(root, params, ctx) {
   const items = [];
   const selected = new Set();
   let loading = true;
+  let hasWorkspace = false;
+  let launchingDemo = false;
   let query = '';
   let filter = '全部状态';
   let owner = '所有负责人';
@@ -39,11 +46,61 @@ export async function mountBoard(root, params, ctx) {
   const host = h('div', { class: 'c-issues' });
   root.replaceChildren(host);
   const head = h('header', { class: 'c-page-head' }, [
-    h('div', { class: 'c-kicker', text: 'ISSUES / 问题看板' }),
-    h('h1', { text: '谁在改、改到哪、要我做什么' }),
-    h('p', { class: 'c-lead', text: '查看问题进度、证据和验收结果。' }),
+    h('h1', { text: '问题看板' }),
+    h('p', { class: 'c-lead', text: '按处理阶段追踪标注问题、冻结证据与人工验收状态。' }),
   ]);
   host.append(head);
+
+  const openLocalFolder = () => {
+    if (typeof window.stonemarkViewBridge?.openProject === 'function') {
+      window.stonemarkViewBridge.openProject();
+      return;
+    }
+    navigate('/import');
+  };
+
+  const launchDemoProject = async (btn) => {
+    if (launchingDemo) return;
+    launchingDemo = true;
+    if (btn) btn.disabled = true;
+    try {
+      if (typeof api?.openDemoProject === 'function') {
+        const opened = await api.openDemoProject();
+        if (opened) {
+          await window.stonemarkViewBridge?.adoptWorkspace?.(opened);
+          window.dispatchEvent(new Event('stonemark:issues-updated'));
+          toast('已打开示例项目');
+          navigate('/workbench');
+          return;
+        }
+      }
+      if (typeof api?.demo === 'function') {
+        const opened = await api.demo('R17');
+        if (opened) await window.stonemarkViewBridge?.adoptWorkspace?.(opened);
+        toast('已打开示例项目');
+        navigate('/workbench');
+        return;
+      }
+      navigate('/projects/templates');
+    } catch {
+      toast('示例项目启动失败，请重试或直接打开本地目录。', { tone: 'error' });
+    } finally {
+      launchingDemo = false;
+      if (btn && btn.isConnected) btn.disabled = false;
+    }
+  };
+
+  const buildNoWorkspaceGuide = () => h('section', { class: 'c-card c-empty-guide-card c-atelier-empty-card c-workspace-empty-card', dataset: { workspaceEmpty: 'board' } }, [
+    h('div', { class: 'c-empty-guide-art c-atelier-empty-art' }, [renderEmptyStoneSvg()]),
+    h('h2', { class: 'c-empty-guide-title', text: '打开项目后查看问题看板' }),
+    h('p', { class: 'c-empty-guide-desc c-muted', text: '选择本地 HTML 原型目录即可按阶段追踪标注、交接 AI 与验收状态，或先体验示例项目。' }),
+    h('div', { class: 'c-empty-guide-actions c-atelier-empty-actions' }, [
+      h('button', { class: 'c-btn c-primary', type: 'button', dataset: { emptyOpenLocal: '' }, onclick: openLocalFolder }, [iconEl('folder'), h('span', { text: '打开本地目录' })]),
+      h('button', { class: 'c-btn', type: 'button', dataset: { emptyLaunchDemo: '' }, disabled: launchingDemo, onclick: (event) => void launchDemoProject(event.currentTarget) }, [iconEl('sparkles'), h('span', { text: '体验示例项目' })]),
+    ]),
+  ]);
+
+  const noWorkspaceHost = h('div', { class: 'c-empty-guide-stage c-atelier-empty-stage c-workspace-empty-stage', hidden: true });
 
   const tools = h('div', { class: 'c-board-tools' });
   const search = h('input', { class: 'c-input', type: 'search', placeholder: '搜索问题或页面', 'aria-label': '搜索问题或页面', oninput: event => { query = event.target.value; page = 0; render(); } });
@@ -51,24 +108,26 @@ export async function mountBoard(root, params, ctx) {
   const ownerFilter = makeSelect('负责人', ['所有负责人', '本机', 'AI'], value => { owner = value; page = 0; render(); });
   const sortFilter = makeSelect('排序方式', ['更新时间', '创建时间'], value => { sortBy = value; render(); });
   const viewToggle = h('div', { class: 'c-viewseg', role: 'group', 'aria-label': '显示方式' });
-  const boardButton = h('button', { type: 'button', text: '看板', 'aria-pressed': 'true', onclick: () => setView('board') });
-  const listButton = h('button', { type: 'button', text: '列表', 'aria-pressed': 'false', onclick: () => setView('list') });
+  const boardButton = h('button', { type: 'button', text: '看板', title: '按阶段分栏查看', 'aria-pressed': 'true', onclick: () => setView('board') });
+  const listButton = h('button', { type: 'button', text: '列表', title: '以表格列表查看', 'aria-pressed': 'false', onclick: () => setView('list') });
   viewToggle.append(boardButton, listButton);
-  const batchButton = h('button', { class: 'c-btn', type: 'button', text: '批量选择', onclick: () => { host.classList.toggle('c-batch', !host.classList.contains('c-batch')); render(); } });
-  const createButton = h('button', { class: 'c-btn c-primary c-board-create', type: 'button', text: '＋ 新建标注', onclick: () => navigate('/workbench/annotate') });
-  tools.append(search, statusFilter, ownerFilter, sortFilter, viewToggle, batchButton, createButton);
-  host.append(tools);
+  const refreshButton = h('button', { class: 'c-iconbtn c-board-refresh-btn', type: 'button', title: '刷新问题状态', 'aria-label': '刷新问题状态', onclick: () => void readAll() }, [iconEl('refresh')]);
+  const batchButtonLabel = h('span', { text: '批量选择' });
+  const batchButton = h('button', { class: 'c-btn', type: 'button', title: '开启或结束批量操作', onclick: () => { host.classList.toggle('c-batch', !host.classList.contains('c-batch')); render(); } }, [iconEl('check'), batchButtonLabel]);
+  const createButton = h('button', { class: 'c-btn c-primary c-board-create', type: 'button', title: '在画布中新建问题标注', onclick: () => navigate('/workbench/annotate') }, [iconEl('plus'), h('span', { text: '新建标注' })]);
+  tools.append(search, statusFilter, ownerFilter, sortFilter, viewToggle, refreshButton, batchButton, createButton);
+  host.append(noWorkspaceHost, tools);
 
   const boardHost = h('div', { class: 'c-board' });
   const listHost = h('div', { class: 'c-lista' });
   const pager = h('div', { class: 'c-pager' });
   const batchbar = h('div', { class: 'c-batchbar', hidden: true });
   const count = h('b', { text: '0' });
-  const passButton = h('button', { class: 'c-btn', type: 'button', text: '批量通过', onclick: () => void passSelected() });
+  const passButton = h('button', { class: 'c-btn', type: 'button', title: '批量通过选中的待验收问题', onclick: () => void passSelected() }, [iconEl('check'), h('span', { text: '批量通过' })]);
   const hostSelect = hostSelectControl({ value: selectedHost, onChange: (next) => { selectedHost = next; } });
-  const handoffButton = h('button', { class: 'c-btn', type: 'button', text: '一起交给 AI', onclick: () => void handoffSelected() });
-  const deleteDraftsButton = h('button', { class: 'c-btn c-danger-subtle', type: 'button', text: '删除草稿', dataset: { batchDeleteDrafts: '' }, onclick: (event) => void deleteSelectedDrafts(event.currentTarget) });
-  const clearButton = h('button', { class: 'c-btn c-ghost', type: 'button', text: '取消', onclick: () => { selected.clear(); host.classList.remove('c-batch'); render(); } });
+  const handoffButton = h('button', { class: 'c-btn', type: 'button', title: '打包选中问题交给 AI 处理', onclick: () => void handoffSelected() }, [iconEl('sparkles'), h('span', { text: '一起交给 AI' })]);
+  const deleteDraftsButton = h('button', { class: 'c-btn c-danger-subtle', type: 'button', dataset: { batchDeleteDrafts: '' }, onclick: (event) => void deleteSelectedDrafts(event.currentTarget) }, [iconEl('trash'), h('span', { text: '删除草稿' })]);
+  const clearButton = h('button', { class: 'c-btn c-ghost', type: 'button', title: '取消批量选择', onclick: () => { selected.clear(); host.classList.remove('c-batch'); render(); } }, [iconEl('close'), h('span', { text: '取消' })]);
   batchbar.append(h('span', {}, ['已选 ', count, ' 条']), passButton, hostSelect, handoffButton, deleteDraftsButton, clearButton);
   host.append(boardHost, listHost, pager, batchbar);
   const statusMessage = h('p', { class: 'c-error', role: 'status', hidden: true });
@@ -113,7 +172,23 @@ export async function mountBoard(root, params, ctx) {
     const ownerLabel = ['unclaimed', 'processing', 'waitingRevision'].includes(item.status) ? 'AI' : '本机';
     const meta = h('div', { class: 'c-m' }, [h('span', { text: itemPageLabel(item) }), h('span', { text: new Date(item.updatedAt).toLocaleDateString('zh-CN') })]);
     const evidenceCount = itemEvidenceCount(item);
-    const details = h('div', { class: 'c-card-details' }, [priority(priorityText, priorityLevel), h('span', { class: 'c-evidence-count', text: evidenceCount > 0 ? `截图 ${evidenceCount}` : '暂无截图' }), h('span', { class: 'c-owner-avatar', title: `负责人：${ownerLabel}`, text: ownerLabel === 'AI' ? 'AI' : '本' })]);
+    const quickCompare = item.status === 'readyForReview'
+      ? h('button', {
+        class: 'c-btn c-sm c-icard-compare',
+        type: 'button',
+        dataset: { cardCompare: item.reviewId },
+        onclick: (event) => {
+          event.stopPropagation();
+          navigate(`/issues/${encodeURIComponent(item.reviewId)}/compare${item.batchId ? `?batch=${encodeURIComponent(item.batchId)}` : ''}`);
+        },
+      }, [iconEl('compare'), h('span', { text: '对比验收' })])
+      : null;
+    const details = h('div', { class: 'c-card-details' }, [
+      priority(priorityText, priorityLevel),
+      h('span', { class: 'c-evidence-count', text: evidenceCount > 0 ? `截图 ${evidenceCount}` : '暂无截图' }),
+      quickCompare,
+      h('span', { class: 'c-owner-avatar', title: `负责人：${ownerLabel}`, text: ownerLabel === 'AI' ? 'AI' : '本' }),
+    ]);
     article.append(checkbox, title, meta, details);
     return article;
   }
@@ -165,6 +240,19 @@ export async function mountBoard(root, params, ctx) {
   }
 
   function render() {
+    if (!loading && !hasWorkspace) {
+      noWorkspaceHost.hidden = false;
+      noWorkspaceHost.replaceChildren(buildNoWorkspaceGuide());
+      tools.hidden = true;
+      boardHost.hidden = true;
+      listHost.hidden = true;
+      pager.hidden = true;
+      batchbar.hidden = true;
+      return;
+    }
+    noWorkspaceHost.hidden = true;
+    noWorkspaceHost.replaceChildren();
+    tools.hidden = false;
     const filtered = filteredItems();
     const totalPages = Math.max(1, Math.ceil(filtered.length / 20));
     if (page >= totalPages) page = totalPages - 1;
@@ -178,8 +266,8 @@ export async function mountBoard(root, params, ctx) {
     else renderList(filtered);
     pager.hidden = view !== 'list';
     pager.replaceChildren(h('span', { text: `第 ${page + 1} / ${totalPages} 页 · 共 ${filtered.length} 条` }));
-    const previous = h('button', { class: 'c-btn c-sm', type: 'button', text: '上一页', disabled: page === 0, onclick: () => { page -= 1; render(); } });
-    const next = h('button', { class: 'c-btn c-sm', type: 'button', text: '下一页', disabled: page + 1 >= totalPages, onclick: () => { page += 1; render(); } });
+    const previous = h('button', { class: 'c-btn c-sm', type: 'button', disabled: page === 0, onclick: () => { page -= 1; render(); } }, [iconEl('chevron-left'), h('span', { text: '上一页' })]);
+    const next = h('button', { class: 'c-btn c-sm', type: 'button', disabled: page + 1 >= totalPages, onclick: () => { page += 1; render(); } }, [h('span', { text: '下一页' }), iconEl('chevron-right')]);
     pager.append(previous, next);
     batchbar.hidden = !host.classList.contains('c-batch');
     count.textContent = String(selected.size);
@@ -189,7 +277,7 @@ export async function mountBoard(root, params, ctx) {
     handoffButton.disabled = !selectedItems.some(item => ['draft', 'returned'].includes(item.status));
     deleteDraftsButton.disabled = selectedDrafts.length === 0;
     deleteDraftsButton.title = selectedDrafts.length === 0 ? '仅待提交草稿可删除' : `删除选中的 ${selectedDrafts.length} 条草稿`;
-    batchButton.textContent = host.classList.contains('c-batch') ? '结束批量选择' : '批量选择';
+    batchButtonLabel.textContent = host.classList.contains('c-batch') ? '结束批量选择' : '批量选择';
   }
 
   function renderSkeleton() {
@@ -217,11 +305,13 @@ export async function mountBoard(root, params, ctx) {
     loading = true;
     const snapshot = window.stonemarkViewBridge?.snapshot?.();
     if (snapshot?.context?.kind !== 'workspace' || !snapshot.workspaceId) {
+      hasWorkspace = false;
       items.length = 0;
       loading = false;
       render();
       return;
     }
+    hasWorkspace = true;
     const nextItems = [];
     let nextOffset = 0;
     try {
@@ -313,7 +403,7 @@ export async function mountBoard(root, params, ctx) {
 
   async function openDrawer(item) {
     const previousFocus = document.activeElement;
-    const dialog = h('dialog', { class: 'c-qd', 'aria-label': '问题快捷查看' });
+    const dialog = h('dialog', { class: 'c-qd c-dialog-unified', 'aria-label': '问题快捷查看' });
     let removeCleanup = () => {};
     const close = () => {
       removeCleanup();
@@ -329,15 +419,22 @@ export async function mountBoard(root, params, ctx) {
     };
     dialog.addEventListener('cancel', event => { event.preventDefault(); close(); });
     dialog.addEventListener('close', close, { once: true });
-    dialog.append(h('header', { class: 'c-qd-h' }, [h('span', { text: statusText[item.status] || '问题' }), h('h2', { text: item.draft.fields.expected })]));
+    const drawerStatusLine = item.reviewRevisionId
+      ? `${statusText[item.status] || '问题'} · ${formatRevisionLabel(item.reviewRevisionId)}`
+      : (statusText[item.status] || '问题');
+    dialog.append(h('header', { class: 'c-qd-h' }, [h('span', { text: drawerStatusLine }), h('h2', { text: item.draft.fields.expected })]));
     const body = h('div', { class: 'c-qd-b' });
     body.append(h('h3', { text: '期望' }), h('p', { text: item.draft.fields.expected }), h('h3', { text: '原来' }), h('p', { text: item.draft.fields.actual || '未提供' }), h('h3', { text: '截图' }));
     const footer = h('footer', { class: 'c-qd-f' });
+    const actionsGroup = h('div', { class: 'c-qd-actions' });
+    const detailUrl = `/issues/${encodeURIComponent(item.reviewId)}${item.batchId ? `?batch=${encodeURIComponent(item.batchId)}` : ''}`;
+    const compareUrl = `/issues/${encodeURIComponent(item.reviewId)}/compare${item.batchId ? `?batch=${encodeURIComponent(item.batchId)}` : ''}`;
+
     if (item.status === 'draft') {
       const deleteBtn = h('button', {
         class: 'c-btn c-ghost c-danger-text c-qd-delete',
         type: 'button',
-        text: '删除草稿',
+        title: '删除草稿',
         dataset: { drawerDeleteDraft: item.reviewId },
         onclick: async (event) => {
           const trigger = event.currentTarget;
@@ -360,11 +457,88 @@ export async function mountBoard(root, params, ctx) {
             toast('删除草稿失败，请稍后重试。', { tone: 'error' });
           }
         },
-      });
+      }, [iconEl('trash'), h('span', { text: '删除草稿' })]);
       footer.append(deleteBtn);
     }
-    const detail = h('button', { class: 'c-btn', type: 'button', text: '打开详情', onclick: () => navigate(`/issues/${encodeURIComponent(item.reviewId)}${item.batchId ? `?batch=${encodeURIComponent(item.batchId)}` : ''}`) });
-    footer.append(h('button', { class: 'c-btn c-ghost', type: 'button', text: '关闭', onclick: close }), detail);
+
+    const closeBtn = h('button', { class: 'c-btn c-ghost', type: 'button', text: '关闭', onclick: close });
+    const detail = h('button', {
+      class: 'c-btn',
+      type: 'button',
+      title: '查看完整问题详情',
+      dataset: { drawerDetail: item.reviewId },
+      onclick: () => {
+        close();
+        navigate(detailUrl);
+      },
+    }, [iconEl('external'), h('span', { text: '查看详情' })]);
+    actionsGroup.append(closeBtn);
+
+    if (item.status === 'draft' || item.status === 'returned') {
+      const locateBtn = h('button', {
+        class: `c-btn c-qd-locate${item.status === 'draft' ? ' c-primary' : ''}`,
+        type: 'button',
+        title: '返回画布定位该问题',
+        dataset: { drawerLocate: item.reviewId },
+        onclick: async () => {
+          locateBtn.disabled = true;
+          try {
+            if (typeof api.locateReviewDraft === 'function') {
+              await api.locateReviewDraft(item.reviewId);
+            }
+            close();
+            navigate('/workbench');
+          } catch {
+            if (locateBtn.isConnected) locateBtn.disabled = false;
+            toast('无法定位到原始画布，可前往详情查看现场。', { tone: 'error' });
+          }
+        },
+      }, [iconEl('locate'), h('span', { text: '去画布定位' })]);
+      actionsGroup.append(detail, locateBtn);
+    } else if (item.status === 'readyForReview') {
+      const compareBtn = h('button', {
+        class: 'c-btn c-qd-compare',
+        type: 'button',
+        title: '进入卷帘对比验收',
+        dataset: { drawerCompare: item.reviewId },
+        onclick: () => {
+          close();
+          navigate(compareUrl);
+        },
+      }, [iconEl('compare'), h('span', { text: '对比验收' })]);
+      const quickPassBtn = h('button', {
+        class: 'c-btn c-primary c-qd-pass',
+        type: 'button',
+        title: '直接通过验收',
+        dataset: { drawerPass: item.reviewId },
+        disabled: !item.reviewRevisionId,
+        onclick: async () => {
+          if (!item.reviewRevisionId) return;
+          quickPassBtn.disabled = true;
+          compareBtn.disabled = true;
+          try {
+            await api.decideFeedbackIssue(item.reviewId, item.reviewRevisionId, 'pass', '人工验收通过', item.batchId);
+            close();
+            await readAll();
+            window.dispatchEvent(new Event('stonemark:issues-updated'));
+            await window.stonemarkReview?.refresh?.();
+            toast('已验收通过');
+          } catch {
+            if (quickPassBtn.isConnected) {
+              quickPassBtn.disabled = false;
+              compareBtn.disabled = false;
+            }
+            showMessage('一键验收未能保存，请刷新状态后重试。');
+            toast('验收未能保存，请稍后重试。', { tone: 'error' });
+          }
+        },
+      }, [iconEl('check'), h('span', { text: '一键验收通过' })]);
+      actionsGroup.append(detail, compareBtn, quickPassBtn);
+    } else {
+      actionsGroup.append(detail);
+    }
+
+    footer.append(actionsGroup);
     dialog.append(body, footer);
     host.append(dialog);
     currentDialog = dialog;

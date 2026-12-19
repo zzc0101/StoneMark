@@ -766,10 +766,17 @@ test('board 视图：卡片不增按钮，批量栏混合选择仅删草稿并�
   await mountBoard(env.root, {}, ctx);
   await tick();
 
-  // Verify NO extra buttons on .c-icard (only title .c-t)
+  // Verify NO delete buttons on .c-icard (only readyForReview cards may show hover compare button)
   for (const card of env.root.querySelectorAll('.c-icard')) {
-    assert.equal(card.querySelectorAll('button').length, 1, '看板卡片不得新增删除按钮');
-    assert.equal(card.querySelector('[data-delete-draft]'), null);
+    const isReady = card.getAttribute('data-review-id') === 'ready-1';
+    const buttons = card.querySelectorAll('button');
+    assert.equal(card.querySelector('[data-delete-draft]'), null, '看板卡片不得新增删除按钮');
+    if (isReady) {
+      assert.equal(buttons.length, 2, '待验收卡片仅包含标题与悬停对比验收微按钮');
+      assert.ok(card.querySelector('[data-card-compare="ready-1"]'), '待验收卡片应露出对比验收微按钮');
+    } else {
+      assert.equal(buttons.length, 1, '非待验收卡片仅保留标题按钮');
+    }
   }
   assert.equal(env.root.querySelectorAll('.c-primary').length, 1, '看板保持唯一主按钮');
 
