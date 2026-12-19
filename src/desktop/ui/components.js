@@ -1,5 +1,5 @@
 import { h, frag } from './dom.js';
-import { icon } from './icons.js';
+import { iconEl } from './icons.js';
 import { translateText } from './i18n.js';
 
 const classes = (base, extra = '') => `${base}${extra ? ` ${extra}` : ''}`;
@@ -16,26 +16,184 @@ export const card = (children, props = {}) => h('section', { ...props, class: cl
 export const empty = (text, action) => h('div', { class: 'c-empty' }, [h('p', { text }), action]);
 export const skeleton = (rows = 3) => h('div', { class: 'c-skeleton', 'aria-label': '正在加载' }, Array.from({ length: rows }, (_, i) => h('i', { class: 'c-sk c-sk-row', 'aria-hidden': 'true', style: { width: `${92 - i * 8}%` } })));
 export function modal(title, children, { onClose, labelId = `c-modal-${Math.random().toString(36).slice(2)}` } = {}) {
-  const close = button(icon('close', '关闭').glyph, { class: 'c-iconbtn', 'aria-label': '关闭', onClick: onClose });
+  const close = button(iconEl('close'), { class: 'c-iconbtn', 'aria-label': '关闭', onClick: onClose });
   return h('div', { class: 'c-modal-mask c-show', role: 'presentation', onClick: (event) => { if (event.target === event.currentTarget) onClose?.(); } },
-    h('section', { class: 'c-modal', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': labelId }, [
+    h('section', { class: 'c-modal c-dialog-unified', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': labelId }, [
       h('div', { class: 'c-mh' }, [h('span', { id: labelId, text: title }), close]),
       h('div', { class: 'c-mb' }, children),
     ]));
 }
-export function toast(text, { duration = 2600, tone = 'info' } = {}) {
+const MAX_VISIBLE_TOASTS = 3;
+function normalizeToastOptions(opts) {
+  if (typeof opts === 'string') {
+    const lower = opts.trim().toLowerCase();
+    const tone = (lower === 'err' || lower === 'error')
+      ? 'error'
+      : (lower === 'ok' || lower === 'success')
+        ? 'success'
+        : (lower === 'warn' || lower === 'warning')
+          ? 'warning'
+          : 'info';
+    return { duration: tone === 'error' ? 4200 : 2800, tone, action: null };
+  }
+  const raw = opts && typeof opts === 'object' ? opts : {};
+  const rawTone = String(raw.tone || 'info').trim().toLowerCase();
+  const tone = (rawTone === 'err' || rawTone === 'error')
+    ? 'error'
+    : (rawTone === 'ok' || rawTone === 'success')
+      ? 'success'
+      : (rawTone === 'warn' || rawTone === 'warning')
+        ? 'warning'
+        : 'info';
+  const duration = Number.isFinite(Number(raw.duration)) && Number(raw.duration) > 0
+    ? Number(raw.duration)
+    : (raw.action ? 4600 : (tone === 'error' ? 4200 : 2800));
+  const action = raw.action && typeof raw.action === 'object' && raw.action.label
+    ? { label: String(raw.action.label), onClick: typeof raw.action.onClick === 'function' ? raw.action.onClick : null, keepOpen: Boolean(raw.action.keepOpen) }
+    : null;
+  return { duration, tone, action };
+}
+export function toast(text, opts = {}) {
+  const { duration, tone, action } = normalizeToastOptions(opts);
   let host = document.querySelector('.c-ui[data-c-ui-overlays]');
-  if (!host) { host = h('div', { class: 'c-ui', dataset: { cUiOverlays: '' }, style: { position: 'fixed', inset: '0', width: '0', height: '0', pointerEvents: 'none', background: 'transparent', zIndex: '120' } }); document.body.append(host); }
-  host.querySelectorAll('.c-toast').forEach((old) => old.remove());
-  const node = h('div', { class: `c-toast${tone === 'error' ? ' c-toast-error' : ''}`, role: tone === 'error' ? 'alert' : 'status', 'aria-live': tone === 'error' ? 'assertive' : 'polite', text: translateText(text) });
-  host.append(node);
-  requestAnimationFrame(() => node.classList.add('c-show'));
-  const timer = setTimeout(() => {
-    node.classList.remove('c-show');
-    const removeTimer = setTimeout(() => node.remove(), 220);
+  if (!host) {
+    host = h('div', {
+      class: 'c-ui',
+      dataset: { cUiOverlays: '' },
+      style: { position: 'fixed', inset: '0', width: '0', height: '0', pointerEvents: 'none', background: 'transparent', zIndex: '120' },
+    });
+    document.body.append(host);
+  }
+  const activeTheme = document.documentElement?.dataset?.theme || document.querySelector('.c-ui:not([data-c-ui-overlays])')?.dataset?.theme;
+  if (activeTheme && host.dataset) host.dataset.theme = activeTheme;
+
+  let stack = host.querySelector('.c-toast-stack');
+  if (!stack) {
+    stack = h('div', { class: 'c-toast-stack', 'aria-live': 'polite', 'aria-relevant': 'additions removals' });
+    host.append(stack);
+  }
+
+  // 超出最大堆叠数时平滑移除最旧条目（新条目 prepend 在前，最旧在末尾）
+  const activeToasts = [...stack.querySelectorAll('.c-toast')].filter((el) => el.dataset?.toastLeaving !== 'true');
+  while (activeToasts.length >= MAX_VISIBLE_TOASTS) {
+    const oldest = activeToasts.pop();
+    if (oldest) {
+      if (typeof oldest.__dismissToast === 'function') oldest.__dismissToast(true);
+      else oldest.remove();
+    }
+  }
+
+  const toneClass = tone === 'error'
+    ? ' c-toast-error'
+    : tone === 'success'
+      ? ' c-toast-success'
+      : tone === 'warning'
+        ? ' c-toast-warning'
+        : '';
+  const translated = translateText(text);
+  const children = [h('span', { class: 'c-toast-msg', text: translated })];
+
+  let dismissTimer = null;
+  let removeTimer = null;
+  let dismissed = false;
+  let paused = false;
+  let remaining = duration;
+  let startedAt = Date.now();
+
+  const clearTimers = () => {
+    if (dismissTimer !== null) { clearTimeout(dismissTimer); dismissTimer = null; }
+    if (removeTimer !== null) { clearTimeout(removeTimer); removeTimer = null; }
+  };
+
+  const node = h('div', {
+    class: `c-toast${toneClass}${action ? ' c-toast-has-action' : ''}`,
+    role: tone === 'error' ? 'alert' : 'status',
+    'aria-live': tone === 'error' ? 'assertive' : 'polite',
+    dataset: { toastTone: tone },
+  }, children);
+
+  const dismiss = (immediate = false) => {
+    if (dismissed) return;
+    dismissed = true;
+    clearTimers();
+    if (node.dataset) node.dataset.toastLeaving = 'true';
+    node.classList?.remove?.('c-show');
+    node.classList?.add?.('c-toast-leaving');
+    if (immediate) {
+      node.remove();
+      return;
+    }
+    removeTimer = setTimeout(() => {
+      removeTimer = null;
+      node.remove();
+    }, 220);
     removeTimer?.unref?.();
-  }, duration);
-  timer?.unref?.();
+  };
+
+  const scheduleDismiss = (ms) => {
+    if (dismissed || paused) return;
+    if (dismissTimer !== null) { clearTimeout(dismissTimer); dismissTimer = null; }
+    startedAt = Date.now();
+    remaining = Math.max(0, ms);
+    dismissTimer = setTimeout(() => {
+      dismissTimer = null;
+      dismiss(false);
+    }, remaining);
+    dismissTimer?.unref?.();
+  };
+
+  const pauseTimer = () => {
+    if (dismissed || paused) return;
+    paused = true;
+    if (dismissTimer !== null) {
+      clearTimeout(dismissTimer);
+      dismissTimer = null;
+      const elapsed = Math.max(0, Date.now() - startedAt);
+      remaining = Math.max(400, remaining - elapsed);
+    }
+    node.classList?.add?.('c-toast-paused');
+  };
+
+  const resumeTimer = () => {
+    if (dismissed || !paused) return;
+    paused = false;
+    node.classList?.remove?.('c-toast-paused');
+    scheduleDismiss(remaining);
+  };
+
+  if (action) {
+    const actionBtn = h('button', {
+      type: 'button',
+      class: 'c-toast-action',
+      text: translateText(action.label),
+      onClick: (event) => {
+        event.stopPropagation();
+        try {
+          action.onClick?.(node, dismiss);
+        } finally {
+          if (!action.keepOpen) dismiss(false);
+        }
+      },
+    });
+    node.append(actionBtn);
+  }
+
+  node.__dismissToast = dismiss;
+  node.addEventListener?.('mouseenter', pauseTimer);
+  node.addEventListener?.('mouseleave', resumeTimer);
+  node.addEventListener?.('focusin', pauseTimer);
+  node.addEventListener?.('focusout', resumeTimer);
+
+  if (typeof stack.prepend === 'function') stack.prepend(node);
+  else stack.append(node);
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(() => {
+      if (!dismissed) node.classList?.add?.('c-show');
+    });
+  } else {
+    node.classList?.add?.('c-show');
+  }
+  scheduleDismiss(duration);
   return node;
 }
 export const timeline = (events = []) => h('div', { class: 'c-tl' }, events.map((event) => h('div', { class: 'c-ev' }, [h('time', { class: 'c-tm', text: event.time || '' }), h('i', { class: 'c-dd', 'aria-hidden': 'true' }), h('span', { class: 'c-txt', text: event.text || '' })])));
@@ -48,7 +206,7 @@ export function promptDialog({ title = '确认操作', description = '', label =
   return new Promise((resolve) => {
     const host = document.querySelector('.c-ui') || document.body;
     const owner = Symbol('prompt-dialog');
-    const dialog = h('dialog', { class: 'c-prompt-dialog', 'aria-label': title });
+    const dialog = h('dialog', { class: 'c-prompt-dialog c-dialog-unified', 'aria-label': title });
     const input = h('input', { class: 'c-input', type: 'text', value: defaultValue, placeholder, autocomplete: 'off' });
     const confirm = button(confirmText, { tone: confirmTone, type: 'submit', disabled: expectedValue !== null && defaultValue !== expectedValue });
     const cancel = button('取消', { onClick: () => finish(null) });
@@ -103,7 +261,7 @@ export function confirmDialog({
     const titleId = `c-confirm-title-${idSeed}`;
     const bodyId = `c-confirm-body-${idSeed}`;
     const dialog = h('dialog', {
-      class: 'c-prompt-dialog c-confirm-dialog',
+      class: 'c-prompt-dialog c-confirm-dialog c-dialog-unified',
       'aria-labelledby': titleId,
       ...(description ? { 'aria-describedby': bodyId } : {}),
       dataset: { confirmDialog: '' },
@@ -182,21 +340,34 @@ const BRAND_STONE_PATHS = [
   { cls: 'c-brand-stone-base', d: 'M17.4 31.4 C20.4 28.8 39.0 24.8 54.6 23.8 C59.4 23.5 62.2 26.4 64.4 31.2 C66.0 34.7 66.0 37.9 63.8 41.3 C61.5 44.8 58.6 46.4 54.0 46.3 L16.2 44.6 C11.6 44.4 10.1 41.1 12.2 37.3 C13.5 34.9 15.4 33.1 17.4 31.4 Z' },
   { cls: 'c-brand-stone-base', d: 'M16.5 47.4 C29.5 47.7 51.5 49.4 64.2 51.4 C68.0 52.0 70.1 54.0 71.8 57.6 C73.8 61.5 74.1 63.6 71.6 66.8 C69.4 69.5 67.2 70.3 62.6 70.4 L12.0 70.6 C6.5 70.6 2.1 66.8 2.0 62.1 C1.9 59.2 3.4 56.5 6.4 53.0 C9.8 49.0 12.4 47.3 16.5 47.4 Z' },
 ];
-export function brandLogo({ href = '#/', ariaLabel = '石标 StoneMark 首页', label = 'StoneMark' } = {}) {
-  const svg = document.createElementNS(SVG_NS, 'svg');
-  svg.setAttribute('class', 'c-brand-mark');
+export function brandMarkSvg({ className = 'c-stone-sketch-svg', ariaLabel = '', role = null } = {}) {
+  const makeSvg = (tag) => (typeof document.createElementNS === 'function' ? document.createElementNS(SVG_NS, tag) : document.createElement(tag));
+  const svg = makeSvg('svg');
+  svg.setAttribute('class', className);
   svg.setAttribute('viewBox', '0 0 76 72');
   svg.setAttribute('fill', 'none');
-  svg.setAttribute('aria-hidden', 'true');
+  if (ariaLabel) {
+    svg.setAttribute('role', role || 'img');
+    svg.setAttribute('aria-label', ariaLabel);
+  } else {
+    svg.setAttribute('aria-hidden', 'true');
+  }
   for (const item of BRAND_STONE_PATHS) {
-    const path = document.createElementNS(SVG_NS, 'path');
+    const path = makeSvg('path');
     path.setAttribute('class', item.cls);
     path.setAttribute('d', item.d);
     svg.append(path);
   }
+  return svg;
+}
+export function brandLogo({ href = '#/', ariaLabel = 'StoneMark 首页', label = 'StoneMark' } = {}) {
+  const svg = brandMarkSvg({ className: 'c-brand-mark' });
+  const titleGroup = h('span', { class: 'c-brand-text' }, [
+    h('span', { class: 'c-brand-wordmark', text: label }),
+  ]);
   return h('a', { class: 'c-brand', href, 'aria-label': ariaLabel, title: ariaLabel }, [
     svg,
-    h('span', { class: 'c-brand-wordmark', text: label }),
+    titleGroup,
   ]);
 }
 export const AI_HOST_OPTIONS = [

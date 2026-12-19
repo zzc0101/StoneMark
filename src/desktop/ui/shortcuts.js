@@ -3,9 +3,26 @@ import { closePalette, openPalette } from './palette.js';
 
 const destinations = { h: '/', w: '/workbench', b: '/board', f: '/flows', p: '/projects', s: '/settings' };
 let pendingG = false;
+let pendingGTimer = null;
 const keysCanvasOwner = Symbol('keyboard-help');
 let keysTrigger = null;
 let keysOpening = false;
+let workbenchKeyHandler = null;
+
+export function registerWorkbenchKeyHandler(handler) {
+  if (typeof handler !== 'function') return () => {};
+  workbenchKeyHandler = handler;
+  return () => {
+    if (workbenchKeyHandler === handler) workbenchKeyHandler = null;
+  };
+}
+
+function isModalOrOverlayOpen() {
+  if (document.querySelector('dialog[open]')) return true;
+  if (document.querySelector('.c-modal-mask.c-show')) return true;
+  if (document.querySelector('.c-cmdk.c-show')) return true;
+  return false;
+}
 
 export async function openKeyboardHelp() {
   const dialog = document.querySelector('#stonemark-keys');
@@ -34,7 +51,11 @@ export function closeKeyboardHelp() {
   return true;
 }
 
-export function installShortcuts() {
+export function installShortcuts(options = {}) {
+  const toggleSidebar = typeof options?.onToggleSidebar === 'function'
+    ? options.onToggleSidebar
+    : () => document.querySelector('[data-sidebar-toggle]')?.click();
+
   document.addEventListener('keydown', (event) => {
     const target = event.target;
     const editing = target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
@@ -58,6 +79,12 @@ export function installShortcuts() {
       }
       return;
     }
+    if (modifier && !event.altKey && !event.shiftKey && !editing && !document.querySelector('dialog[open]') && (event.key === '\\' || event.code === 'Backslash')) {
+      event.preventDefault();
+      event.stopPropagation();
+      toggleSidebar();
+      return;
+    }
     if (modifier && event.shiftKey && event.key.toLowerCase() === 'k') return;
     if (modifier && event.key.toLowerCase() === 'k') {
       event.preventDefault();
@@ -72,19 +99,42 @@ export function installShortcuts() {
       return;
     }
     if (editing || modifier || event.altKey) return;
+    if (isModalOrOverlayOpen()) return;
     if (event.key === '?') {
       void openKeyboardHelp();
       return;
     }
     if (pendingG) {
       pendingG = false;
+      if (pendingGTimer !== null) {
+        clearTimeout(pendingGTimer);
+        pendingGTimer = null;
+      }
       const path = destinations[event.key.toLowerCase()];
-      if (path) navigate(path);
+      if (path) {
+        event.preventDefault();
+        navigate(path);
+      }
       return;
     }
-    if (event.key.toLowerCase() === 'g') {
+    const lowerKey = String(event.key || '').toLowerCase();
+    if (lowerKey === 'g' && !event.shiftKey) {
       pendingG = true;
-      setTimeout(() => { pendingG = false; }, 900);
+      if (pendingGTimer !== null) clearTimeout(pendingGTimer);
+      pendingGTimer = setTimeout(() => {
+        pendingG = false;
+        pendingGTimer = null;
+      }, 900);
+      pendingGTimer?.unref?.();
+      return;
+    }
+    const currentHash = (location.hash.slice(1) || '/').split('?')[0];
+    if (currentHash === '/workbench' && typeof workbenchKeyHandler === 'function' && !event.shiftKey) {
+      const handled = workbenchKeyHandler(lowerKey, event);
+      if (handled) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
     }
   }, true);
 }

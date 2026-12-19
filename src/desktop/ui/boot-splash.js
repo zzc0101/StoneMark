@@ -1,6 +1,6 @@
 export const BOOT_SPLASH_ID = 'stonemark-boot-splash';
 export const BOOT_STATUS_ID = 'stonemark-boot-status';
-export const BOOT_MIN_HOLD_MS = 1250;
+export const BOOT_MIN_HOLD_MS = 750;
 export const BOOT_REDUCED_HOLD_MS = 180;
 export const BOOT_MAX_WAIT_MS = 3000;
 export const BOOT_EXIT_FALLBACK_MS = 500;

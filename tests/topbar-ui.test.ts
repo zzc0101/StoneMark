@@ -39,14 +39,14 @@ const workbenchCss = readFileSync('src/desktop/styles/workbench.css', 'utf8');
 const viewerCss = readFileSync('src/desktop/styles/viewer.css', 'utf8');
 const qualityCss = readFileSync('src/desktop/styles/quality.css', 'utf8');
 
-test('壳层使用可折叠左侧栏替代全局顶栏，并保留分享图标、预留账号与更多入口', () => {
+test('壳层使用可折叠左侧栏替代全局顶栏，保留分享图标、一键主题切换按钮与更多入口，并移除假账号占位', () => {
   assert.doesNotMatch(appSource, /<div class="c-topbar">/u, '壳层不应再渲染旧全局顶栏 .c-topbar');
   const sidebarMatch = appSource.match(/<aside class="c-sidebar" aria-label="主侧栏">[\s\S]*?<\/aside>/u);
   assert.ok(sidebarMatch, '应在 src/desktop/ui/app.js 中找到 <aside class="c-sidebar" aria-label="主侧栏">');
   const sidebarHtml = sidebarMatch[0];
 
-  // 头部 Logo 槽位与折叠切换按钮
-  assert.match(sidebarHtml, /<div class="c-sidebar-head">[\s\S]*?<span data-brand-slot><\/span>[\s\S]*?<button class="c-sidebar-toggle" data-sidebar-toggle type="button" aria-expanded="true" aria-label="收起侧边栏" title="收起侧边栏"><svg class="c-sidebar-toggle-icon"/u);
+  // 头部 Logo 槽位与折叠切换按钮（使用统一 16px SVG 图标库）
+  assert.match(sidebarHtml, /<div class="c-sidebar-head">[\s\S]*?<span data-brand-slot><\/span>[\s\S]*?<button class="c-sidebar-toggle" data-sidebar-toggle type="button" aria-expanded="true" aria-label="收起侧边栏" title="收起侧边栏">\$\{svgIcon\('sidebar-toggle',\s*'c-sidebar-toggle-icon'\)\}<\/button>/u);
 
   // 上部搜索按钮
   assert.match(sidebarHtml, /<div class="c-sidebar-search">[\s\S]*?<button class="c-cmdk-btn c-sidebar-search-btn" data-search type="button"[\s\S]*?<span class="c-sidebar-search-label">搜索<\/span><kbd>\$\{modKey\}K<\/kbd><\/button>/u);
@@ -58,41 +58,139 @@ test('壳层使用可折叠左侧栏替代全局顶栏，并保留分享图标�
   assert.match(appSource, /link\.dataset\.nav\s*=\s*page\.nav/u);
   assert.match(appSource, /if\s*\(page\.key === 'settings'\)\s*secondaryNav\?\.append\(link\)/u);
 
-  // 底部工具行：分享图标 + 预留账号图标 + 更多按钮
+  // 底部工具行：分享图标 + 一键深浅主题切换按钮 + 更多按钮（不再保留假账号占位）
   const utilsMatch = sidebarHtml.match(/<div class="c-sidebar-utils">[\s\S]*?<\/div>/u);
   assert.ok(utilsMatch, '应在侧栏底部找到 .c-sidebar-utils 工具行');
   const utilsHtml = utilsMatch[0];
 
   assert.doesNotMatch(utilsHtml, /class="c-textlink"/u, '分享按钮不应再使用旧 .c-textlink 文本样式');
-  assert.doesNotMatch(utilsHtml, /class="c-avatar"/u, '账号预留入口不应再使用旧 .c-avatar 样式');
+  assert.doesNotMatch(utilsHtml, /class="c-avatar"/u, '侧栏不应再使用旧 .c-avatar 样式');
   assert.doesNotMatch(utilsHtml, />你<\/button>/u, '侧栏不应再渲染“你”头像文字');
+  assert.doesNotMatch(utilsHtml, /c-topbar-account-slot|data-user|aria-disabled="true"/u, '假“账号”占位按钮应已彻底移除');
 
   assert.match(
     utilsHtml,
-    /<button class="c-topbar-icon-btn" data-share type="button" aria-label="分享" title="分享"><svg class="c-topbar-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1\.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2\.3v7\.2"\/><path d="M5\.3 5 8 2\.3 10\.7 5"\/><path d="M3 9v3\.2A1\.8 1\.8 0 0 0 4\.8 14h6\.4a1\.8 1\.8 0 0 0 1\.8-1\.8V9"\/><\/svg><\/button>/u,
+    /<button class="c-topbar-icon-btn" data-share type="button" aria-label="分享" title="分享">\$\{svgIcon\('share',\s*'c-topbar-icon'\)\}<\/button>/u,
   );
   assert.match(
     utilsHtml,
-    /<button class="c-topbar-account-slot" data-user type="button" aria-label="账户设置（当前版本预留，暂未开放用户管理）" aria-disabled="true" title="账号入口（当前版本暂未开放用户管理，预留）"><svg class="c-topbar-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1\.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="5\.5" r="2\.6"\/><path d="M3\.2 13\.4c\.55-2\.3 2\.4-3\.7 4\.8-3\.7s4\.25 1\.4 4\.8 3\.7"\/><\/svg><\/button>/u,
+    /<button class="c-topbar-icon-btn c-theme-toggle-btn" data-theme-toggle type="button" aria-label="切换为深色主题" title="切换为深色主题" aria-pressed="false">\$\{svgIcon\('moon',\s*'c-topbar-icon'\)\}<\/button>/u,
   );
   assert.match(
     utilsHtml,
-    /<button class="c-iconbtn c-sidebar-more-btn" data-more type="button" aria-label="更多" aria-haspopup="menu" aria-expanded="false" title="更多操作">⋯<\/button>/u,
+    /<button class="c-iconbtn c-sidebar-more-btn" data-more type="button" aria-label="更多" aria-haspopup="menu" aria-expanded="false" title="更多操作">\$\{svgIcon\('more',\s*'c-topbar-icon'\)\}<\/button>/u,
+  );
+  assert.match(
+    appSource,
+    /<kbd>\$\{modKey\}\\\\<\/kbd><span data-shortcut-toggle-sidebar>收起或展开侧边栏<\/span>/u,
+    '快捷键帮助弹窗应包含侧边栏折叠快捷键说明',
   );
 });
 
-test('预留账号入口点击弹出 toast 提示且不跳转设置页，分享入口保持弹窗行为，画布桥暴露 syncCanvasBounds', () => {
+test('一键主题切换按钮同步状态与持久化，分享入口保持弹窗行为，画布桥暴露 syncCanvasBounds', () => {
+  assert.doesNotMatch(appSource, /\[data-user\]|暂未开放用户管理/u, '不应残留假账号占位及其“暂未开放”提示');
   assert.match(
     appSource,
-    /\['\[data-user\]',\s*\(\)\s*=>\s*toast\('当前版本暂未开放用户管理，此处为账号入口预留'\)\]/u,
+    /\['\[data-theme-toggle\]',\s*\(\)\s*=>\s*\{[\s\S]*?const next = host\.dataset\.theme === 'dark' \? 'light' : 'dark';[\s\S]*?window\.stonemarkTheme\?\.set\?\.\(next\);[\s\S]*?\}\]/u,
   );
-  assert.doesNotMatch(
-    appSource,
-    /\['\[data-user\]',\s*\(\)\s*=>\s*navigate\('\/settings'\)\]/u,
-  );
+  assert.match(appSource, /localStorage\.setItem\('stonemark-theme',\s*value\)/u);
+  assert.match(appSource, /window\.stonemarkDesktop\?\.setThemePreference\?\.\(value\)/u);
+  assert.match(appSource, /new CustomEvent\('stonemark:theme-changed'/u);
+  assert.match(appSource, /syncThemeToggleBtn\(actual\)/u);
+  assert.match(appSource, /themeToggleBtn\.setAttribute\('aria-pressed',\s*String\(isDark\)\)/u);
+  assert.match(appSource, /themeToggleBtn\.innerHTML\s*=\s*isDark\s*\?\s*THEME_ICON_SUN\s*:\s*THEME_ICON_MOON/u);
+  assert.match(appSource, /installShortcuts\(\{\s*onToggleSidebar:\s*\(\)\s*=>\s*sidebarCtrl\.toggle\(\)\s*\}\)/u);
   assert.match(appSource, /\['\[data-share\]',\s*async\s*\(\)\s*=>\s*\{/u);
   assert.match(appSource, /modal\('本机只读评审分享'/u);
   assert.match(rendererSource, /syncCanvasBounds\(force = false\)/u);
+});
+
+test('Cmd+\\ / Ctrl+\\ 快捷键支持折叠与展开侧边栏，并在输入框聚焦或模态弹窗打开时不误触', async () => {
+  const prevDocument = globalThis.document;
+  const prevHTMLElement = globalThis.HTMLElement;
+  const prevLocation = globalThis.location;
+  const keydownListeners: Array<(event: Record<string, unknown>) => void> = [];
+  let hasOpenDialog = false;
+
+  class FakeHTMLElement {
+    tagName: string;
+    isContentEditable: boolean;
+    constructor(tagName = 'DIV', isContentEditable = false) {
+      this.tagName = tagName;
+      this.isContentEditable = isContentEditable;
+    }
+  }
+
+  globalThis.HTMLElement = FakeHTMLElement as unknown as typeof HTMLElement;
+  globalThis.location = { hash: '#/workbench' } as unknown as Location;
+  globalThis.document = {
+    addEventListener(type: string, fn: (event: Record<string, unknown>) => void) {
+      if (type === 'keydown') keydownListeners.push(fn);
+    },
+    querySelector(selector: string) {
+      if (selector === 'dialog[open]') return hasOpenDialog ? {} : null;
+      return null;
+    },
+  } as unknown as Document;
+
+  try {
+    const { installShortcuts } = (await import(pathToFileURL(path.resolve('src/desktop/ui/shortcuts.js')).href)) as {
+      installShortcuts: (options?: { onToggleSidebar?: () => void }) => void;
+    };
+    let toggleCount = 0;
+    installShortcuts({ onToggleSidebar: () => { toggleCount += 1; } });
+    assert.equal(keydownListeners.length, 1);
+    const dispatchKey = (event: Record<string, unknown>) => {
+      let prevented = false;
+      let stopped = false;
+      keydownListeners[0]!({
+        metaKey: false,
+        ctrlKey: false,
+        altKey: false,
+        shiftKey: false,
+        key: '',
+        code: '',
+        target: new FakeHTMLElement('DIV'),
+        preventDefault() { prevented = true; },
+        stopPropagation() { stopped = true; },
+        ...event,
+      });
+      return { prevented, stopped };
+    };
+
+    // macOS Cmd+\ 触发切换
+    const macHit = dispatchKey({ metaKey: true, key: '\\', code: 'Backslash' });
+    assert.equal(toggleCount, 1);
+    assert.equal(macHit.prevented, true);
+    assert.equal(macHit.stopped, true);
+
+    // Win/Linux Ctrl+\（仅依赖 code）触发切换
+    const winHit = dispatchKey({ ctrlKey: true, key: '¥', code: 'Backslash' });
+    assert.equal(toggleCount, 2);
+    assert.equal(winHit.prevented, true);
+
+    // 输入框、文本域、下拉框、contentEditable 聚焦时不误触
+    for (const target of [
+      new FakeHTMLElement('INPUT'),
+      new FakeHTMLElement('TEXTAREA'),
+      new FakeHTMLElement('SELECT'),
+      new FakeHTMLElement('DIV', true),
+    ]) {
+      const ignored = dispatchKey({ metaKey: true, key: '\\', code: 'Backslash', target });
+      assert.equal(ignored.prevented, false);
+    }
+    assert.equal(toggleCount, 2);
+
+    // 模态弹窗打开时不误触
+    hasOpenDialog = true;
+    const dialogIgnored = dispatchKey({ metaKey: true, key: '\\', code: 'Backslash' });
+    assert.equal(dialogIgnored.prevented, false);
+    assert.equal(toggleCount, 2);
+  } finally {
+    globalThis.document = prevDocument;
+    globalThis.HTMLElement = prevHTMLElement;
+    globalThis.location = prevLocation;
+  }
 });
 
 test('侧栏与全高工作区样式满足浅色、深色、演示隐藏、独立只读视图与无 54px 顶栏偏移约束', () => {

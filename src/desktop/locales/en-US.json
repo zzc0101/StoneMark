@@ -1,6 +1,7 @@
 {
   "settings": {
-    "title": "Settings & Diagnostics",
+    "title": "Settings",
+    "help": "Manage theme, default canvas viewport, AI assistant integration, and local service status.",
     "general": "General",
     "ai": "AI Integration",
     "diagnostics": "Diagnostics",
@@ -45,7 +46,10 @@
     "languageZh": "简体中文",
     "languageEn": "English",
     "statusReady": "Ready",
-    "statusNotReady": "Not Ready"
+    "statusNotReady": "Not Ready",
+    "unsavedChanges": "Unsaved changes",
+    "discardChanges": "Discard",
+    "saveChanges": "Save Changes"
   },
   "quality": {
     "liveReady": "Theme applied: {theme}",
@@ -53,5 +57,121 @@
     "liveSaved": "Settings saved.",
     "errorRetry": "Action failed. Please retry.",
     "empty": "No content yet"
+  },
+  "shell": {
+    "switchToLight": "Switch to Light Theme",
+    "switchToDark": "Switch to Dark Theme",
+    "toggleSidebarShortcut": "Collapse or expand sidebar",
+    "selectProject": "Select Project",
+    "switchProject": "Switch Project",
+    "getStarted": "Get Started",
+    "tryDemoProject": "Try Demo Project",
+    "demoProjectName": "Order Management Demo",
+    "allProjects": "All Projects",
+    "importFolder": "Import Folder…",
+    "noOtherProjects": "No other projects yet",
+    "pendingApprovalTip": "AI task awaiting approval — click to review",
+    "readyForReviewCount": "{count} awaiting verification",
+    "projectBadgeCount": "{count} awaiting verification",
+    "switchedProject": "Switched to \"{name}\"",
+    "openedDemoProject": "Opened \"{name}\"",
+    "globalRecRecording": "REC Recording",
+    "globalRecPaused": "REC Paused",
+    "globalRecStopping": "REC Stopping…",
+    "globalRecReturn": "Return to Recording",
+    "globalRecPause": "Pause",
+    "globalRecResume": "Resume",
+    "globalRecStop": "Stop",
+    "narrowProblemsCount": "Issues ({count})"
+  },
+  "home": {
+    "atelierDesk": "Atelier Desk",
+    "dataInsights": "Data Insights",
+    "emptyTitle": "Start Prototype Review",
+    "emptyLead": "Open a local HTML prototype to annotate feedback, hand off to AI, and verify directly on the canvas.",
+    "continueReview": "Continue Review",
+    "tryDemo": "Try Demo Project",
+    "openLocalFolder": "Open Local Folder",
+    "activeProjects": "Active Projects",
+    "awaitingReview": "Awaiting Review",
+    "aiFixing": "AI Fixing",
+    "awaitingVerification": "Awaiting Your Verification",
+    "compareVerify": "Compare & Verify",
+    "recentProjects": "Recent Projects"
+  },
+  "board": {
+    "title": "Issues",
+    "lead": "Track annotated issues, frozen evidence, and manual verification by stage."
+  },
+  "handoff": {
+    "title": "AI Handoff",
+    "lead": "Package issues and frozen evidence for your coding assistant, track progress, and verify diffs inline."
+  },
+  "projects": {
+    "title": "Projects",
+    "lead": "Link local prototype folders while keeping review records and flows separate from source files."
+  },
+  "flows": {
+    "title": "Interactive Flows",
+    "lead": "Record real user flows and checkpoints, then replay and verify them in isolation.",
+    "recordTitle": "Record Interactive Flow",
+    "recordLead": "Interact directly with the prototype on the canvas to capture steps and checkpoints automatically.",
+    "emptyGuideTitle": "Open a project to manage interactive flows",
+    "emptyGuideDesc": "Choose a local HTML prototype folder to record and replay key paths, or try the demo project."
+  },
+  "issues": {
+    "editDraft": "Edit Draft"
+  },
+  "export": {
+    "title": "Delivery & Export",
+    "lead": "Export standalone offline prototypes or package review bundles and workspace backups.",
+    "paramChangedPending": "Parameters changed, preparing automatic dependency check…",
+    "autoInspecting": "Checking dependencies automatically…",
+    "inspectPassed": "Dependency check passed. Ready to export.",
+    "inspectHasErrors": "Dependency check found issues. Fix them before exporting.",
+    "inspectFailed": "Dependency check failed. Verify the workspace is available and retry."
+  },
+  "workbench": {
+    "laptop": "Laptop",
+    "tablet": "Tablet",
+    "customViewport": "Custom Size…",
+    "swapOrientation": "Swap Width & Height",
+    "applyViewport": "Apply Viewport",
+    "zoomPresets": "Zoom Presets",
+    "locateIssue": "Locate on Canvas",
+    "viewDetail": "View Detail",
+    "onboardingTitle": "First Review Guide",
+    "onboardingStepBrowse": "Browse & zoom the page",
+    "onboardingStepAnnotate": "Switch to Annotate & log 1 issue",
+    "onboardingStepVerify": "Hand off to AI & verify diff",
+    "onboardingDoneTitle": "First review loop complete",
+    "onboardingDoneDesc": "You have completed browsing, annotating, and AI verification.",
+    "onboardingDismiss": "Dismiss onboarding guide",
+    "onboardingGotIt": "Got it",
+    "refreshVersions": "Refresh Versions",
+    "switchVersion": "Switch Prototype Version",
+    "collapseAnnotatePanel": "Collapse annotation panel",
+    "expandAnnotatePanel": "Expand annotation panel",
+    "emptyGuideTitle": "Open a project to start canvas review",
+    "emptyGuideDesc": "Choose a local HTML prototype folder to browse, annotate, and hand off to AI, or try the demo project."
+  },
+  "palette": {
+    "placeholder": "Search pages, projects, issues, or type > / @ / #…",
+    "sectionCommands": "Commands",
+    "sectionProtoPages": "Prototype Pages",
+    "sectionViews": "Views",
+    "sectionIssues": "Issues",
+    "sectionProjects": "Projects",
+    "cmdAnnotate": "Start Annotating",
+    "cmdDelayCapture": "Delayed Capture (3s)",
+    "cmdToggleTheme": "Toggle Light/Dark Theme",
+    "cmdToggleSidebar": "Toggle Sidebar",
+    "cmdDesktopVp": "Desktop Viewport (1440×900)",
+    "cmdMobileVp": "Mobile Viewport (390×844)",
+    "cmdExport": "Export Prototype",
+    "cmdSettings": "Open Settings"
+  },
+  "present": {
+    "edgeHint": "← / → / Space to navigate · Move to bottom edge for controls"
   }
 }

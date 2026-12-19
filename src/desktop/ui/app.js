@@ -24,11 +24,15 @@ import { mountSettings } from '../views/settings.js';
 import { createLocalShareSession } from '../views/viewer.js';
 import { findIssueSources } from '../views/issue-data.js';
 import { h } from './dom.js';
+import { iconEl, svgIcon } from './icons.js';
 import { brandLogo, button, modal, status, toast } from './components.js';
 import { createBootSplashController } from './boot-splash.js';
-import { moduleLabel, pageLabel, scenarioLabel, scenarioValue } from './labels.js';
+import { formatProjectDisplayName, moduleLabel, pageLabel, scenarioLabel, scenarioValue } from './labels.js';
 
 const sections = new Map();
+let currentRouteKey = 'home';
+let onRouteChangedHook = null;
+
 const pageRoutes = [
   { title: '首页', path: '/', key: 'home', nav: 'home' },
   { title: '导入项目', path: '/import', key: 'import', nav: '' },
@@ -51,6 +55,15 @@ const pageRoutes = [
   { title: '设置与诊断', path: '/settings', key: 'settings', nav: 'settings' },
 ];
 
+function formatRecClock(ms) {
+  const totalSec = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
+  const hrs = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  const pad = (n) => String(n).padStart(2, '0');
+  return hrs > 0 ? `${pad(hrs)}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`;
+}
+
 function initializeTheme(host, onThemeChange) {
   let mode = 'system';
   let userChanged = false;
@@ -63,7 +76,12 @@ function initializeTheme(host, onThemeChange) {
     host.style.colorScheme = actual;
     document.documentElement.dataset.theme = actual;
     document.documentElement.style.colorScheme = actual;
-    onThemeChange?.(actual);
+    const overlayHost = document.querySelector('.c-ui[data-c-ui-overlays]');
+    if (overlayHost?.dataset) overlayHost.dataset.theme = actual;
+    onThemeChange?.(actual, mode);
+    try {
+      window.dispatchEvent(new CustomEvent('stonemark:theme-changed', { detail: { theme: actual, preference: mode } }));
+    } catch { /* ignore */ }
   };
   media?.addEventListener?.('change', apply); if (media?.addListener) media.addListener(apply); apply();
   const themeRequest = window.stonemarkDesktop?.getThemePreference?.();
@@ -71,7 +89,14 @@ function initializeTheme(host, onThemeChange) {
     if (!['system', 'light', 'dark'].includes(stored) || userChanged) return;
     mode = stored; try { localStorage.setItem('stonemark-theme', mode); } catch { /* IPC 偏好仍是持久来源。 */ } apply();
   }).catch(() => undefined);
-  window.stonemarkTheme = { set(value) { if (!['system', 'light', 'dark'].includes(value)) return; userChanged = true; mode = value; try { localStorage.setItem('stonemark-theme', value); } catch { /* IPC 偏好仍是持久来源。 */ } apply(); try { const params = new URLSearchParams(location.search || ''); if (params.has('theme')) { params.set('theme', host.dataset.theme); const nextSearch = params.toString(); history.replaceState(history.state, '', `${location.pathname}${nextSearch ? `?${nextSearch}` : ''}${location.hash}`); } } catch { /* ignore */ } const pending = window.stonemarkDesktop?.setThemePreference?.(value); pending?.catch?.(() => undefined); } };
+  window.stonemarkTheme = {
+    get: () => host.dataset.theme || 'light',
+    getPreference: () => mode,
+    toggle() {
+      this.set(host.dataset.theme === 'dark' ? 'light' : 'dark');
+    },
+    set(value) { if (!['system', 'light', 'dark'].includes(value)) return; userChanged = true; mode = value; try { localStorage.setItem('stonemark-theme', value); } catch { /* IPC 偏好仍是持久来源。 */ } apply(); try { const params = new URLSearchParams(location.search || ''); if (params.has('theme')) { params.set('theme', host.dataset.theme); const nextSearch = params.toString(); history.replaceState(history.state, '', `${location.pathname}${nextSearch ? `?${nextSearch}` : ''}${location.hash}`); } } catch { /* ignore */ } const pending = window.stonemarkDesktop?.setThemePreference?.(value); pending?.catch?.(() => undefined); },
+  };
 }
 
 function installNarrowWorkbench(routeCtx) {
@@ -79,20 +104,97 @@ function installNarrowWorkbench(routeCtx) {
   if (!view || view.dataset.qualityReady === 'true') return;
   view.dataset.qualityReady = 'true';
   const right = view.querySelector('.c-wb-right');
+  const left = view.querySelector('.c-wb-left');
   if (!right) return;
+  const drawerOwner = Symbol('narrow-workbench-drawer');
+  let canvasSuspended = false;
+
   const tab = document.createElement('button');
-  tab.type = 'button'; tab.className = 'c-problem-tab'; tab.textContent = '问题';
-  tab.setAttribute('aria-expanded', 'false'); tab.setAttribute('aria-controls', right.id || 'c-workbench-problems');
+  tab.type = 'button';
+  tab.className = 'c-problem-tab';
+  tab.setAttribute('aria-expanded', 'false');
+  tab.setAttribute('aria-controls', right.id || 'c-workbench-problems');
   if (!right.id) right.id = 'c-workbench-problems';
+
+  const syncTabCount = () => {
+    const count = view.querySelectorAll('.c-issue-row').length;
+    const label = isEnglish() ? `Issues (${count})` : `问题 (${count})`;
+    tab.textContent = label;
+    tab.dataset.problemCount = String(count);
+    tab.setAttribute('aria-label', label);
+  };
+
+  const setDrawerOpen = (open) => {
+    const next = Boolean(open);
+    const wasOpen = right.dataset.open === 'true';
+    right.dataset.open = String(next);
+    tab.setAttribute('aria-expanded', String(next));
+    tab.classList.toggle('c-open', next);
+    if (next && !wasOpen) {
+      if (window.stonemarkReviewCanvas?.suspend) {
+        canvasSuspended = true;
+        void Promise.resolve(window.stonemarkReviewCanvas.suspend(drawerOwner)).catch(() => { canvasSuspended = false; });
+      }
+    } else if (!next && wasOpen && canvasSuspended) {
+      canvasSuspended = false;
+      void window.stonemarkReviewCanvas?.restore?.(drawerOwner);
+    }
+  };
+
   const update = () => {
     const narrow = window.innerWidth <= 1280;
     view.classList.toggle('narrow-problems', narrow);
     tab.hidden = !narrow;
-    if (!narrow) { right.dataset.open = 'false'; tab.setAttribute('aria-expanded', 'false'); }
+    if (!narrow) setDrawerOpen(false);
+    syncTabCount();
   };
-  tab.addEventListener('click', () => { const open = right.dataset.open !== 'true'; right.dataset.open = String(open); tab.setAttribute('aria-expanded', String(open)); });
-  view.append(tab); const observer = new ResizeObserver(update); observer.observe(document.documentElement); update();
-  routeCtx?.cleanup?.(() => { observer.disconnect(); tab.remove(); });
+
+  const onOutsidePointerDown = (event) => {
+    if (right.dataset.open !== 'true') return;
+    if (document.querySelector('dialog[open], .c-modal-mask.c-show, .c-cmdk.c-show')) return;
+    const target = event.target;
+    if (right.contains(target) || tab.contains(target)) return;
+    setDrawerOpen(false);
+  };
+
+  const onKeyDown = (event) => {
+    if (event.key !== 'Escape' || right.dataset.open !== 'true') return;
+    if (document.querySelector('dialog[open], .c-modal-mask.c-show, .c-cmdk.c-show')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setDrawerOpen(false);
+    tab.focus?.();
+  };
+
+  tab.addEventListener('click', (event) => {
+    event.stopPropagation();
+    setDrawerOpen(right.dataset.open !== 'true');
+  });
+
+  view.append(tab);
+  const resizeObserver = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(update) : null;
+  resizeObserver?.observe(document.documentElement);
+  const mutationObserver = typeof MutationObserver !== 'undefined' ? new MutationObserver(syncTabCount) : null;
+  if (mutationObserver) {
+    if (left) mutationObserver.observe(left, { childList: true, subtree: true });
+    mutationObserver.observe(right, { childList: true, subtree: true });
+  }
+  const unsubLocale = onLocaleChange(syncTabCount);
+  window.addEventListener('stonemark:issues-updated', syncTabCount);
+  document.addEventListener('pointerdown', onOutsidePointerDown, true);
+  document.addEventListener('keydown', onKeyDown, true);
+  update();
+
+  routeCtx?.cleanup?.(() => {
+    setDrawerOpen(false);
+    resizeObserver?.disconnect();
+    mutationObserver?.disconnect();
+    unsubLocale?.();
+    window.removeEventListener('stonemark:issues-updated', syncTabCount);
+    document.removeEventListener('pointerdown', onOutsidePointerDown, true);
+    document.removeEventListener('keydown', onKeyDown, true);
+    tab.remove();
+  });
 }
 
 function mountShell() {
@@ -110,19 +212,34 @@ function mountShell() {
     <aside class="c-sidebar" aria-label="主侧栏">
       <div class="c-sidebar-head">
         <span data-brand-slot></span>
-        <button class="c-sidebar-toggle" data-sidebar-toggle type="button" aria-expanded="true" aria-label="收起侧边栏" title="收起侧边栏"><svg class="c-sidebar-toggle-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="1.8"/><path d="M6 2.5v11"/></svg></button>
+        <button class="c-sidebar-toggle" data-sidebar-toggle type="button" aria-expanded="true" aria-label="收起侧边栏" title="收起侧边栏">${svgIcon('sidebar-toggle', 'c-sidebar-toggle-icon')}</button>
+      </div>
+      <div class="c-sidebar-project">
+        <button class="c-project-pill" data-project type="button" aria-haspopup="menu" aria-expanded="false" aria-label="切换当前项目" title="未打开项目 · 点击切换或导入项目"><span class="c-project-dot" aria-hidden="true"></span><span class="c-project-name">选择项目</span>${svgIcon('chevron-down', 'c-project-caret')}</button>
       </div>
       <div class="c-sidebar-search">
-        <button class="c-cmdk-btn c-sidebar-search-btn" data-search type="button" aria-label="全局搜索" title="快捷键 ${modKey}K 可全局搜索页面与问题"><svg class="c-cmdk-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.2" cy="7.2" r="4.7"/><path d="m10.8 10.8 2.8 2.8"/></svg><span class="c-sidebar-search-label">搜索</span><kbd>${modKey}K</kbd></button>
+        <button class="c-cmdk-btn c-sidebar-search-btn" data-search type="button" aria-label="全局搜索" title="快捷键 ${modKey}K 可全局搜索页面与问题">${svgIcon('search', 'c-cmdk-icon')}<span class="c-sidebar-search-label">搜索</span><kbd>${modKey}K</kbd></button>
       </div>
       <nav class="c-mainnav c-sidebar-nav" aria-label="主导航"></nav>
       <div class="c-sidebar-foot">
         <nav class="c-mainnav c-sidebar-nav c-sidebar-nav-secondary" aria-label="辅助导航"></nav>
-        <div class="c-sidebar-utils"><button class="c-topbar-icon-btn" data-share type="button" aria-label="分享" title="分享"><svg class="c-topbar-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.3v7.2"/><path d="M5.3 5 8 2.3 10.7 5"/><path d="M3 9v3.2A1.8 1.8 0 0 0 4.8 14h6.4a1.8 1.8 0 0 0 1.8-1.8V9"/></svg></button><button class="c-topbar-account-slot" data-user type="button" aria-label="账户设置（当前版本预留，暂未开放用户管理）" aria-disabled="true" title="账号入口（当前版本暂未开放用户管理，预留）"><svg class="c-topbar-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="5.5" r="2.6"/><path d="M3.2 13.4c.55-2.3 2.4-3.7 4.8-3.7s4.25 1.4 4.8 3.7"/></svg></button><button class="c-iconbtn c-sidebar-more-btn" data-more type="button" aria-label="更多" aria-haspopup="menu" aria-expanded="false" title="更多操作">⋯</button></div>
+        <div class="c-sidebar-utils"><button class="c-topbar-icon-btn" data-share type="button" aria-label="分享" title="分享">${svgIcon('share', 'c-topbar-icon')}</button><button class="c-topbar-icon-btn c-theme-toggle-btn" data-theme-toggle type="button" aria-label="切换为深色主题" title="切换为深色主题" aria-pressed="false">${svgIcon('moon', 'c-topbar-icon')}</button><button class="c-iconbtn c-sidebar-more-btn" data-more type="button" aria-label="更多" aria-haspopup="menu" aria-expanded="false" title="更多操作">${svgIcon('more', 'c-topbar-icon')}</button></div>
       </div>
     </aside>
-    <main class="c-content"><div id="c-view-host"></div></main>
-    <dialog class="c-keys" id="stonemark-keys"><h2>键盘快捷键</h2><p><kbd>${modKey}K</kbd><span>搜索页面与问题</span></p><p><kbd>g h / p / w / b / f / s</kbd><span>切换页面</span></p><p><kbd>${wheelModKey} / + / - / 0</kbd><span>缩放或复位画布</span></p><p><kbd>${modKey}S</kbd><span>保存当前标注</span></p><p><kbd>${quickCaptureKey}</kbd><span>快捷取证</span></p><p><kbd>Esc</kbd><span>关闭浮层或返回</span></p><button class="c-btn" data-close-keys>关闭</button></dialog>
+    <main class="c-content">
+      <div class="c-global-rec-bar" data-global-rec-bar role="region" aria-label="录制状态控制条" hidden>
+        <span class="c-global-rec-indicator"><span class="c-global-rec-dot" aria-hidden="true"></span><strong data-global-rec-label>REC 正在录制</strong></span>
+        <span class="c-global-rec-meta" data-global-rec-meta>00:00 · 0 步</span>
+        <span class="c-grow"></span>
+        <div class="c-global-rec-actions">
+          <button class="c-btn c-sm c-ghost" type="button" data-global-rec-return>返回录制</button>
+          <button class="c-btn c-sm" type="button" data-global-rec-toggle>暂停</button>
+          <button class="c-btn c-sm c-danger-subtle" type="button" data-global-rec-stop>结束</button>
+        </div>
+      </div>
+      <div id="c-view-host"></div>
+    </main>
+    <dialog class="c-keys c-dialog-unified" id="stonemark-keys"><h2>键盘快捷键</h2><p><kbd>${modKey}K</kbd><span>搜索页面与问题</span></p><p><kbd>${modKey}\\</kbd><span data-shortcut-toggle-sidebar>收起或展开侧边栏</span></p><p><kbd>g h / p / w / b / f / s</kbd><span>切换页面</span></p><p><kbd>${wheelModKey} / + / - / 0</kbd><span>缩放或复位画布</span></p><p><kbd>${modKey}S</kbd><span>保存当前标注</span></p><p><kbd>${quickCaptureKey}</kbd><span>快捷取证</span></p><p><kbd>Esc</kbd><span>关闭浮层或返回</span></p><button class="c-btn" data-close-keys>关闭</button></dialog>
   </div>`;
   host.querySelector('[data-brand-slot]')?.replaceWith(brandLogo());
   document.body.append(host);
@@ -146,7 +263,35 @@ function mountShell() {
     const isError = /失败|错误|无效|拦截|无法|不可用|冲突|超时|缺失/u.test(text);
     toast(text, { tone: isError ? 'error' : 'info', duration: isError ? 4200 : 2800 });
   };
-  initializeTheme(host, (actual) => bootSplash.syncTheme(actual));
+  const themeToggleBtn = host.querySelector('[data-theme-toggle]');
+  const shortcutSidebarLabel = host.querySelector('[data-shortcut-toggle-sidebar]');
+  const THEME_ICON_SUN = svgIcon('sun', 'c-topbar-icon');
+  const THEME_ICON_MOON = svgIcon('moon', 'c-topbar-icon');
+  const syncThemeToggleBtn = (actual = host.dataset.theme || 'light') => {
+    if (!themeToggleBtn) return;
+    const isDark = actual === 'dark';
+    const en = isEnglish();
+    const label = isDark
+      ? (en ? 'Switch to Light Theme' : '切换为浅色主题')
+      : (en ? 'Switch to Dark Theme' : '切换为深色主题');
+    themeToggleBtn.setAttribute('aria-label', label);
+    themeToggleBtn.setAttribute('title', label);
+    themeToggleBtn.setAttribute('aria-pressed', String(isDark));
+    themeToggleBtn.dataset.themeState = isDark ? 'dark' : 'light';
+    themeToggleBtn.innerHTML = isDark ? THEME_ICON_SUN : THEME_ICON_MOON;
+  };
+  const syncShellDynamicLabels = () => {
+    syncThemeToggleBtn(host.dataset.theme || 'light');
+    if (shortcutSidebarLabel) {
+      shortcutSidebarLabel.textContent = isEnglish() ? 'Collapse or expand sidebar' : '收起或展开侧边栏';
+    }
+    syncGlobalRecBar();
+    syncApprovalDot();
+  };
+  initializeTheme(host, (actual) => {
+    bootSplash.syncTheme(actual);
+    syncThemeToggleBtn(actual);
+  });
   const appRoot = host.querySelector('.c-app');
   const sidebar = host.querySelector('.c-sidebar');
   const primaryNav = host.querySelector('.c-sidebar-nav:not(.c-sidebar-nav-secondary)');
@@ -155,14 +300,18 @@ function mountShell() {
   const primaryNavKeys = ['home', 'projects', 'workbench', 'board', 'flows', 'delivery'];
   const navLabels = { home: '首页', projects: '项目', workbench: '工作台', board: '问题看板', flows: '流程', delivery: '交付', settings: '设置' };
   const navIcons = {
-    home: '<svg class="c-nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 7.2 8 2.5l5.5 4.7"/><path d="M4 6.2v6.6a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1V6.2"/><path d="M6.6 13.8V9.6h2.8v4.2"/></svg>',
-    projects: '<svg class="c-nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.2 4.5a1.3 1.3 0 0 1 1.3-1.3h2.9l1.3 1.4h4.8a1.3 1.3 0 0 1 1.3 1.3v5.6a1.3 1.3 0 0 1-1.3 1.3H3.5a1.3 1.3 0 0 1-1.3-1.3V4.5Z"/></svg>',
-    workbench: '<svg class="c-nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="1.5"/><path d="M2 6h12M6.2 6v7.5"/></svg>',
-    board: '<svg class="c-nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="3.2" height="10.5" rx="0.9"/><rect x="6.4" y="2.5" width="3.2" height="7.2" rx="0.9"/><rect x="10.8" y="2.5" width="3.2" height="9" rx="0.9"/></svg>',
-    flows: '<svg class="c-nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="4" cy="4" r="1.7"/><circle cx="12" cy="8" r="1.7"/><circle cx="4" cy="12" r="1.7"/><path d="M5.7 4.6 10.3 7.2M5.7 11.4 10.3 8.8"/></svg>',
-    delivery: '<svg class="c-nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.2 13.4 5v6L8 13.8 2.6 11V5L8 2.2Z"/><path d="M2.6 5 8 7.8 13.4 5M8 7.8v6"/></svg>',
-    settings: '<svg class="c-nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/><circle cx="5.5" cy="4.5" r="1.4" fill="var(--surface)"/><circle cx="10.5" cy="8" r="1.4" fill="var(--surface)"/><circle cx="6.8" cy="11.5" r="1.4" fill="var(--surface)"/></svg>',
+    home: svgIcon('home', 'c-nav-icon'),
+    projects: svgIcon('projects', 'c-nav-icon'),
+    workbench: svgIcon('workbench', 'c-nav-icon'),
+    board: svgIcon('board', 'c-nav-icon'),
+    flows: svgIcon('flows', 'c-nav-icon'),
+    delivery: svgIcon('delivery', 'c-nav-icon'),
+    settings: svgIcon('settings', 'c-nav-icon'),
   };
+  let boardBadgeEl = null;
+  let approvalDotEl = null;
+  const pendingApprovalRuns = new Map();
+
   for (const page of pageRoutes) {
     if (!sections.has(page.key)) {
       const section = document.createElement('section');
@@ -179,26 +328,342 @@ function mountShell() {
       link.dataset.nav = page.nav;
       link.title = navLabels[page.nav];
       link.innerHTML = `${navIcons[page.nav] || ''}<span class="c-nav-label">${navLabels[page.nav]}</span>`;
+      if (page.key === 'board') {
+        boardBadgeEl = h('span', { class: 'c-nav-badge', dataset: { navBadge: 'board' }, hidden: true });
+        link.append(boardBadgeEl);
+      }
+      if (page.key === 'workbench') {
+        approvalDotEl = h('span', {
+          class: 'c-nav-approval-dot',
+          dataset: { approvalDot: '' },
+          role: 'button',
+          tabindex: '0',
+          hidden: true,
+          title: '有 AI 任务等待权限确认，点击前往处理',
+          'aria-label': 'AI 待授权，点击前往处理',
+          onClick: (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            const firstBatchId = [...pendingApprovalRuns.values()].find(Boolean) || '';
+            navigate(firstBatchId ? `/handoff?batchId=${encodeURIComponent(firstBatchId)}` : '/handoff');
+          },
+          onKeydown: (event) => {
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault();
+              event.stopPropagation();
+              const firstBatchId = [...pendingApprovalRuns.values()].find(Boolean) || '';
+              navigate(firstBatchId ? `/handoff?batchId=${encodeURIComponent(firstBatchId)}` : '/handoff');
+            }
+          },
+        });
+        link.append(approvalDotEl);
+      }
       if (page.key === 'settings') secondaryNav?.append(link);
       else primaryNav?.append(link);
     }
   }
+
+  // 全局顶部录制微条状态管理
+  const globalRecBar = host.querySelector('[data-global-rec-bar]');
+  const globalRecLabel = host.querySelector('[data-global-rec-label]');
+  const globalRecMeta = host.querySelector('[data-global-rec-meta]');
+  const globalRecReturnBtn = host.querySelector('[data-global-rec-return]');
+  const globalRecToggleBtn = host.querySelector('[data-global-rec-toggle]');
+  const globalRecStopBtn = host.querySelector('[data-global-rec-stop]');
+  let liveRecState = null;
+  let liveRecBaseMs = 0;
+  let liveRecSyncedAt = Date.now();
+  let liveRecTickTimer = null;
+
+  const stopRecTicker = () => {
+    if (liveRecTickTimer !== null) {
+      clearInterval(liveRecTickTimer);
+      liveRecTickTimer = null;
+    }
+  };
+
+  const renderGlobalRecMeta = () => {
+    if (!globalRecMeta || !liveRecState) return;
+    const statusVal = liveRecState.status || 'idle';
+    const elapsed = statusVal === 'recording'
+      ? liveRecBaseMs + Math.max(0, Date.now() - liveRecSyncedAt)
+      : liveRecBaseMs;
+    const steps = liveRecState.flow?.steps?.length || Number(liveRecState.stepCount) || 0;
+    const clock = formatRecClock(elapsed);
+    globalRecMeta.textContent = isEnglish() ? `${clock} · ${steps} steps` : `${clock} · ${steps} 步`;
+  };
+
+  const syncGlobalRecBar = () => {
+    if (!globalRecBar) return;
+    const statusVal = liveRecState?.status || 'idle';
+    const isActive = statusVal === 'recording' || statusVal === 'paused' || statusVal === 'stopping';
+    const shouldShow = isActive && currentRouteKey !== 'record';
+    const wasVisible = !globalRecBar.hidden;
+    globalRecBar.hidden = !shouldShow;
+    globalRecBar.classList.toggle('c-rec-paused', statusVal === 'paused');
+    host.classList.toggle('c-has-global-rec-bar', shouldShow);
+    if (!shouldShow) {
+      stopRecTicker();
+      if (wasVisible) void window.stonemarkViewBridge?.syncCanvasBounds?.(true);
+      return;
+    }
+    const en = isEnglish();
+    if (globalRecLabel) {
+      globalRecLabel.textContent = statusVal === 'paused'
+        ? (en ? 'REC Paused' : 'REC 已暂停')
+        : statusVal === 'stopping'
+          ? (en ? 'REC Stopping…' : 'REC 正在结束…')
+          : (en ? 'REC Recording' : 'REC 正在录制');
+    }
+    if (globalRecReturnBtn) {
+      globalRecReturnBtn.replaceChildren(iconEl('arrow-right'), h('span', { text: en ? 'Return to Recording' : '返回录制' }));
+    }
+    if (globalRecToggleBtn) {
+      const paused = statusVal === 'paused';
+      globalRecToggleBtn.disabled = statusVal === 'stopping';
+      globalRecToggleBtn.replaceChildren(
+        iconEl(paused ? 'play' : 'pause'),
+        h('span', { text: paused ? (en ? 'Resume' : '继续') : (en ? 'Pause' : '暂停') }),
+      );
+    }
+    if (globalRecStopBtn) {
+      globalRecStopBtn.disabled = statusVal === 'stopping';
+      globalRecStopBtn.replaceChildren(iconEl('stop'), h('span', { text: en ? 'Stop' : '结束' }));
+    }
+    renderGlobalRecMeta();
+    if (statusVal === 'recording' && liveRecTickTimer === null) {
+      liveRecTickTimer = setInterval(renderGlobalRecMeta, 500);
+      liveRecTickTimer?.unref?.();
+    } else if (statusVal !== 'recording') {
+      stopRecTicker();
+    }
+    if (!wasVisible) void window.stonemarkViewBridge?.syncCanvasBounds?.(true);
+  };
+
+  const applyRecordingState = (state) => {
+    liveRecState = state || null;
+    liveRecBaseMs = Math.max(0, Number(state?.elapsedMs) || 0);
+    liveRecSyncedAt = Date.now();
+    syncGlobalRecBar();
+  };
+
+  globalRecReturnBtn?.addEventListener('click', () => navigate('/workbench/record'));
+  globalRecToggleBtn?.addEventListener('click', async () => {
+    const statusVal = liveRecState?.status;
+    try {
+      const next = statusVal === 'paused'
+        ? await window.stonemarkDesktop?.resumeRecording?.()
+        : await window.stonemarkDesktop?.pauseRecording?.();
+      if (next) applyRecordingState(next);
+    } catch {
+      toast('录制状态切换失败，请重试。', { tone: 'error' });
+    }
+  });
+  globalRecStopBtn?.addEventListener('click', async () => {
+    try {
+      const next = await window.stonemarkDesktop?.stopRecording?.();
+      if (next) applyRecordingState(next);
+      navigate('/workbench/record');
+    } catch {
+      toast('结束录制失败，请重试。', { tone: 'error' });
+    }
+  });
+
+  if (typeof window.stonemarkDesktop?.recordingState === 'function') {
+    void Promise.resolve(window.stonemarkDesktop.recordingState()).then(applyRecordingState).catch(() => undefined);
+  }
+  window.stonemarkDesktop?.onRecordingState?.(applyRecordingState);
+  window.addEventListener('stonemark:recording-state', (event) => {
+    if (event?.detail !== undefined) applyRecordingState(event.detail);
+  });
+
+  // 侧栏待验收角标 & AI 待授权脉动点
+  const syncApprovalDot = () => {
+    if (!approvalDotEl) return;
+    const count = pendingApprovalRuns.size;
+    approvalDotEl.hidden = count <= 0;
+    sidebar?.classList.toggle('c-has-pending-approval', count > 0);
+    if (count > 0) {
+      const en = isEnglish();
+      const label = en
+        ? `${count} AI task${count === 1 ? '' : 's'} awaiting approval — click to review`
+        : `${count} 个 AI 任务等待权限确认，点击前往处理`;
+      approvalDotEl.setAttribute('title', label);
+      approvalDotEl.setAttribute('aria-label', label);
+    }
+  };
+
+  const setBoardBadge = (count) => {
+    if (!boardBadgeEl) return;
+    const n = Math.max(0, Number(count) || 0);
+    boardBadgeEl.hidden = n <= 0;
+    if (n > 0) {
+      boardBadgeEl.textContent = n > 99 ? '99+' : String(n);
+      const tip = isEnglish() ? `${n} awaiting verification` : `${n} 条待验收`;
+      boardBadgeEl.setAttribute('title', tip);
+      boardBadgeEl.setAttribute('aria-label', tip);
+    } else {
+      boardBadgeEl.textContent = '';
+    }
+  };
+
+  let issueSourceWorkspace = null;
+  let issueSourceRequest = 0;
+  let badgeRefreshSerial = 0;
+  const refreshShellBadges = () => {
+    const workspaceId = issueSourceWorkspace;
+    const serial = ++badgeRefreshSerial;
+    if (!workspaceId) {
+      setBoardBadge(0);
+      pendingApprovalRuns.clear();
+      syncApprovalDot();
+      return;
+    }
+    const api = window.stonemarkDesktop;
+    if (typeof api?.listFeedbackIssues === 'function') {
+      void (async () => {
+        try {
+          let total = 0;
+          let offset = 0;
+          let guard = 0;
+          while (offset !== null && offset !== undefined && guard < 20) {
+            guard += 1;
+            const page = await api.listFeedbackIssues('readyForReview', offset);
+            if (serial !== badgeRefreshSerial || issueSourceWorkspace !== workspaceId) return;
+            const items = Array.isArray(page?.items) ? page.items : [];
+            total += items.length;
+            const next = page?.nextOffset;
+            if (next === null || next === undefined || next <= offset) break;
+            offset = next;
+          }
+          if (serial === badgeRefreshSerial && issueSourceWorkspace === workspaceId) setBoardBadge(total);
+        } catch { /* ignore */ }
+      })();
+    }
+    if (typeof api?.listAIHostRuns === 'function') {
+      void Promise.resolve(api.listAIHostRuns({ offset: 0 })).then((res) => {
+        if (serial !== badgeRefreshSerial || issueSourceWorkspace !== workspaceId) return;
+        pendingApprovalRuns.clear();
+        for (const item of res?.items || []) {
+          const isWaiting = item?.status === 'waitingApproval' || item?.status === 'waiting-approval' || Boolean(item?.approval);
+          if (isWaiting && item?.runId) {
+            pendingApprovalRuns.set(item.runId, item.batchId || '');
+          }
+        }
+        syncApprovalDot();
+      }).catch(() => undefined);
+    }
+  };
+
+  window.stonemarkDesktop?.onAIHostState?.((state) => {
+    const run = state?.run ? { ...state.run, approval: state.approval ?? state.run.approval ?? null } : state;
+    if (!run?.runId) return;
+    const isWaiting = run.status === 'waitingApproval' || run.status === 'waiting-approval' || Boolean(run.approval);
+    if (isWaiting) {
+      pendingApprovalRuns.set(run.runId, run.batchId || '');
+    } else {
+      pendingApprovalRuns.delete(run.runId);
+    }
+    syncApprovalDot();
+  });
+
+  const refreshCurrentViewAfterProjectSwitch = () => {
+    const fallbackByRoute = {
+      issue: '/board',
+      compare: '/board',
+      annotate: '/workbench',
+      record: '/workbench',
+      present: '/workbench',
+      import: '/workbench',
+      share: '/workbench',
+    };
+    const redirected = fallbackByRoute[currentRouteKey];
+    if (redirected) {
+      navigate(redirected);
+      return;
+    }
+    if (currentRouteKey === 'handoff' && /[?&](?:batchId|batch)=/.test(location.hash)) {
+      navigate('/handoff', { replace: true });
+      return;
+    }
+    // 停留在当前页面视角，原地触发路由重新挂载以刷新为新项目数据
+    window.dispatchEvent(new Event('hashchange'));
+  };
+
+  const handleSelectSidebarProject = async (project) => {
+    const wid = project?.workspaceId || project?.id;
+    if (!wid || typeof window.stonemarkDesktop?.openRegistered !== 'function') {
+      navigate('/projects');
+      return;
+    }
+    try {
+      const opened = await window.stonemarkDesktop.openRegistered(wid);
+      await window.stonemarkViewBridge?.adoptWorkspace?.(opened);
+      const rawName = opened?.index?.project?.name || project?.name || '';
+      const name = formatProjectDisplayName(rawName) || (isEnglish() ? 'Project' : '项目');
+      toast(isEnglish() ? `Switched to "${name}"` : `已切换到「${name}」`, { tone: 'success' });
+      window.dispatchEvent(new Event('stonemark:issues-updated'));
+      refreshCurrentViewAfterProjectSwitch();
+    } catch {
+      toast('切换项目失败，请检查项目目录是否可用。', { tone: 'error' });
+    }
+  };
+
+  const handleOpenSidebarDemo = async () => {
+    try {
+      const api = window.stonemarkDesktop;
+      if (typeof api?.openDemoProject === 'function') {
+        const opened = await api.openDemoProject();
+        if (opened) {
+          await window.stonemarkViewBridge?.adoptWorkspace?.(opened);
+          const demoName = formatProjectDisplayName(opened?.index?.project?.name || '订单管理示例');
+          toast(isEnglish() ? `Opened "${demoName}"` : `已打开「${demoName}」`, { tone: 'success' });
+          window.dispatchEvent(new Event('stonemark:issues-updated'));
+          if (currentRouteKey === 'workbench') window.dispatchEvent(new Event('hashchange'));
+          else navigate('/workbench');
+          return;
+        }
+      }
+      if (typeof api?.demo === 'function') {
+        const opened = await api.demo('R17');
+        if (opened) await window.stonemarkViewBridge?.adoptWorkspace?.(opened);
+        toast(isEnglish() ? 'Opened "Order Management Demo"' : '已打开「订单管理示例」', { tone: 'success' });
+        navigate('/workbench');
+        return;
+      }
+      navigate('/projects/templates');
+    } catch {
+      toast('示例项目启动失败，请重试或导入本地目录。', { tone: 'error' });
+    }
+  };
+
   const sidebarCtrl = createSidebarController({
     host,
     appRoot,
     sidebar,
     toggleBtn: host.querySelector('[data-sidebar-toggle]'),
     moreBtn: host.querySelector('[data-more]'),
+    projectBtn: host.querySelector('[data-project]'),
     onNavigate: navigate,
     onOpenKeyboardHelp: openKeyboardHelp,
+    onSelectProject: handleSelectSidebarProject,
+    onOpenDemo: handleOpenSidebarDemo,
   });
+
+  onRouteChangedHook = () => {
+    syncGlobalRecBar();
+    refreshShellBadges();
+  };
+
   let userChangedLocale = false;
   const initialLocale = readInitialLocale();
   setLocale(initialLocale, { persist: false, syncIpc: false });
   applyDocumentLocale(initialLocale);
   const autoTranslator = installDomAutoTranslator(host);
+  syncShellDynamicLabels();
   onLocaleChange(() => {
     sidebarCtrl.refreshLabels?.();
+    syncShellDynamicLabels();
   });
   window.stonemarkLocale = {
     get: () => getLocale(),
@@ -283,7 +748,8 @@ function mountShell() {
           if (workspaceId && typeof window.stonemarkDesktop?.listPublishedReviews === 'function') {
             try { issues = (await window.stonemarkDesktop.listPublishedReviews(workspaceId, { offset: 0 }))?.items || []; } catch { issues = []; }
           }
-          const title = snapshot.project?.name || snapshot.index?.project?.name || '项目只读摘要';
+          const rawTitle = snapshot.project?.name || snapshot.index?.project?.name || '';
+          const title = formatProjectDisplayName(rawTitle) || '项目只读摘要';
           const ttlDays = Number(ttlSelect.value) || 7;
           let token = null;
           if (window.stonemarkDesktop?.createShareSession) {
@@ -319,10 +785,13 @@ function mountShell() {
       host.append(mask);
       void loadSessions();
     }],
-    ['[data-user]', () => toast('当前版本暂未开放用户管理，此处为账号入口预留')],
+    ['[data-theme-toggle]', () => {
+      const next = host.dataset.theme === 'dark' ? 'light' : 'dark';
+      window.stonemarkTheme?.set?.(next);
+    }],
     ['[data-close-keys]', closeKeyboardHelp],
   ]) host.querySelector(selector)?.addEventListener('click', action);
-  installShortcuts();
+  installShortcuts({ onToggleSidebar: () => sidebarCtrl.toggle() });
   window.stonemarkDesktop?.onWorkbenchShortcut?.((action) => {
     if (action === 'palette') openPalette();
     if (action === 'exit-present' && location.hash.startsWith('#/present')) navigate('/workbench');
@@ -357,11 +826,10 @@ function mountShell() {
     bootSplash.markReady('准备就绪');
   }
   const bridge = window.stonemarkViewBridge;
-  let issueSourceWorkspace = null;
-  let issueSourceRequest = 0;
   const refreshPaletteIssues = () => {
     const workspaceId = issueSourceWorkspace;
     const request = ++issueSourceRequest;
+    refreshShellBadges();
     if (!workspaceId) return setSources({ issues: [] });
     void findIssueSources(workspaceId).then((issues) => {
       if (request === issueSourceRequest && issueSourceWorkspace === workspaceId) setSources({ issues });
@@ -369,13 +837,22 @@ function mountShell() {
   };
   window.addEventListener('stonemark:issues-updated', refreshPaletteIssues);
   bridge?.subscribe((snapshot) => {
-    const projects = snapshot.index?.project ? [{ name: snapshot.index.project.name, path: snapshot.directory, active: true }] : [];
+    const hasProject = snapshot.context?.kind === 'workspace' && Boolean(snapshot.workspaceId);
+    const rawProjectName = snapshot.index?.project?.name || snapshot.project?.name || '';
+    const displayName = hasProject ? formatProjectDisplayName(rawProjectName) : '';
+    const projects = hasProject && displayName
+      ? [{ name: displayName, path: snapshot.directory, active: true }]
+      : [];
     setSources({ projects });
-    const projectButton = host.querySelector('[data-project]');
-    if (projectButton) projectButton.textContent = snapshot.index?.project?.name || '选择项目';
-    const workspaceId = snapshot.context?.kind === 'workspace' ? snapshot.workspaceId || null : null;
+    const workspaceId = hasProject ? snapshot.workspaceId : null;
+    sidebarCtrl.setCurrentProject?.({
+      name: hasProject ? rawProjectName : '',
+      workspaceId,
+      hasProject,
+    });
     if (workspaceId !== issueSourceWorkspace) {
       issueSourceWorkspace = workspaceId;
+      refreshShellBadges();
       const request = ++issueSourceRequest;
       if (!workspaceId) setSources({ issues: [] });
       else void findIssueSources(workspaceId).then((issues) => {
@@ -386,10 +863,14 @@ function mountShell() {
 }
 
 function routePage(page, ctx) {
+  currentRouteKey = page.key;
   document.body.classList.toggle('c-standalone-viewer', page.key === 'share');
+  const isCanvasRoute = ['workbench', 'annotate', 'record', 'present'].includes(page.key);
+  document.body.classList.toggle('c-on-canvas-route', isCanvasRoute);
   const uiRoot = document.querySelector('.c-ui');
-  uiRoot?.classList.toggle('c-canvas-route', ['workbench', 'annotate', 'record', 'present'].includes(page.key));
+  uiRoot?.classList.toggle('c-canvas-route', isCanvasRoute);
   uiRoot?.querySelector('.c-content')?.scrollTo?.(0, 0);
+  onRouteChangedHook?.(page);
   const section = sections.get(page.key);
   section.replaceChildren();
   if (!['workbench', 'record', 'present'].includes(page.key)) void window.stonemarkViewBridge?.bindCanvas(null);
@@ -531,4 +1012,3 @@ function registerRoutes() {
 }
 
 mountShell();
-
