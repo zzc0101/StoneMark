@@ -1,2 +1,48 @@
-.c-ui .c-settings>.c-page-head{padding:22px 26px 16px}.c-ui .c-settings>.c-page-head .c-lead{margin-top:4px}.c-ui .c-settings-field[hidden]{display:none}
+.c-ui .c-settings>.c-page-head{padding:20px 26px 20px}.c-ui .c-settings>.c-page-head .c-lead{margin-top:6px}.c-ui .c-settings-field[hidden]{display:none}
 .c-ui .c-settings-head{display:block!important}
+
+/* ============================================================
+   P2：设置页无项目预配提示条与底部平滑滑出「未保存更改」悬浮条
+   ============================================================ */
+.c-ui .c-settings-preconfig-note{
+  display:flex;align-items:center;gap:10px;padding:11px 14px;margin-bottom:14px;
+  border-radius:11px;border:1px solid var(--blue-border);border-left:3px solid var(--home-blue);
+  background:var(--blue-soft);color:var(--ink-2);font-size:12px;line-height:1.55;
+}
+.c-ui[data-theme="dark"] .c-settings-preconfig-note{
+  background:rgba(127,170,194,.14);border-color:rgba(127,170,194,.34);
+  border-left-color:var(--home-blue);color:var(--ink);
+}
+.c-ui .c-settings-dirty-bar{
+  position:fixed;left:50%;bottom:22px;z-index:65;
+  transform:translateX(-50%) translateY(24px);opacity:0;pointer-events:none;
+  display:flex;align-items:center;justify-content:space-between;gap:16px;
+  min-width:min(420px,calc(100vw - 40px));max-width:min(640px,calc(100vw - 32px));
+  padding:10px 14px 10px 16px;border-radius:14px;
+  border:1px solid var(--clay-border);
+  background:rgba(255,253,248,.95);backdrop-filter:blur(12px);
+  color:var(--ink);box-shadow:var(--shadow-lg),var(--card-top-highlight);
+  transition:opacity 200ms cubic-bezier(.22,1,.36,1),transform 200ms cubic-bezier(.22,1,.36,1);
+}
+.c-ui[data-theme="dark"] .c-settings-dirty-bar{
+  background:rgba(27,42,34,.95);border-color:rgba(201,124,85,.46);
+  box-shadow:0 24px 54px -20px rgba(0,0,0,.85),var(--card-top-highlight);
+}
+.c-ui .c-settings-dirty-bar.c-show{
+  opacity:1;pointer-events:auto;transform:translateX(-50%) translateY(0);
+}
+.c-ui .c-settings-dirty-text{
+  display:inline-flex;align-items:center;gap:8px;font-size:13px;font-weight:500;
+  font-variant-numeric:tabular-nums;color:var(--ink);min-width:0;
+}
+.c-ui .c-settings-dirty-text::before{
+  content:"";width:7px;height:7px;border-radius:50%;flex:none;
+  background:var(--clay);box-shadow:0 0 0 3px var(--clay-soft);
+}
+.c-ui .c-settings-dirty-actions{display:inline-flex;align-items:center;gap:8px;flex:none}
+@media(max-width:680px){
+  .c-ui .c-settings-dirty-bar{
+    flex-wrap:wrap;justify-content:center;gap:10px;padding:11px 14px;
+    min-width:calc(100vw - 24px);
+  }
+}
