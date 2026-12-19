@@ -5,7 +5,7 @@ const templateName = (item) => item.name || '未命名模板';
 
 export async function mountProjectsTemplates(root, params = {}, ctx = {}) {
   const page = h('div', { class: 'c-projects-page' });
-  const head = h('header', { class: 'c-page-head' }, [h('div', { class: 'c-kicker', text: 'PROJECTS / 模板' }), h('h1', { text: '项目模板' }), h('p', { class: 'c-lead', text: '模板来自已登记项目的项目清单结构。创建模板只写入 stonemark.project.json，不复制或移动源文件。' })]);
+  const head = h('header', { class: 'c-page-head' }, [h('h1', { text: '项目模板' }), h('p', { class: 'c-lead', text: '模板来自已登记项目的项目清单结构。创建模板只写入 stonemark.project.json，不复制或移动源文件。' })]);
   head.append(h('div', { class: 'c-actions' }, [button('返回项目列表', { onClick: () => navigate('/projects') }), button('回收站', { onClick: () => navigate('/projects/trash') })]));
   page.append(head);
   const content = h('section', { class: 'c-content-block' }); page.append(content); root.replaceChildren(page);

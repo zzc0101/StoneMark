@@ -1,14 +1,15 @@
 import { h, button, card, empty, status, promptDialog } from '../ui/components.js';
+import { iconEl } from '../ui/icons.js';
 import { navigate } from '../ui/router.js';
-import { candidateFileLabel, moduleLabel, pageLabel, scenarioLabel, scenarioValue } from '../ui/labels.js';
+import { candidateFileLabel, formatProjectDisplayName, moduleLabel, pageLabel, scenarioLabel, scenarioValue } from '../ui/labels.js';
 
 function cleanError() { return '工作区服务未完成请求'; }
 function pageStatus(value) { return ({ present: '已登记', missing: '缺失', invalid: '不可用', unsafe: '不安全' })[value] || '待检查'; }
 
 export async function mountProjectsManage(root, params = {}, ctx = {}) {
   const page = h('div', { class: 'c-project-manage' });
-  const head = h('header', { class: 'c-page-head' }, [h('div', { class: 'c-kicker', text: 'PROJECTS / 项目管理' }), h('h1', { text: '项目管理' }), h('p', { class: 'c-lead', text: '查看页面清单、登记候选页面、检查缺失资源并重新定位项目。' })]);
-  head.append(h('div', { class: 'c-actions' }, [button('在画布打开', { tone: 'primary', onClick: () => navigate('/workbench') }), button('模板', { onClick: () => navigate('/projects/templates') }), button('返回项目列表', { onClick: () => navigate('/projects') })])); page.append(head);
+  const head = h('header', { class: 'c-page-head' }, [h('h1', { text: '项目管理' }), h('p', { class: 'c-lead', text: '查看页面清单、登记候选页面、检查缺失资源并重新定位项目。' })]);
+  head.append(h('div', { class: 'c-actions' }, [button([iconEl('arrow-right'), h('span', { text: '在画布打开' })], { tone: 'primary', onClick: () => navigate('/workbench') }), button([iconEl('layers'), h('span', { text: '模板' })], { onClick: () => navigate('/projects/templates') }), button([iconEl('arrow-left'), h('span', { text: '返回项目列表' })], { onClick: () => navigate('/projects') })])); page.append(head);
   const content = h('section', { class: 'c-content-block' }); page.append(content); root.replaceChildren(page);
   content.append(h('div', { class: 'c-loading', text: '正在准备项目索引…' }));
   try {
@@ -25,17 +26,18 @@ export async function mountProjectsManage(root, params = {}, ctx = {}) {
 
 async function renderIndex(content, item, index) {
   const project = index.project || {}; const pages = index.pages || []; const candidates = index.candidates || []; const scenarios = index.scenarios || project.scenarios || [];
-  const rescan = button('重新扫描', { onClick: async (event) => {
+  const rescan = button([iconEl('refresh'), h('span', { text: '重新扫描' })], { title: '重新扫描项目目录中的页面', onClick: async (event) => {
     event.currentTarget.disabled = true;
     try { const next = await window.stonemarkDesktop.projectIndex(item.workspaceId); await renderIndex(content, item, next); }
     catch { window.stonemarkReviewMessage?.('重新扫描失败。请稍后重试。'); }
     finally { event.currentTarget.disabled = false; }
   } });
-  const relocate = button('重新定位', { onClick: async () => {
+  const relocate = button([iconEl('locate'), h('span', { text: '重新定位' })], { title: '重新指定本地原型目录位置', onClick: async () => {
     try { const moved = await window.stonemarkDesktop.relocate(item.workspaceId); if (moved) window.stonemarkViewBridge?.adoptWorkspace?.(moved); }
     catch (error) { window.stonemarkReviewMessage?.(`重新定位失败：${cleanError(error)}。请确认目录仍可访问。`); }
   } });
-  const summary = h('div', { class: 'c-manage-summary' }, [h('div', { class: 'c-manage-name', text: project.name || item.name || '未命名项目' }), h('div', { class: 'c-manage-meta', text: `${project.modules?.length || 0} 个模块 · ${pages.length + candidates.length} 个页面` }), h('div', { class: 'c-manage-actions' }, [rescan, relocate])]);
+  const displayProjectName = formatProjectDisplayName(project.name || item.name || '未命名项目');
+  const summary = h('div', { class: 'c-manage-summary' }, [h('div', { class: 'c-manage-name', text: displayProjectName }), h('div', { class: 'c-manage-meta', text: `${project.modules?.length || 0} 个模块 · ${pages.length + candidates.length} 个页面` }), h('div', { class: 'c-manage-actions' }, [rescan, relocate])]);
   const tree = h('div', { class: 'c-manage-tree' });
   const grouped = new Map((project.modules || []).map((module) => [module.id, { module, pages: [] }]));
   for (const page of pages) grouped.get(page.moduleId)?.pages.push(page);
@@ -48,7 +50,7 @@ async function renderIndex(content, item, index) {
   if (isActiveWorkspace) {
     try { const result = await window.stonemarkDesktop?.getWorkspaceSettings?.(); workspaceSettings = result?.settings || { network: { allowedOrigins: [] } }; settingsVersion = result?.version ?? null; } catch { workspaceSettings = { network: { allowedOrigins: [] } }; }
   }
-  const projectName = h('input', { class: 'c-input', value: project.name || item.name || '未命名项目', 'aria-label': '项目名称', readOnly: true, title: '项目名称来自项目清单 stonemark.project.json' });
+  const projectName = h('input', { class: 'c-input', value: displayProjectName, 'aria-label': '项目名称', readOnly: true, title: '项目名称来自项目清单 stonemark.project.json' });
   const entry = h('select', { class: 'c-input', disabled: !isActiveWorkspace }, [h('option', { value: '', text: '继承项目默认' }), ...pages.map((page) => h('option', { value: page.pageId, text: pageLabel(page, index) }))]);
   entry.value = workspaceSettings.defaultEntryPageId || project.entryPageId || '';
   const viewport = h('select', { class: 'c-input', disabled: !isActiveWorkspace }, [['responsive', '自适应'], ['desktop', '桌面 1440 × 900'], ['mobile', '手机 390 × 844'], ['custom', '自定义']].map(([value, label]) => h('option', { value, text: label })));

@@ -1,4 +1,5 @@
 import { h, button, card, empty, status, brandLogo, toast } from '../ui/components.js';
+import { formatProjectDisplayName } from '../ui/labels.js';
 import { navigate } from '../ui/router.js';
 
 const STORE = 'stonemark.local.share.sessions';
@@ -30,7 +31,7 @@ export async function mountViewer(root, params = {}, ctx = {}) {
 
   const snapshot = window.stonemarkViewBridge?.snapshot?.() || {};
   const summary = session?.summary || session || {};
-  const projectName = summary.title || snapshot.index?.project?.name || snapshot.project?.name || '当前项目';
+  const projectName = formatProjectDisplayName(summary.title || snapshot.index?.project?.name || snapshot.project?.name || '当前项目');
   const valid = Boolean(session && !session.revoked && Number(session.expiresAt) > Date.now());
   const isStandaloneWindow = !window.stonemarkViewBridge?.snapshot?.()?.workspaceId && location.hash.startsWith('#/share/viewer');
 
@@ -69,7 +70,6 @@ export async function mountViewer(root, params = {}, ctx = {}) {
   page.append(
     topbar,
     h('header', { class: 'c-page-head' }, [
-      h('div', { class: 'c-kicker', text: 'SHARE / 只读评审' }),
       h('h1', { text: '只读评审' }),
       h('p', { class: 'c-lead', text: `本机只读评审会话（${expiryText}）。仅当前设备可访问，可随时撤销。` }),
     ]),

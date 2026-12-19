@@ -1,12 +1,13 @@
 import { h, button, empty, card, status, promptDialog } from '../ui/components.js';
+import { formatProjectDisplayName } from '../ui/labels.js';
 import { navigate } from '../ui/router.js';
 
-const displayName = (item) => item.name || '未命名项目';
+const displayName = (item) => formatProjectDisplayName(item.name || '未命名项目');
 const retention = (value) => value ? `删除于 ${new Date(value).toLocaleDateString('zh-CN')}，保留 7 天` : '保留 7 天';
 
 export async function mountProjectsTrash(root, params = {}, ctx = {}) {
   const page = h('div', { class: 'c-trash-page' });
-  const head = h('header', { class: 'c-page-head' }, [h('div', { class: 'c-kicker', text: 'PROJECTS / 回收站' }), h('h1', { text: '回收站' }), h('p', { class: 'c-lead', text: '项目登记会保留 7 天，恢复或永久移除都不会删除源目录。' })]);
+  const head = h('header', { class: 'c-page-head' }, [h('h1', { text: '回收站' }), h('p', { class: 'c-lead', text: '项目登记会保留 7 天，恢复或永久移除都不会删除源目录。' })]);
   head.append(h('div', { class: 'c-actions' }, [button('返回项目列表', { onClick: () => navigate('/projects') }), button('项目模板', { onClick: () => navigate('/projects/templates') })]));
   page.append(head);
   const content = h('section', { class: 'c-content-block' });

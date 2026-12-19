@@ -1,6 +1,8 @@
 import { h } from '../ui/dom.js';
 import { navigate } from '../ui/router.js';
-import { toast } from '../ui/components.js';
+import { brandMarkSvg, toast } from '../ui/components.js';
+import { iconEl } from '../ui/icons.js';
+import { formatPlatformLabel, formatProjectDisplayName, formatRevisionLabel } from '../ui/labels.js';
 import { getLocale, isEnglish, onLocaleChange, t } from '../ui/i18n.js';
 
 export const HOME_VIEW_STORAGE_KEY = 'stonemark-home-view';
@@ -11,6 +13,12 @@ const VALID_VIEWS = new Set(['overview', 'insights']);
 const VALID_RANGES = new Set([7, 14]);
 const HISTOGRAM_BUCKETS = ['<10m', '10-30m', '30-60m', '1-3h', '>3h'];
 const PRIORITY_KEYS = ['high', 'medium', 'low'];
+const STATUS_COLORS = {
+  passed: 'var(--low)',
+  review: 'var(--home-blue)',
+  ai: 'var(--clay)',
+  draft: 'var(--mid)',
+};
 
 let gradientSeed = 0;
 
@@ -115,6 +123,8 @@ function normalizeProjects(rawProjects, fallbackProjects = []) {
         directory: String(item.directory || ''),
         lastOpenedAt: item.lastOpenedAt ? String(item.lastOpenedAt) : null,
         updatedAt: item.updatedAt ? String(item.updatedAt) : null,
+        baselineRevisionId: item.baselineRevisionId ? String(item.baselineRevisionId) : null,
+        latestRevisionId: item.latestRevisionId ? String(item.latestRevisionId) : null,
         draft,
         ai,
         review,
@@ -269,7 +279,9 @@ function shortDayLabel(ymd) {
 }
 
 function svgEl(tag, attrs = {}, children = []) {
-  const node = document.createElementNS(SVG_NS, tag);
+  const node = document.createElementNS
+    ? document.createElementNS(SVG_NS, tag)
+    : document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) {
     if (v === null || v === undefined || v === false) continue;
     if (k === 'text') {
@@ -283,6 +295,49 @@ function svgEl(tag, attrs = {}, children = []) {
     node.append(child);
   }
   return node;
+}
+
+/** 原版 StoneMark 叠石品牌图形（与左上角 Logo 100% 一致） */
+function renderAtelierStoneSketch() {
+  return brandMarkSvg({ className: 'c-stone-sketch-svg c-brand-mark-hero', ariaLabel: 'StoneMark' });
+}
+
+/** 项目封面卡的极简线描原型缩略图 */
+function renderProjectCoverArt(project, index) {
+  const variant = index % 3;
+  const accent = project.review > 0 ? 'var(--clay, #C95B3A)' : 'var(--sage, #4B6E5C)';
+  return svgEl('svg', {
+    class: 'c-atelier-cover-svg',
+    viewBox: '0 0 240 96',
+    fill: 'none',
+    'aria-hidden': 'true',
+  }, [
+    // 浏览器顶栏框架
+    svgEl('rect', { x: '12', y: '10', width: '216', height: '76', rx: '6', stroke: 'currentColor', 'stroke-width': '1.1', opacity: '0.22' }),
+    svgEl('line', { x1: '12', y1: '24', x2: '228', y2: '24', stroke: 'currentColor', 'stroke-width': '1', opacity: '0.16' }),
+    svgEl('circle', { cx: '22', cy: '17', r: '2', fill: 'currentColor', opacity: '0.28' }),
+    svgEl('circle', { cx: '30', cy: '17', r: '2', fill: 'currentColor', opacity: '0.22' }),
+    svgEl('circle', { cx: '38', cy: '17', r: '2', fill: 'currentColor', opacity: '0.16' }),
+    ...(variant === 0
+      ? [
+        svgEl('rect', { x: '22', y: '32', width: '48', height: '44', rx: '3', stroke: 'currentColor', 'stroke-width': '1', opacity: '0.18' }),
+        svgEl('rect', { x: '78', y: '32', width: '138', height: '18', rx: '3', stroke: accent, 'stroke-width': '1.2', opacity: '0.52' }),
+        svgEl('rect', { x: '78', y: '56', width: '64', height: '20', rx: '3', stroke: 'currentColor', 'stroke-width': '1', opacity: '0.2' }),
+        svgEl('rect', { x: '150', y: '56', width: '66', height: '20', rx: '3', stroke: 'currentColor', 'stroke-width': '1', opacity: '0.2' }),
+      ]
+      : variant === 1
+        ? [
+          svgEl('rect', { x: '22', y: '32', width: '116', height: '44', rx: '3', stroke: 'currentColor', 'stroke-width': '1', opacity: '0.18' }),
+          svgEl('rect', { x: '146', y: '32', width: '70', height: '44', rx: '3', stroke: accent, 'stroke-width': '1.2', opacity: '0.52' }),
+          svgEl('line', { x1: '32', y1: '45', x2: '108', y2: '45', stroke: 'currentColor', 'stroke-width': '1.2', opacity: '0.26' }),
+          svgEl('line', { x1: '32', y1: '55', x2: '90', y2: '55', stroke: 'currentColor', 'stroke-width': '1.2', opacity: '0.18' }),
+        ]
+        : [
+          svgEl('rect', { x: '22', y: '32', width: '60', height: '44', rx: '3', stroke: 'currentColor', 'stroke-width': '1', opacity: '0.2' }),
+          svgEl('rect', { x: '90', y: '32', width: '60', height: '44', rx: '3', stroke: accent, 'stroke-width': '1.2', opacity: '0.52' }),
+          svgEl('rect', { x: '158', y: '32', width: '58', height: '44', rx: '3', stroke: 'currentColor', 'stroke-width': '1', opacity: '0.2' }),
+        ]),
+  ]);
 }
 
 function niceUpperBound(maxVal) {
@@ -348,10 +403,10 @@ function renderDonutChart(summary, locale, tooltip, size = 148) {
   const total = summary.issuesTotal;
   const en = isEnglish(locale);
   const parts = [
-    { key: 'passed', label: en ? 'Verified & Passed' : '已通过验收', val: summary.passed, color: 'var(--home-sage)' },
-    { key: 'review', label: en ? 'Awaiting Review' : '待人工验收', val: summary.readyForReview, color: 'var(--clay)' },
-    { key: 'ai', label: en ? 'AI Processing' : 'AI 修复处理中', val: summary.aiProcessing, color: 'var(--home-blue)' },
-    { key: 'draft', label: en ? 'Draft / Returned' : '待提交 / 退回', val: summary.draftOrReturned, color: 'var(--mid)' },
+    { key: 'passed', label: en ? 'Verified & Passed' : '已通过验收', val: summary.passed, color: STATUS_COLORS.passed },
+    { key: 'review', label: en ? 'Awaiting Review' : '待人工验收', val: summary.readyForReview, color: STATUS_COLORS.review },
+    { key: 'ai', label: en ? 'AI Processing' : 'AI 修复处理中', val: summary.aiProcessing, color: STATUS_COLORS.ai },
+    { key: 'draft', label: en ? 'Draft / Returned' : '待提交 / 退回', val: summary.draftOrReturned, color: STATUS_COLORS.draft },
   ];
   const cx = size / 2;
   const cy = size / 2;
@@ -491,7 +546,7 @@ function renderTrendChart(trend14d, range, locale, tooltip, height = 166) {
         y: (y + 3.5).toFixed(1),
         'text-anchor': 'end',
         fill: 'var(--muted)',
-        'font-size': '10.5',
+        'font-size': '11',
         text: String(val),
       }),
     );
@@ -532,7 +587,7 @@ function renderTrendChart(trend14d, range, locale, tooltip, height = 166) {
         y: String(hgt - 6),
         'text-anchor': 'middle',
         fill: 'var(--muted)',
-        'font-size': '10.5',
+        'font-size': '11',
         text: range <= 7 ? dateShort : shortDayLabel(item.date),
       }));
     }
@@ -646,7 +701,7 @@ function renderHistogramChart(closeHistogram, locale, tooltip) {
         y: String(hgt - 6),
         'text-anchor': 'middle',
         fill: 'var(--muted)',
-        'font-size': '10.5',
+        'font-size': '11',
         text: item.bucket,
       }),
     );
@@ -661,10 +716,10 @@ function renderStackedBar(project, maxTotal, locale, tooltip) {
   const safeMax = Math.max(1, maxTotal);
   const widthPct = total > 0 ? Math.max(14, Math.round((total / safeMax) * 100)) : 100;
   const segs = [
-    { key: 'passed', val: project.passed, color: 'var(--home-sage)' },
-    { key: 'review', val: project.review, color: 'var(--clay)' },
-    { key: 'ai', val: project.ai, color: 'var(--home-blue)' },
-    { key: 'draft', val: project.draft, color: 'var(--mid)' },
+    { key: 'passed', val: project.passed, color: STATUS_COLORS.passed },
+    { key: 'review', val: project.review, color: STATUS_COLORS.review },
+    { key: 'ai', val: project.ai, color: STATUS_COLORS.ai },
+    { key: 'draft', val: project.draft, color: STATUS_COLORS.draft },
   ].filter((s) => s.val > 0);
 
   const track = h('div', {
@@ -676,7 +731,7 @@ function renderStackedBar(project, maxTotal, locale, tooltip) {
   })));
 
   tooltip.bind(track, [
-    project.name,
+    formatProjectDisplayName(project.name, locale),
     en
       ? `Passed ${project.passed} · Review ${project.review} · AI ${project.ai} · Draft ${project.draft}`
       : `已通过 ${project.passed} · 待验收 ${project.review} · AI中 ${project.ai} · 待处理 ${project.draft}`,
@@ -773,7 +828,8 @@ function renderServiceBadge(service, locale) {
       ? (en ? 'Local Service Ready' : '本机服务正常')
       : (en ? 'Local Service Not Ready' : '本机服务未就绪');
   const dotClass = loading ? 'c-dot-warn' : ready ? 'c-dot-ok' : 'c-dot-err';
-  const platformText = ready && service?.platform ? ` · ${service.platform}` : '';
+  const formattedPlatform = ready && service?.platform ? formatPlatformLabel(service.platform) : '';
+  const platformText = formattedPlatform ? ` · ${formattedPlatform}` : '';
 
   return h('div', { class: 'c-home-service-bar', dataset: { serviceReady: String(ready) } }, [
     h('div', { class: 'c-home-service-meta' }, [
@@ -783,9 +839,8 @@ function renderServiceBadge(service, locale) {
     h('button', {
       class: 'c-btn c-ghost c-sm',
       type: 'button',
-      text: en ? 'Diagnostics' : '查看诊断',
       onclick: () => navigate('/settings?tab=diagnostics'),
-    }),
+    }, [h('span', { text: en ? 'Diagnostics' : '查看诊断' }), iconEl('arrow-right')]),
   ]);
 }
 
@@ -798,7 +853,7 @@ function renderNoDataTag(locale) {
   });
 }
 
-function renderZeroProjectsBanner(locale) {
+function renderZeroProjectsBanner(locale, onLaunchDemo) {
   const en = isEnglish(locale);
   return h('section', {
     class: 'c-card c-home-empty-banner',
@@ -809,25 +864,23 @@ function renderZeroProjectsBanner(locale) {
       h('span', { class: 'c-home-empty-banner-dot', 'aria-hidden': 'true' }),
       h('span', {
         text: en
-          ? 'No local projects registered yet — charts show 0. Click "Open Project" to start your first review.'
-          : '当前尚未登记本地项目，图表均显示为 0 · 点击「打开项目」开始你的第一次评审',
+          ? 'No local projects registered yet — charts show 0. Open a local folder or try the sample project.'
+          : '当前尚未登记本地项目，图表均显示为 0 · 可打开本地目录或体验示例项目',
       }),
     ]),
     h('div', { class: 'c-home-empty-banner-actions' }, [
       h('button', {
-        class: 'c-btn c-primary c-sm',
-        type: 'button',
-        dataset: { homeBannerOpenProject: '' },
-        text: en ? 'Open Project' : '打开项目',
-        onclick: () => navigate('/import'),
-      }),
-      h('button', {
         class: 'c-btn c-sm',
         type: 'button',
-        dataset: { homeBannerTemplate: '' },
-        text: en ? 'Start from Template' : '从模板开始',
-        onclick: () => navigate('/projects/templates'),
-      }),
+        dataset: { homeBannerOpenProject: '' },
+        onclick: () => navigate('/import'),
+      }, [iconEl('folder'), h('span', { text: en ? 'Open Local Folder' : '打开本地目录' })]),
+      h('button', {
+        class: 'c-btn c-ghost c-sm',
+        type: 'button',
+        dataset: { homeBannerDemo: '' },
+        onclick: (event) => void onLaunchDemo(event.currentTarget),
+      }, [iconEl('sparkles'), h('span', { text: en ? 'Try Demo Project' : '体验示例项目' })]),
     ]),
   ]);
 }
@@ -838,6 +891,7 @@ export async function mountHome(root, _params = {}, ctx = {}) {
   let overview = normalizeGlobalOverview(null, []);
   let serviceStatus = null;
   let loaded = false;
+  let launchingDemo = false;
   let requestSeq = 0;
 
   const page = h('div', { class: 'c-home-page', dataset: { homeView: currentView, homeRange: String(currentRange) } });
@@ -867,6 +921,42 @@ export async function mountHome(root, _params = {}, ctx = {}) {
     }
   };
 
+  const openBuiltInDemo = async (triggerBtn = null) => {
+    if (launchingDemo) return;
+    launchingDemo = true;
+    if (triggerBtn) triggerBtn.disabled = true;
+    try {
+      const api = window.stonemarkDesktop;
+      if (typeof api?.openDemoProject === 'function') {
+        const opened = await api.openDemoProject();
+        if (opened) {
+          await window.stonemarkViewBridge?.adoptWorkspace?.(opened);
+          window.dispatchEvent(new Event('stonemark:issues-updated'));
+          toast(t('已打开示例项目', 'Opened demo project'));
+          navigate('/workbench');
+          return;
+        }
+      }
+      if (typeof api?.demo === 'function') {
+        const opened = await api.demo('R17');
+        if (opened) await window.stonemarkViewBridge?.adoptWorkspace?.(opened);
+        toast(t('已进入内置演示工作台', 'Entered built-in demo workbench'));
+        navigate('/workbench');
+        return;
+      }
+      toast(t('当前环境暂未启用一键演示，已为你跳转到项目模板页。', 'Built-in demo launcher unavailable; opening templates instead.'));
+      navigate('/projects/templates');
+    } catch {
+      toast(
+        t('内置演示项目启动失败，请重试或直接打开本地原型目录。', 'Failed to open built-in demo project. Please retry or open a local folder.'),
+        { tone: 'error' },
+      );
+    } finally {
+      launchingDemo = false;
+      if (triggerBtn && triggerBtn.isConnected) triggerBtn.disabled = false;
+    }
+  };
+
   const resumeLastReview = async () => {
     const activeWorkspaceId = window.stonemarkViewBridge?.snapshot?.()?.workspaceId || null;
     if (activeWorkspaceId) {
@@ -881,13 +971,24 @@ export async function mountHome(root, _params = {}, ctx = {}) {
     navigate('/import');
   };
 
-  const openIssueItem = async (item) => {
+  const openIssueItem = async (item, { compare = false } = {}) => {
     if (!item?.reviewId) {
       navigate('/board');
       return;
     }
     const query = item.batchId ? `?batch=${encodeURIComponent(item.batchId)}` : '';
-    await openProjectAndGo(item.workspaceId, `/issues/${encodeURIComponent(item.reviewId)}${query}`);
+    const path = compare
+      ? `/issues/${encodeURIComponent(item.reviewId)}/compare${query}`
+      : `/issues/${encodeURIComponent(item.reviewId)}${query}`;
+    await openProjectAndGo(item.workspaceId, path);
+  };
+
+  const openLocalProject = () => {
+    if (typeof window.stonemarkViewBridge?.openProject === 'function') {
+      window.stonemarkViewBridge.openProject();
+      return;
+    }
+    navigate('/import');
   };
 
   const renderControlsBar = (locale) => {
@@ -895,7 +996,9 @@ export async function mountHome(root, _params = {}, ctx = {}) {
     const hasProjects = overview.summary.projectsTotal > 0 || overview.projects.length > 0;
     const recentFirst = sortRecentProjects(overview.projects)[0] || null;
     const activeSnapshot = window.stonemarkViewBridge?.snapshot?.() || {};
-    const activeProjectName = activeSnapshot.index?.project?.name || recentFirst?.name || '';
+    const rawActiveName = activeSnapshot.index?.project?.name || recentFirst?.name || '';
+    const activeProjectName = rawActiveName ? formatProjectDisplayName(rawActiveName, locale) : '';
+    const isZeroOverview = !hasProjects && currentView === 'overview';
 
     const viewSwitch = h('div', {
       class: 'c-viewseg c-home-seg',
@@ -909,7 +1012,7 @@ export async function mountHome(root, _params = {}, ctx = {}) {
         class: currentView === 'overview' ? 'c-on' : '',
         'aria-selected': String(currentView === 'overview'),
         dataset: { homeViewBtn: 'overview' },
-        text: en ? 'Overview' : '总览',
+        text: en ? 'Overview' : '概览',
         onclick: () => {
           if (currentView === 'overview') return;
           currentView = writeHomeViewPreference('overview');
@@ -922,7 +1025,7 @@ export async function mountHome(root, _params = {}, ctx = {}) {
         class: currentView === 'insights' ? 'c-on' : '',
         'aria-selected': String(currentView === 'insights'),
         dataset: { homeViewBtn: 'insights' },
-        text: en ? 'Insights' : '洞察',
+        text: en ? 'Dashboard' : '数据看板',
         onclick: () => {
           if (currentView === 'insights') return;
           currentView = writeHomeViewPreference('insights');
@@ -931,81 +1034,100 @@ export async function mountHome(root, _params = {}, ctx = {}) {
       }),
     ]);
 
-    const rangeSwitch = h('div', {
-      class: 'c-viewseg c-home-seg',
-      role: 'group',
-      'aria-label': en ? 'Time Range' : '统计周期',
-      dataset: { homeRangeSwitch: '' },
-    }, [
-      h('button', {
-        type: 'button',
-        class: currentRange === 7 ? 'c-on' : '',
-        'aria-pressed': String(currentRange === 7),
-        dataset: { homeRangeBtn: '7' },
-        text: en ? 'Last 7d' : '近 7 天',
-        onclick: () => {
-          if (currentRange === 7) return;
-          currentRange = writeHomeRangePreference(7);
-          render();
-        },
-      }),
-      h('button', {
-        type: 'button',
-        class: currentRange === 14 ? 'c-on' : '',
-        'aria-pressed': String(currentRange === 14),
-        dataset: { homeRangeBtn: '14' },
-        text: en ? 'Last 14d' : '近 14 天',
-        onclick: () => {
-          if (currentRange === 14) return;
-          currentRange = writeHomeRangePreference(14);
-          render();
-        },
-      }),
-    ]);
+    const rangeSwitch = currentView === 'insights'
+      ? h('div', {
+        class: 'c-viewseg c-home-seg',
+        role: 'group',
+        'aria-label': en ? 'Time Range' : '统计周期',
+        dataset: { homeRangeSwitch: '' },
+      }, [
+        h('button', {
+          type: 'button',
+          class: currentRange === 7 ? 'c-on' : '',
+          'aria-pressed': String(currentRange === 7),
+          dataset: { homeRangeBtn: '7' },
+          text: en ? 'Last 7d' : '近 7 天',
+          onclick: () => {
+            if (currentRange === 7) return;
+            currentRange = writeHomeRangePreference(7);
+            render();
+          },
+        }),
+        h('button', {
+          type: 'button',
+          class: currentRange === 14 ? 'c-on' : '',
+          'aria-pressed': String(currentRange === 14),
+          dataset: { homeRangeBtn: '14' },
+          text: en ? 'Last 14d' : '近 14 天',
+          onclick: () => {
+            if (currentRange === 14) return;
+            currentRange = writeHomeRangePreference(14);
+            render();
+          },
+        }),
+      ])
+      : null;
 
     const greeting = getGreeting(locale);
-    const titleText = currentView === 'insights'
-      ? (en ? `${greeting}, Global Insights` : `${greeting}，全局数据洞察`)
-      : (en ? `${greeting}, Global Review Overview` : `${greeting}，全局评审概览`);
+    const titleText = !hasProjects && currentView === 'overview'
+      ? (en ? 'Start Prototype Review' : '开始原型评审')
+      : currentView === 'insights'
+        ? (en ? `${greeting} · Dashboard` : `${greeting} · 数据看板`)
+        : greeting;
 
+    const projectsCount = overview.summary.projectsTotal || overview.projects.length;
+    const readyCount = overview.summary.readyForReview;
     const leadText = !hasProjects
       ? (en
-        ? 'Open a local HTML prototype folder to start your first cross-project review.'
-        : '打开一个本地 HTML 原型目录，开始你的第一次跨项目评审。')
-      : en
-        ? `Aggregated reviews, AI handoffs, and replay health across ${overview.summary.projectsTotal} project${overview.summary.projectsTotal === 1 ? '' : 's'}${activeProjectName ? ` · Recent: ${activeProjectName}` : ''}`
-        : `汇总本机 ${overview.summary.projectsTotal} 个项目的评审、AI 交付与流程回放数据${activeProjectName ? ` · 最近打开：${activeProjectName}` : ''}`;
+        ? 'Open a local HTML prototype to annotate feedback, hand off to AI, and verify right on the canvas.'
+        : '打开本地 HTML 原型，标注修改意见、交接 AI 并在画布上直接验收。')
+      : readyCount > 0
+        ? (en
+          ? `${projectsCount} project${projectsCount === 1 ? '' : 's'} · ${readyCount} awaiting verification`
+          : `${projectsCount} 个项目 · ${readyCount} 项待你验收`)
+        : (en
+          ? `${projectsCount} project${projectsCount === 1 ? '' : 's'}${activeProjectName ? ` · Last opened: ${activeProjectName}` : ''}`
+          : `${projectsCount} 个项目${activeProjectName ? ` · 最近打开：${activeProjectName}` : ''}`);
 
+    if (isZeroOverview) {
+      return h('header', { class: 'c-page-head c-home-head c-home-head-minimal' }, [
+        h('div', { class: 'c-home-head-main' }, [
+          h('div', { class: 'c-home-head-copy' }, [
+            h('h1', { text: titleText }),
+            h('p', { class: 'c-lead', text: leadText }),
+          ]),
+        ]),
+      ]);
+    }
+
+    // 严格一屏一印：有项目时仅「继续评审」为 c-primary；0 项目洞察视图时仅「打开本地目录」为 c-primary
     const actionButtons = h('div', { class: 'c-home-head-actions' }, [
       hasProjects
         ? h('button', {
           class: 'c-btn c-primary',
           type: 'button',
           dataset: { homeResume: '' },
-          text: en ? 'Resume Last Review' : '继续上次评审',
           onclick: () => void resumeLastReview(),
-        })
+        }, [iconEl('play'), h('span', { text: en ? 'Continue Review' : '继续评审' })])
         : null,
       h('button', {
         class: hasProjects ? 'c-btn' : 'c-btn c-primary',
         type: 'button',
         dataset: { homeOpenProject: '' },
-        text: en ? 'Open Project' : '打开项目',
         onclick: () => navigate('/import'),
-      }),
+      }, [iconEl('folder'), h('span', { text: en ? 'Open Project' : '打开项目' })]),
       h('button', {
-        class: 'c-btn',
+        class: 'c-btn c-ghost',
         type: 'button',
-        dataset: { homeShare: '' },
-        text: en ? 'Share Link' : '分享链接',
-        onclick: () => document.querySelector('[data-share]')?.click(),
-      }),
+        dataset: { homeDemo: '' },
+        disabled: launchingDemo,
+        onclick: (event) => void openBuiltInDemo(event.currentTarget),
+      }, [iconEl('sparkles'), h('span', { text: en ? 'Try Demo Project' : '体验示例项目' })]),
     ]);
 
     return h('header', { class: 'c-page-head c-home-head' }, [
       h('div', { class: 'c-home-head-main' }, [
         h('div', { class: 'c-home-head-copy' }, [
-          h('div', { class: 'c-kicker', text: en ? 'WORKSPACE / GLOBAL HOME' : 'WORKSPACE / 全项目首页' }),
           h('h1', { text: titleText }),
           h('p', { class: 'c-lead', text: leadText }),
         ]),
@@ -1017,19 +1139,234 @@ export async function mountHome(root, _params = {}, ctx = {}) {
     ]);
   };
 
-  const renderOverviewBody = (locale, { showZeroBanner = false } = {}) => {
+  /** 默认视图：聚焦式「案头概览（Atelier Desk）」+ 0 项目叠石品牌空态 */
+  const renderAtelierBody = (locale) => {
+    const en = isEnglish(locale);
+    const s = overview.summary;
+    const hasProjects = s.projectsTotal > 0 || overview.projects.length > 0;
+
+    if (!hasProjects) {
+      const emptyCard = h('section', {
+        class: 'c-card c-atelier-empty-card',
+        dataset: { homeEmpty: 'no-projects' },
+      }, [
+        h('div', { class: 'c-atelier-empty-art' }, [renderAtelierStoneSketch()]),
+        h('h2', { text: en ? 'Open your first local prototype' : '从本地 HTML 原型开始' }),
+        h('p', {
+          class: 'c-muted',
+          text: en
+            ? 'Choose any local HTML prototype folder to annotate feedback, hand off to AI, and compare visual revisions — or explore with the sample project.'
+            : '选择任意本地 HTML 原型目录即可定位标注、交接 AI 修复并就地对比验收，也可以先体验内置示例项目。',
+        }),
+        h('div', { class: 'c-atelier-empty-actions' }, [
+          h('button', {
+            class: 'c-btn c-primary',
+            type: 'button',
+            dataset: { homeEmptyOpen: '' },
+            onclick: openLocalProject,
+          }, [iconEl('folder'), h('span', { text: en ? 'Open Local Folder' : '打开本地目录' })]),
+          h('button', {
+            class: 'c-btn',
+            type: 'button',
+            dataset: { homeDemoLaunch: '' },
+            disabled: launchingDemo,
+            onclick: (event) => void openBuiltInDemo(event.currentTarget),
+          }, [iconEl('sparkles'), h('span', { text: en ? 'Try Demo Project' : '体验示例项目' })]),
+        ]),
+        h('div', { class: 'c-atelier-empty-foot' }, [renderServiceBadge(serviceStatus, locale)]),
+      ]);
+
+      return h('div', { class: 'c-home-stack c-atelier-empty-stage', dataset: { homePanel: 'overview' } }, [emptyCard]);
+    }
+
+    // 1. 纤细横向 3 项等宽数字脉动条
+    const activeCount = Math.max(s.projectsActive7d, overview.projects.length > 0 ? Math.min(s.projectsTotal, s.projectsActive7d) : 0);
+    const pulseBar = h('div', { class: 'c-atelier-pulse', dataset: { homePulse: '' } }, [
+      h('button', {
+        type: 'button',
+        class: 'c-atelier-pulse-item',
+        onclick: () => navigate('/projects'),
+      }, [
+        h('span', { class: 'c-atelier-pulse-label', text: en ? 'Active Projects' : '活跃项目' }),
+        h('strong', { class: 'c-tabular-nums', text: String(activeCount) }),
+      ]),
+      h('span', { class: 'c-atelier-pulse-sep', 'aria-hidden': 'true', text: '·' }),
+      h('button', {
+        type: 'button',
+        class: 'c-atelier-pulse-item',
+        dataset: { homeReviewKpi: '' },
+        onclick: () => {
+          const first = overview.reviewQueue[0];
+          if (first) void openIssueItem(first, { compare: true });
+          else navigate('/board');
+        },
+      }, [
+        h('span', { class: 'c-atelier-pulse-label', text: en ? 'Awaiting Review' : '待你验收' }),
+        h('strong', { class: `c-tabular-nums${s.readyForReview > 0 ? ' c-kpi-clay' : ''}`, text: String(s.readyForReview) }),
+      ]),
+      h('span', { class: 'c-atelier-pulse-sep', 'aria-hidden': 'true', text: '·' }),
+      h('button', {
+        type: 'button',
+        class: 'c-atelier-pulse-item',
+        onclick: () => navigate('/handoff'),
+      }, [
+        h('span', { class: 'c-atelier-pulse-label', text: en ? 'AI Fixing' : 'AI 修复中' }),
+        h('strong', { class: 'c-tabular-nums', text: String(s.aiProcessing) }),
+      ]),
+    ]);
+
+    // 2. 左栏 62%：「最近项目」视觉封面大卡网格
+    const recentProjects = sortRecentProjects(overview.projects).slice(0, 6);
+    const projectCards = recentProjects.map((project, index) => {
+      const total = project.draft + project.ai + project.review + project.passed;
+      const pct = total > 0 ? Math.round((project.passed / total) * 100) : 0;
+      const displayName = formatProjectDisplayName(project.name, locale);
+      const revId = project.baselineRevisionId || project.latestRevisionId;
+      const revBadgeText = revId
+        ? formatRevisionLabel(revId, { isBaseline: Boolean(project.baselineRevisionId), short: true, locale })
+        : (project.flowsTotal > 0
+          ? (en ? `${project.flowsPass}/${project.flowsTotal} flows` : `流程 ${project.flowsPass}/${project.flowsTotal}`)
+          : (en ? 'Local' : '本机原型'));
+      const openCount = project.draft + project.ai + project.review;
+
+      return h('button', {
+        type: 'button',
+        class: 'c-atelier-project-card',
+        dataset: { openProject: project.workspaceId },
+        onclick: () => void openProjectAndGo(project.workspaceId, '/workbench'),
+      }, [
+        h('div', { class: 'c-atelier-card-cover' }, [
+          renderProjectCoverArt(project, index),
+          h('span', { class: 'c-atelier-rev-badge c-tabular-nums', text: revBadgeText }),
+          project.review > 0
+            ? h('span', {
+              class: 'c-atelier-review-pill c-tabular-nums',
+              text: en ? `${project.review} to verify` : `${project.review} 待验收`,
+            })
+            : null,
+        ]),
+        h('div', { class: 'c-atelier-card-body' }, [
+          h('div', { class: 'c-atelier-card-head' }, [
+            h('strong', { text: displayName }),
+            h('span', { class: 'c-muted c-tabular-nums', text: formatRelativeTime(project.lastOpenedAt || project.updatedAt, locale) }),
+          ]),
+          h('div', { class: 'c-atelier-progress', role: 'progressbar', 'aria-valuenow': String(pct), 'aria-valuemin': '0', 'aria-valuemax': '100' }, [
+            h('div', { class: 'c-atelier-progress-fill', style: { width: `${pct}%` } }),
+          ]),
+          h('div', { class: 'c-atelier-card-meta c-tabular-nums' }, [
+            h('span', {
+              text: en
+                ? `Passed ${project.passed}/${total}`
+                : `已通过 ${project.passed}/${total}`,
+            }),
+            h('span', {
+              class: project.highOpen > 0 ? 'c-kpi-high' : 'c-muted',
+              text: project.highOpen > 0
+                ? (en ? `${project.highOpen} high` : `高优 ${project.highOpen}`)
+                : (en ? `${openCount} open` : `待处理 ${openCount}`),
+            }),
+          ]),
+        ]),
+      ]);
+    });
+
+    const projectsPane = h('section', { class: 'c-atelier-projects', dataset: { homeRecentProjects: '' } }, [
+      h('div', { class: 'c-atelier-section-head' }, [
+        h('div', {}, [
+          h('h2', { text: en ? 'Recent Projects' : '最近项目' }),
+          h('p', { class: 'c-sub', text: en ? 'Click a cover card to jump directly into its workbench' : '点击封面卡片直接进入该项目工作台' }),
+        ]),
+        h('button', {
+          class: 'c-btn c-link c-sm',
+          type: 'button',
+          onclick: () => navigate('/projects'),
+        }, [h('span', { text: en ? 'All Projects' : '全部项目' }), iconEl('arrow-right')]),
+      ]),
+      h('div', { class: 'c-atelier-card-grid' }, projectCards),
+    ]);
+
+    // 3. 右栏 38%：「待你人工验收」焦点行动队列
+    const queueItems = overview.reviewQueue.slice(0, 6);
+    const queuePane = h('section', { class: 'c-card c-atelier-queue', dataset: { homeReviewQueue: '' } }, [
+      h('div', { class: 'c-home-card-head' }, [
+        h('div', {}, [
+          h('h2', {
+            text: en
+              ? `Awaiting Your Verification (${s.readyForReview})`
+              : `待你人工验收（${s.readyForReview}）`,
+          }),
+          h('p', { class: 'c-sub', text: en ? 'Verify AI fixes side-by-side or with swipe compare' : 'AI 已回报修复，点击直达对比验收' }),
+        ]),
+        h('button', {
+          class: 'c-btn c-link c-sm',
+          type: 'button',
+          onclick: () => navigate('/board'),
+        }, [h('span', { text: en ? 'Board' : '看板' }), iconEl('arrow-right')]),
+      ]),
+      queueItems.length
+        ? h('div', { class: 'c-atelier-queue-list' }, queueItems.map((item) => {
+          const meta = priorityMeta(item.priority, locale);
+          return h('div', {
+            class: 'c-atelier-queue-item',
+            dataset: { reviewId: item.reviewId, workspaceId: item.workspaceId },
+          }, [
+            h('span', { class: 'c-atelier-queue-dot', 'aria-hidden': 'true' }),
+            h('div', { class: 'c-atelier-queue-copy' }, [
+              h('div', { class: 'c-home-queue-title-line' }, [
+                h('span', { class: `c-pri c-${meta.tone[0]}`, text: meta.short }),
+                h('strong', { text: item.title }),
+              ]),
+              h('small', {
+                class: 'c-muted c-tabular-nums',
+                text: `${formatProjectDisplayName(item.projectName, locale)} · ${formatRelativeTime(item.updatedAt, locale)}`,
+              }),
+            ]),
+            h('button', {
+              class: 'c-btn c-sm',
+              type: 'button',
+              dataset: { openIssue: item.reviewId },
+              onclick: () => void openIssueItem(item, { compare: true }),
+            }, [iconEl('compare'), h('span', { text: en ? 'Compare & Verify' : '对比验收' })]),
+          ]);
+        }))
+        : h('div', { class: 'c-atelier-queue-empty' }, [
+          iconEl('check'),
+          h('strong', { text: en ? 'All caught up' : '当前无待验收问题' }),
+          h('p', {
+            class: 'c-muted',
+            text: en
+              ? 'Issues reported back by AI will surface here for quick visual sign-off.'
+              : 'AI 回报修复后，待你确认的问题会集中出现在这里。',
+          }),
+        ]),
+      h('div', { class: 'c-home-recent-foot' }, [renderServiceBadge(serviceStatus, locale)]),
+    ]);
+
+    const mainGrid = h('div', { class: 'c-atelier-grid' }, [projectsPane, queuePane]);
+
+    return h('div', { class: 'c-home-stack', dataset: { homePanel: 'overview' } }, [
+      pulseBar,
+      mainGrid,
+    ]);
+  };
+
+  /** 「数据洞察」Tab：完整保留原 4-KPI + 环形图 + 7/14 天趋势 + 项目进度条 + 流程健康度 + 28 天热力图 + 耗时直方图 + 优先级收敛 */
+  const renderInsightsBody = (locale, { showZeroBanner = false } = {}) => {
     const en = isEnglish(locale);
     const s = overview.summary;
     const hasProjects = s.projectsTotal > 0 || overview.projects.length > 0;
     const hasIssues = s.issuesTotal > 0;
     const passRate = hasIssues ? Math.round((s.passed / s.issuesTotal) * 100) : 0;
+    const flowRate = s.flowsTotal > 0 ? Math.round((s.flowsPass / s.flowsTotal) * 100) : null;
     const highOpen = overview.priorities.find((p) => p.key === 'high')?.open ?? 0;
     const reviewProjectCount = overview.projects.filter((p) => p.review > 0).length;
+    const streak = computeActiveStreak(overview.heatmap28d);
     const maxProjTotal = overview.projects.reduce((acc, p) => Math.max(acc, p.draft + p.ai + p.review + p.passed), 1);
     const trendSlice = (Array.isArray(overview.trend14d) ? overview.trend14d : []).slice(-currentRange);
     const trendHasData = trendSlice.some((item) => toNonNegInt(item.created) > 0 || toNonNegInt(item.passed) > 0);
+    const heatmapHasData = overview.heatmap28d.some((item) => toNonNegInt(item.count) > 0);
 
-    // 4 张 KPI 卡
+    // 4 张 KPI 卡片
     const kpiGrid = h('div', { class: 'c-home-kpi-grid', dataset: { homeKpis: '' } }, [
       h('section', { class: 'c-card c-home-kpi-card' }, [
         h('div', { class: 'c-home-kpi-label', text: en ? 'All Projects / Active' : '全部项目 / 活跃' }),
@@ -1077,12 +1414,10 @@ export async function mountHome(root, _params = {}, ctx = {}) {
               : `分布在 ${reviewProjectCount} 个项目`,
           }),
         ]),
-        h('div', {
-          class: 'c-home-kpi-note c-kpi-clay-deep',
-          text: s.readyForReview > 0
-            ? (en ? 'Click to open Issue Board →' : '点击直达问题看板 →')
-            : (en ? 'No items awaiting review' : '当前无待验收项'),
-        }),
+        h('div', { class: 'c-home-kpi-note c-kpi-clay-deep c-home-inline-cta' }, [
+          h('span', { text: s.readyForReview > 0 ? (en ? 'Open Issue Board' : '点击直达问题看板') : (en ? 'No items awaiting review' : '当前无待验收项') }),
+          s.readyForReview > 0 ? iconEl('arrow-right') : null,
+        ]),
       ]),
       h('section', { class: 'c-card c-home-kpi-card' }, [
         h('div', { class: 'c-home-kpi-label', text: en ? 'Close Rate / Avg. Time' : '整体闭环率 / 平均耗时' }),
@@ -1099,12 +1434,50 @@ export async function mountHome(root, _params = {}, ctx = {}) {
       ]),
     ]);
 
-    // 图 1：状态分布环形图（0 数据时仍完整渲染灰环与 4 项图例）
+    // Hero 健康横幅
+    const heroHeadline = !hasIssues
+      ? (!hasProjects
+        ? (en ? 'Global close rate 0% · No project or review data yet' : '整体评审闭环率 0% · 暂无项目与评审数据')
+        : (en
+          ? `Global close rate 0% · ${s.projectsTotal} project${s.projectsTotal === 1 ? '' : 's'} registered`
+          : `整体评审闭环率 0% · 已登记 ${s.projectsTotal} 个项目`))
+      : en
+        ? `Global close rate ${passRate}%${s.firstPassRate != null ? `, AI first-pass rate ${s.firstPassRate}%` : ''}`
+        : `整体评审闭环率 ${passRate}%${s.firstPassRate != null ? `，AI 一次通过率 ${s.firstPassRate}%` : ''}`;
+
+    const heroSummary = !hasIssues
+      ? (!hasProjects
+        ? (en
+          ? 'No local projects are registered yet; all charts display a 0 baseline. Open a project to start collecting metrics.'
+          : '当前尚未登记本地项目，所有图表均以 0 基线完整展示；点击「打开项目」开始评审后会自动汇聚指标。')
+        : (en
+          ? 'All projects currently have 0 recorded review issues. Open a workbench to annotate UI changes or record replay flows.'
+          : '当前所有项目尚未记录评审问题，进入工作台标注界面问题或录制交互流程即可在这里跟踪交付效率。'))
+      : en
+        ? `${s.issuesTotal} issues recorded (${s.passed} passed)${s.avgCloseMinutes != null ? `, avg. close time ${formatDurationMinutes(s.avgCloseMinutes, locale)}` : ''}${flowRate != null ? `; replay pass rate ${flowRate}%` : ''}.`
+        : `累计记录 ${s.issuesTotal} 条界面与交互问题（已通过 ${s.passed} 条）${s.avgCloseMinutes != null ? `，平均闭环耗时 ${formatDurationMinutes(s.avgCloseMinutes, locale)}` : ''}${flowRate != null ? `；核心交互流程回放通过率 ${flowRate}%` : ''}。`;
+
+    const heroBanner = h('section', { class: 'c-card c-home-hero', dataset: { homeInsightsHero: '' } }, [
+      h('div', { class: 'c-home-hero-left' }, [
+        renderDonutChart(s, locale, tooltip, 124),
+        h('div', { class: 'c-home-hero-copy' }, [
+          h('div', { class: 'c-home-hero-pills' }, [
+            h('span', { class: 'c-chip c-sage', text: en ? `Global · ${s.projectsTotal} projects` : `全项目汇总 · ${s.projectsTotal} 个项目` }),
+            h('span', { class: 'c-chip c-clay', text: en ? `${s.readyForReview} awaiting review` : `${s.readyForReview} 条待你验收` }),
+            !hasIssues ? renderNoDataTag(locale) : null,
+          ]),
+          h('h2', { text: heroHeadline }),
+          h('p', { class: 'c-muted', text: heroSummary }),
+        ]),
+      ]),
+    ]);
+
+    // 图 1：状态分布环形图
     const statusLegendItems = [
-      { label: en ? 'Verified & Passed' : '已通过验收', val: s.passed, color: 'var(--home-sage)' },
-      { label: en ? 'Awaiting Review' : '待人工验收', val: s.readyForReview, color: 'var(--clay)' },
-      { label: en ? 'AI Processing' : 'AI 修复处理中', val: s.aiProcessing, color: 'var(--home-blue)' },
-      { label: en ? 'Draft / Returned' : '待提交 / 退回', val: s.draftOrReturned, color: 'var(--mid)' },
+      { key: 'passed', label: en ? 'Verified & Passed' : '已通过验收', val: s.passed, color: STATUS_COLORS.passed },
+      { key: 'review', label: en ? 'Awaiting Review' : '待人工验收', val: s.readyForReview, color: STATUS_COLORS.review },
+      { key: 'ai', label: en ? 'AI Processing' : 'AI 修复处理中', val: s.aiProcessing, color: STATUS_COLORS.ai },
+      { key: 'draft', label: en ? 'Draft / Returned' : '待提交 / 退回', val: s.draftOrReturned, color: STATUS_COLORS.draft },
     ];
     const donutCard = h('section', { class: 'c-card c-home-chart-card', dataset: { chart: 'status-donut' } }, [
       h('div', { class: 'c-home-card-head' }, [
@@ -1136,11 +1509,11 @@ export async function mountHome(root, _params = {}, ctx = {}) {
     ]);
 
     // 图 2：近 7/14 天趋势图
-    const trendCard = h('section', { class: 'c-card c-home-chart-card', dataset: { chart: 'trend' } }, [
+    const trendPanel = h('section', { class: 'c-card c-home-chart-card', dataset: { chart: 'trend' } }, [
       h('div', { class: 'c-home-card-head' }, [
         h('div', {}, [
-          h('h3', { text: en ? `Last ${currentRange}d Review & Approval Trend` : `近 ${currentRange} 天评审与验收趋势` }),
-          h('p', { class: 'c-sub', text: en ? 'Daily created vs. manually passed across projects' : '全项目每日新增问题 vs 人工验收通过' }),
+          h('h3', { text: en ? `Global Review Throughput (Last ${currentRange}d)` : `全项目评审吞吐趋势（近 ${currentRange} 天）` }),
+          h('p', { class: 'c-sub', text: en ? 'Convergence of newly created issues vs. passed reviews' : '新增问题（柱）与验收通过（线）的收敛关系' }),
         ]),
         h('div', { class: 'c-home-head-badges' }, [
           !trendHasData ? renderNoDataTag(locale) : null,
@@ -1150,7 +1523,7 @@ export async function mountHome(root, _params = {}, ctx = {}) {
           ]),
         ]),
       ]),
-      renderTrendChart(overview.trend14d, currentRange, locale, tooltip, 166),
+      renderTrendChart(overview.trend14d, currentRange, locale, tooltip, 174),
     ]);
 
     // 图 3：各项目评审进度对比
@@ -1165,9 +1538,8 @@ export async function mountHome(root, _params = {}, ctx = {}) {
           h('button', {
             class: 'c-btn c-link c-sm',
             type: 'button',
-            text: en ? 'View All Projects →' : '查看全部项目 →',
             onclick: () => navigate('/projects'),
-          }),
+          }, [h('span', { text: en ? 'View All Projects' : '查看全部项目' }), iconEl('arrow-right')]),
         ]),
       ]),
       overview.projects.length
@@ -1181,7 +1553,7 @@ export async function mountHome(root, _params = {}, ctx = {}) {
           }, [
             h('div', { class: 'c-home-proj-bar-top' }, [
               h('span', { class: 'c-home-proj-name' }, [
-                project.name,
+                formatProjectDisplayName(project.name, locale),
                 project.highOpen > 0
                   ? h('span', { class: 'c-pri c-h', text: en ? `High ${project.highOpen}` : `高优 ${project.highOpen}` })
                   : null,
@@ -1201,14 +1573,12 @@ export async function mountHome(root, _params = {}, ctx = {}) {
           h('button', {
             class: 'c-btn c-sm',
             type: 'button',
-            text: en ? 'Open Project' : '打开项目',
             onclick: () => navigate('/import'),
-          }),
+          }, [iconEl('folder'), h('span', { text: en ? 'Open Project' : '打开项目' })]),
         ]),
     ]);
 
     // 图 4：全局流程回放健康度 + 优先级构成
-    const flowRate = s.flowsTotal > 0 ? Math.round((s.flowsPass / s.flowsTotal) * 100) : null;
     const flowSegs = s.flowsTotal > 0
       ? h('div', { class: 'c-home-flow-bar' }, [
         s.flowsPass > 0 ? tooltip.bind(
@@ -1250,9 +1620,11 @@ export async function mountHome(root, _params = {}, ctx = {}) {
             h('button', {
               class: 'c-btn c-link c-sm',
               type: 'button',
-              text: flowRate == null ? (en ? 'Flows →' : '查看流程 →') : (en ? `${flowRate}% pass` : `${flowRate}% 通过`),
               onclick: () => navigate('/flows'),
-            }),
+            }, [
+              h('span', { text: flowRate == null ? (en ? 'Flows' : '查看流程') : (en ? `${flowRate}% pass` : `${flowRate}% 通过`) }),
+              iconEl('arrow-right'),
+            ]),
           ]),
         ]),
         flowSegs,
@@ -1278,214 +1650,14 @@ export async function mountHome(root, _params = {}, ctx = {}) {
       ]),
     ]);
 
-    const chartsGrid = h('div', { class: 'c-home-charts-grid' }, [
+    const coreChartsGrid = h('div', { class: 'c-home-charts-grid' }, [
       donutCard,
-      trendCard,
+      trendPanel,
       progressCard,
       flowPriorityCard,
     ]);
 
-    // 底部两栏：待验收队列 + 最近打开项目与本机服务
-    const reviewQueueCard = h('section', { class: 'c-card c-home-chart-card c-home-queue-card', dataset: { homeReviewQueue: '' } }, [
-      h('div', { class: 'c-home-card-head' }, [
-        h('h3', {
-          text: en
-            ? `Cross-Project Review Queue (${s.readyForReview})`
-            : `跨项目待验收队列（${s.readyForReview}）`,
-        }),
-        h('div', { class: 'c-home-head-badges' }, [
-          overview.reviewQueue.length === 0 ? renderNoDataTag(locale) : null,
-          h('button', {
-            class: 'c-btn c-link c-sm',
-            type: 'button',
-            text: en ? 'Open Issue Board →' : '进入问题看板 →',
-            onclick: () => navigate('/board'),
-          }),
-        ]),
-      ]),
-      overview.reviewQueue.length
-        ? h('div', { class: 'c-home-list-rows' }, overview.reviewQueue.slice(0, 5).map((item) => {
-          const meta = priorityMeta(item.priority, locale);
-          return h('div', { class: 'c-home-queue-row', dataset: { reviewId: item.reviewId, workspaceId: item.workspaceId } }, [
-            h('div', { class: 'c-home-queue-copy' }, [
-              h('div', { class: 'c-home-queue-title-line' }, [
-                h('span', { class: `c-pri c-${meta.tone[0]}`, text: meta.short }),
-                h('strong', { text: item.title }),
-              ]),
-              h('small', {
-                class: 'c-muted',
-                text: `${item.projectName} · ${formatRelativeTime(item.updatedAt, locale)}`,
-              }),
-            ]),
-            h('button', {
-              class: 'c-btn c-sm',
-              type: 'button',
-              dataset: { openIssue: item.reviewId },
-              text: en ? 'Verify' : '去验收',
-              onclick: () => void openIssueItem(item),
-            }),
-          ]);
-        }))
-        : h('div', { class: 'c-home-inline-empty c-home-inline-empty-sm' }, [
-          h('span', { text: en ? 'No cross-project issues awaiting verification.' : '当前暂无跨项目待验收问题。' }),
-          h('button', {
-            class: 'c-btn c-sm',
-            type: 'button',
-            text: hasProjects ? (en ? 'Go to Workbench' : '前往工作台') : (en ? 'Open Project' : '打开项目'),
-            onclick: () => (hasProjects ? void resumeLastReview() : navigate('/import')),
-          }),
-        ]),
-    ]);
-
-    const recentProjects = sortRecentProjects(overview.projects).slice(0, 4);
-    const recentProjectsCard = h('section', { class: 'c-card c-home-chart-card c-home-recent-card', dataset: { homeRecentProjects: '' } }, [
-      h('div', { class: 'c-home-card-head' }, [
-        h('h3', { text: en ? 'Recently Opened Projects' : '最近打开的项目' }),
-        h('div', { class: 'c-home-head-badges' }, [
-          recentProjects.length === 0 ? renderNoDataTag(locale) : null,
-          h('span', { class: 'c-muted', text: en ? `${s.projectsTotal} total` : `共 ${s.projectsTotal} 个` }),
-        ]),
-      ]),
-      recentProjects.length
-        ? h('div', { class: 'c-home-list-rows' }, recentProjects.map((project) => {
-          const pending = project.draft + project.ai + project.review;
-          return h('div', { class: 'c-home-recent-row', dataset: { workspaceId: project.workspaceId } }, [
-            h('div', { class: 'c-home-recent-copy' }, [
-              h('strong', { text: project.name }),
-              h('small', {
-                class: 'c-muted',
-                text: `${formatRelativeTime(project.lastOpenedAt || project.updatedAt, locale)} · ${en ? `${pending} open` : `待处理 ${pending}`}`,
-              }),
-            ]),
-            h('button', {
-              class: 'c-btn c-sm',
-              type: 'button',
-              dataset: { openRecentProject: project.workspaceId },
-              text: en ? 'Open' : '打开',
-              onclick: () => void openProjectAndGo(project.workspaceId, '/workbench'),
-            }),
-          ]);
-        }))
-        : h('div', { class: 'c-home-inline-empty c-home-inline-empty-sm' }, [
-          h('span', { text: en ? 'No recent projects yet' : '暂无最近项目' }),
-          h('button', {
-            class: 'c-btn c-sm',
-            type: 'button',
-            text: en ? 'Open Project' : '打开项目',
-            onclick: () => navigate('/import'),
-          }),
-        ]),
-      h('div', { class: 'c-home-recent-foot' }, [renderServiceBadge(serviceStatus, locale)]),
-    ]);
-
-    const bottomGrid = h('div', { class: 'c-home-bottom-grid' }, [reviewQueueCard, recentProjectsCard]);
-
-    return h('div', { class: 'c-home-stack', dataset: { homePanel: 'overview' } }, [
-      showZeroBanner ? renderZeroProjectsBanner(locale) : null,
-      kpiGrid,
-      chartsGrid,
-      bottomGrid,
-    ]);
-  };
-
-  const renderInsightsBody = (locale, { showZeroBanner = false } = {}) => {
-    const en = isEnglish(locale);
-    const s = overview.summary;
-    const hasProjects = s.projectsTotal > 0 || overview.projects.length > 0;
-    const hasIssues = s.issuesTotal > 0;
-    const passRate = hasIssues ? Math.round((s.passed / s.issuesTotal) * 100) : 0;
-    const flowRate = s.flowsTotal > 0 ? Math.round((s.flowsPass / s.flowsTotal) * 100) : null;
-    const streak = computeActiveStreak(overview.heatmap28d);
-    const maxProjTotal = overview.projects.reduce((acc, p) => Math.max(acc, p.draft + p.ai + p.review + p.passed), 1);
-    const trendSlice = (Array.isArray(overview.trend14d) ? overview.trend14d : []).slice(-currentRange);
-    const trendHasData = trendSlice.some((item) => toNonNegInt(item.created) > 0 || toNonNegInt(item.passed) > 0);
-    const heatmapHasData = overview.heatmap28d.some((item) => toNonNegInt(item.count) > 0);
-
-    // Hero 健康横幅
-    const heroHeadline = !hasIssues
-      ? (!hasProjects
-        ? (en ? 'Global close rate 0% · No project or review data yet' : '整体评审闭环率 0% · 暂无项目与评审数据')
-        : (en
-          ? `Global close rate 0% · ${s.projectsTotal} project${s.projectsTotal === 1 ? '' : 's'} registered`
-          : `整体评审闭环率 0% · 已登记 ${s.projectsTotal} 个项目`))
-      : en
-        ? `Global close rate ${passRate}%${s.firstPassRate != null ? `, AI first-pass rate ${s.firstPassRate}%` : ''}`
-        : `整体评审闭环率 ${passRate}%${s.firstPassRate != null ? `，AI 一次通过率 ${s.firstPassRate}%` : ''}`;
-
-    const heroSummary = !hasIssues
-      ? (!hasProjects
-        ? (en
-          ? 'No local projects are registered yet; all charts display a 0 baseline. Open a project to start collecting metrics.'
-          : '当前尚未登记本地项目，所有图表均以 0 基线完整展示；点击「打开项目」开始评审后会自动汇聚指标。')
-        : (en
-          ? 'All projects currently have 0 recorded review issues. Open a workbench to annotate UI changes or record replay flows.'
-          : '当前所有项目尚未记录评审问题，进入工作台标注界面问题或录制交互流程即可在这里跟踪交付效率。'))
-      : en
-        ? `${s.issuesTotal} issues recorded (${s.passed} passed)${s.avgCloseMinutes != null ? `, avg. close time ${formatDurationMinutes(s.avgCloseMinutes, locale)}` : ''}${flowRate != null ? `; replay pass rate ${flowRate}%` : ''}.`
-        : `累计记录 ${s.issuesTotal} 条界面与交互问题（已通过 ${s.passed} 条）${s.avgCloseMinutes != null ? `，平均闭环耗时 ${formatDurationMinutes(s.avgCloseMinutes, locale)}` : ''}${flowRate != null ? `；核心交互流程回放通过率 ${flowRate}%` : ''}。`;
-
-    const heroBanner = h('section', { class: 'c-card c-home-hero', dataset: { homeInsightsHero: '' } }, [
-      h('div', { class: 'c-home-hero-left' }, [
-        renderDonutChart(s, locale, tooltip, 124),
-        h('div', { class: 'c-home-hero-copy' }, [
-          h('div', { class: 'c-home-hero-pills' }, [
-            h('span', { class: 'c-chip c-sage', text: en ? `Global · ${s.projectsTotal} projects` : `全项目汇总 · ${s.projectsTotal} 个项目` }),
-            h('span', { class: 'c-chip c-clay', text: en ? `${s.readyForReview} awaiting review` : `${s.readyForReview} 条待你验收` }),
-            !hasIssues ? renderNoDataTag(locale) : null,
-          ]),
-          h('h2', { text: heroHeadline }),
-          h('p', { class: 'c-muted', text: heroSummary }),
-        ]),
-      ]),
-      h('div', { class: 'c-home-hero-actions' }, hasProjects
-        ? [
-          h('button', {
-            class: 'c-btn c-primary',
-            type: 'button',
-            text: en ? 'Resume Last Review' : '继续上次评审',
-            onclick: () => void resumeLastReview(),
-          }),
-          h('button', {
-            class: 'c-btn',
-            type: 'button',
-            text: en ? 'Open Project' : '打开项目',
-            onclick: () => navigate('/import'),
-          }),
-        ]
-        : [
-          h('button', {
-            class: 'c-btn c-primary',
-            type: 'button',
-            text: en ? 'Open Project' : '打开项目',
-            onclick: () => navigate('/import'),
-          }),
-          h('button', {
-            class: 'c-btn',
-            type: 'button',
-            text: en ? 'Go to Workbench' : '前往工作台',
-            onclick: () => navigate('/workbench'),
-          }),
-        ]),
-    ]);
-
-    // 中上两栏：吞吐趋势 + 28天热力图
-    const trendPanel = h('section', { class: 'c-card c-home-chart-card', dataset: { chart: 'trend' } }, [
-      h('div', { class: 'c-home-card-head' }, [
-        h('div', {}, [
-          h('h3', { text: en ? `Global Review Throughput (Last ${currentRange}d)` : `全项目评审吞吐趋势（近 ${currentRange} 天）` }),
-          h('p', { class: 'c-sub', text: en ? 'Convergence of newly created issues vs. passed reviews' : '新增问题（柱）与验收通过（线）的收敛关系' }),
-        ]),
-        h('div', { class: 'c-home-head-badges' }, [
-          !trendHasData ? renderNoDataTag(locale) : null,
-          h('div', { class: 'c-home-inline-legend' }, [
-            h('span', {}, [h('i', { class: 'c-swatch-bar' }), en ? 'Created (Bar)' : '新增（柱）']),
-            h('span', {}, [h('i', { class: 'c-swatch-line' }), en ? 'Passed (Line)' : '验收通过（线）']),
-          ]),
-        ]),
-      ]),
-      renderTrendChart(overview.trend14d, currentRange, locale, tooltip, 174),
-    ]);
-
+    // 28 天热力图 + 耗时直方图 + 优先级收敛
     const heatmapPanel = h('section', { class: 'c-card c-home-chart-card c-home-heat-card', dataset: { chart: 'heatmap' } }, [
       h('div', { class: 'c-home-card-head' }, [
         h('div', {}, [
@@ -1500,9 +1672,6 @@ export async function mountHome(root, _params = {}, ctx = {}) {
       renderHeatmapGrid(overview.heatmap28d, locale, tooltip),
     ]);
 
-    const topRow = h('div', { class: 'c-home-insights-top' }, [trendPanel, heatmapPanel]);
-
-    // 中下三列：闭环耗时分布 + 项目负载排行 + 优先级收敛与流程回归
     const totalHist = overview.closeHistogram.reduce((acc, item) => acc + item.count, 0);
     const under30 = overview.closeHistogram
       .filter((item) => item.bucket === '<10m' || item.bucket === '10-30m')
@@ -1527,41 +1696,6 @@ export async function mountHome(root, _params = {}, ctx = {}) {
             : '',
         ])
         : h('div', { class: 'c-home-hist-foot', text: en ? 'Median — · No data' : '中位数 — · 暂无数据' }),
-    ]);
-
-    const loadRankingCard = h('section', { class: 'c-card c-home-chart-card', dataset: { chart: 'project-load' } }, [
-      h('div', { class: 'c-home-card-head' }, [
-        h('div', {}, [
-          h('h3', { text: en ? 'Project Issue Load Ranking' : '各项目问题负载排行' }),
-          h('p', { class: 'c-sub', text: en ? 'Click any project bar to open its workbench' : '点击项目条可直接进入该工作台' }),
-        ]),
-        (!overview.projects.length || !hasIssues) ? renderNoDataTag(locale) : null,
-      ]),
-      overview.projects.length
-        ? h('div', { class: 'c-home-proj-bars' }, overview.projects.slice(0, 4).map((project) => {
-          const pending = project.draft + project.ai + project.review;
-          return h('button', {
-            type: 'button',
-            class: 'c-home-proj-bar-btn',
-            dataset: { openProject: project.workspaceId },
-            onclick: () => void openProjectAndGo(project.workspaceId, '/workbench'),
-          }, [
-            h('div', { class: 'c-home-proj-bar-top' }, [
-              h('span', { class: 'c-home-proj-name', text: project.name }),
-              h('span', { class: 'c-muted', text: en ? `${pending} open` : `待处理 ${pending}` }),
-            ]),
-            renderStackedBar(project, maxProjTotal, locale, tooltip),
-          ]);
-        }))
-        : h('div', { class: 'c-home-inline-empty c-home-inline-empty-sm' }, [
-          h('span', { text: en ? 'No project data yet' : '暂无项目数据' }),
-          h('button', {
-            class: 'c-btn c-sm',
-            type: 'button',
-            text: en ? 'Open Project' : '打开项目',
-            onclick: () => navigate('/import'),
-          }),
-        ]),
     ]);
 
     const qualityCard = h('section', { class: 'c-card c-home-chart-card c-home-quality-card', dataset: { chart: 'priority-convergence' } }, [
@@ -1601,13 +1735,12 @@ export async function mountHome(root, _params = {}, ctx = {}) {
         h('button', {
           class: 'c-btn c-link c-sm',
           type: 'button',
-          text: en ? 'View All Flows →' : '查看全部流程 →',
           onclick: () => navigate('/flows'),
-        }),
+        }, [h('span', { text: en ? 'View All Flows' : '查看全部流程' }), iconEl('arrow-right')]),
       ]),
     ]);
 
-    const midRow = h('div', { class: 'c-home-insights-mid' }, [histogramCard, loadRankingCard, qualityCard]);
+    const midRow = h('div', { class: 'c-home-insights-mid' }, [heatmapPanel, histogramCard, qualityCard]);
 
     // 底部快捷项目切换条 + 本机服务就绪状态
     const quickBar = h('section', { class: 'c-card c-home-quick-bar', dataset: { homeQuickSwitch: '' } }, [
@@ -1620,7 +1753,7 @@ export async function mountHome(root, _params = {}, ctx = {}) {
             dataset: { quickSwitchProject: project.workspaceId },
             onclick: () => void openProjectAndGo(project.workspaceId, '/workbench'),
           }, [
-            project.name,
+            formatProjectDisplayName(project.name, locale),
             project.review > 0
               ? h('span', { class: 'c-muted', text: en ? ` (${project.review} rev)` : ` (${project.review}待验)` })
               : null,
@@ -1630,18 +1763,18 @@ export async function mountHome(root, _params = {}, ctx = {}) {
             h('button', {
               class: 'c-btn c-sm',
               type: 'button',
-              text: en ? 'Open Project' : '打开项目',
               onclick: () => navigate('/import'),
-            }),
+            }, [iconEl('folder'), h('span', { text: en ? 'Open Project' : '打开项目' })]),
           ]),
       ]),
       renderServiceBadge(serviceStatus, locale),
     ]);
 
     return h('div', { class: 'c-home-stack', dataset: { homePanel: 'insights' } }, [
-      showZeroBanner ? renderZeroProjectsBanner(locale) : null,
+      showZeroBanner ? renderZeroProjectsBanner(locale, openBuiltInDemo) : null,
       heroBanner,
-      topRow,
+      kpiGrid,
+      coreChartsGrid,
       midRow,
       quickBar,
     ]);
@@ -1668,7 +1801,7 @@ export async function mountHome(root, _params = {}, ctx = {}) {
     } else if (currentView === 'insights') {
       body.append(renderInsightsBody(locale, { showZeroBanner }));
     } else {
-      body.append(renderOverviewBody(locale, { showZeroBanner }));
+      body.append(renderAtelierBody(locale));
     }
 
     page.replaceChildren(renderControlsBar(locale), body, tooltip.node);
