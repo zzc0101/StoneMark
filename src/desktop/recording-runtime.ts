@@ -10,7 +10,7 @@ const locatorSchema = z.object({
 export const recordingEventSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('click'), path: pathSchema, locator: locatorSchema.optional() }).strict(),
   z.object({ type: z.literal('fill'), path: pathSchema, locator: locatorSchema.optional(), value: z.literal('示例输入') }).strict(),
-  z.object({ type: z.literal('select'), path: pathSchema, locator: locatorSchema.optional(), value: z.literal('示例选项') }).strict(),
+  z.object({ type: z.literal('select'), path: pathSchema, locator: locatorSchema.optional(), value: z.string().trim().min(1).max(200) }).strict(),
   z.object({ type: z.literal('toggle'), path: pathSchema, locator: locatorSchema.optional(), value: z.enum(['true', 'false']) }).strict(),
   z.object({ type: z.literal('scroll'), path: pathSchema, x: z.number().finite().min(0).max(10_000_000), y: z.number().finite().min(0).max(10_000_000) }).strict(),
 ]);

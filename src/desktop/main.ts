@@ -8,7 +8,7 @@ import path from 'node:path';
 import { createReadStream } from 'node:fs';
 import { randomUUID, createHash } from 'node:crypto';
 import { z } from 'zod';
-import { readFile, mkdir, writeFile, open as openFile, realpath, lstat, readdir, stat, appendFile, truncate, unlink, rmdir, rename } from 'node:fs/promises';
+import { readFile, mkdir, writeFile, open as openFile, realpath, lstat, readdir, stat, appendFile, truncate, unlink, rmdir, rename, cp } from 'node:fs/promises';
 import { requestWorkspaceContext, requestWorkspaceContract, saveWorkspaceEvidenceObject, getWorkspaceEvidenceObject, listReviewDrafts, getReviewDraft, saveReviewDraft, deleteReviewDrafts, listReviewIssues, getReviewIssue, listFeedbackBatches, getFeedbackBatch, createFeedbackBatch, resumeFeedbackBatch, addFeedbackComment, resolveFeedbackRevision, decideFeedbackIssue, finishFeedbackAttempt, listRecordedFlows, getRecordedFlow, saveRecordedFlow, listReplayRuns, getReplayRun, saveReplayRun, listPublishedReviews, getPublishedBatch, getPublishedFlow, getReviewVerification, setRevisionBaseline, inspectProjectDirectory, openProjectDirectory, initializeProjectDirectory, listProjectWorkspaces, listProjectTrash, listArchivedProjectWorkspaces, archiveProjectWorkspace, unarchiveProjectWorkspace, deleteProjectWorkspace, restoreProjectWorkspace, purgeProjectWorkspace, saveProjectTemplate, listProjectTemplates, initializeProjectTemplate, requestProjectIndex, registerProjectPage, relocateProjectWorkspace, requestRevisionHistory, requestRevisionInfo, requestRevisionChanges, requestRevisionRefresh, openRevisionPreview, closeRevisionPreview, materializeRevisionForExport, getMaterializationStatus, ackMaterializationCleanup, exportWorkspacePackage, inspectWorkspacePackage, importWorkspacePackage, requestServiceStatus, getWorkspaceSettings as fetchWorkspaceSettings, saveWorkspaceSettings as persistWorkspaceSettings, getWorkspaceDiagnostics, getGlobalOverview, type WorkspaceContext } from '../workspace-service/client.js';
 import { workspaceEndpoint } from '../workspace-service/transport.js';
 import type { ProjectImportInput, ProjectRegisterInput } from '../contracts/project-index.js';
@@ -25,7 +25,7 @@ import { capturePreviewRecoveryFromCandidates, describePreviewRendererFailure, m
 import { canRollbackViewport, resolveExpectedWorkspaceOwner, WorkspaceSettingsState } from './workspace-settings-state.js';
 import { saveWorkspaceSettingsInputSchema, workspaceSettingsPayloadSchema, type WorkspaceSettingsPayload, type WorkspacePreviewExplicitSelection } from '../contracts/workspace-settings.js';
 import type { WorkspaceSettings, WorkspaceServiceStatus } from '../contracts/workspace-service.js';
-import { reviewCandidateScript, type ReviewCandidate } from './review-dom.js';
+import { limitReviewCandidates, reviewCandidateScript, type ReviewCandidate } from './review-dom.js';
 import { deleteReviewDraftsInputSchema, reviewDraftFieldsSchema, type ReviewDraftPayload } from '../contracts/review-drafts.js';
 import { advanceReviewCaptureAfterSave, locatorScript, parseReviewSelection, pngDimensions, shouldContinueReviewCapture, targetFromSelection } from './review-runtime.js';
 import { createFeedbackBatchInputSchema, feedbackCommentSchema, feedbackDecisionSchema, feedbackReasonSchema, reviewStatusSchema } from '../contracts/review-feedback.js';
@@ -300,7 +300,10 @@ function publishViewportState(force = false): void {
 function configureCanvasInputView(): void {
   if (!mainView || mainView.webContents.isDestroyed()) return;
   const activeHandMode = Boolean(workbenchHandMode && productSurface !== 'present' && !recordingIsActive() && !recordingStartBusy);
-  mainView.webContents.send('d06:configure-canvas', { handMode: activeHandMode });
+  mainView.webContents.send('d06:configure-canvas', {
+    handMode: activeHandMode,
+    presentMode: productSurface === 'present',
+  });
 }
 function ensureCanvasClipView(): View | null {
   if (!windowRef || windowRef.isDestroyed()) return null;
@@ -617,6 +620,29 @@ function applyCanvasHandMode(rawEnabled: unknown): ViewportState {
   configureCanvasInputView();
   viewportState = { ...viewportState, handMode: workbenchHandMode };
   publishViewportState();
+  return viewportState;
+}
+function applyCanvasRestoreTransform(rawInput: unknown): ViewportState {
+  if (!canAdjustCanvasZoom()) return viewportState;
+  if (!rawInput || typeof rawInput !== 'object') return viewportState;
+  const input = rawInput as Record<string, unknown>;
+  const isCustomZoom = Boolean(input.isCustomZoom);
+  const rawScale = Number(input.scale);
+  const rawPanX = Number(input.panX);
+  const rawPanY = Number(input.panY);
+  if (isCustomZoom && Number.isFinite(rawScale) && rawScale > 0) {
+    workbenchZoomScale = clampCanvasScale(rawScale, currentFitScaleFloor());
+  } else if (!isCustomZoom) {
+    workbenchZoomScale = null;
+  }
+  if (Number.isFinite(rawPanX)) workbenchPanX = rawPanX;
+  if (Number.isFinite(rawPanY)) workbenchPanY = rawPanY;
+  panDragAnchor = null;
+  if (typeof input.handMode === 'boolean') {
+    workbenchHandMode = input.handMode && productSurface !== 'present' && !recordingIsActive() && !recordingStartBusy;
+    configureCanvasInputView();
+  }
+  setBounds();
   return viewportState;
 }
 function applyCanvasZoomStep(action: unknown): ViewportState {
@@ -999,7 +1025,85 @@ function publishPreviewLoading(loading: boolean): void {
   if (!windowRef || windowRef.isDestroyed()) return;
   windowRef.webContents.send('d05:product-preview-signal', { type: 'preview-loading', loading });
 }
+type CanvasContextActionId = 'annotate-element' | 'annotate-region' | 'reset-view' | 'set-baseline' | 'open-external';
+const contextMenuItemSchema = z.object({
+  id: z.string().trim().min(1).max(120).optional(),
+  label: z.string().trim().min(1).max(200).optional(),
+  type: z.enum(['normal', 'separator', 'checkbox', 'radio']).optional(),
+  enabled: z.boolean().optional(),
+  checked: z.boolean().optional(),
+  sublabel: z.string().trim().max(120).optional(),
+}).strict().superRefine((item, ctx) => {
+  if (item.type !== 'separator') {
+    if (!item.id) ctx.addIssue({ code: 'custom', path: ['id'], message: '菜单项缺少 id' });
+    if (!item.label) ctx.addIssue({ code: 'custom', path: ['label'], message: '菜单项缺少 label' });
+  }
+});
+const contextMenuAnchorSchema = z.object({
+  x: z.number().finite(),
+  y: z.number().finite(),
+}).strict().nullable().optional();
+
+function buildCanvasContextMenuTemplate(
+  locale: AppLocale,
+  state: { isWorkspace: boolean; hasRevision: boolean; canResetView: boolean },
+  onSelect: (action: CanvasContextActionId) => void,
+): Electron.MenuItemConstructorOptions[] {
+  const isEn = normalizeAppLocale(locale) === 'en-US';
+  return [
+    {
+      label: isEn ? 'Annotate Element' : '标注此元素',
+      enabled: state.isWorkspace,
+      click: () => onSelect('annotate-element'),
+    },
+    {
+      label: isEn ? 'Select Region to Annotate' : '框选区域',
+      enabled: state.isWorkspace,
+      click: () => onSelect('annotate-region'),
+    },
+    { type: 'separator' },
+    {
+      label: isEn ? 'Reset View' : '重置视图',
+      enabled: state.canResetView,
+      click: () => onSelect('reset-view'),
+    },
+    {
+      label: isEn ? 'Set as Presentation Baseline' : '设为演示基线',
+      enabled: state.isWorkspace && state.hasRevision,
+      click: () => onSelect('set-baseline'),
+    },
+    { type: 'separator' },
+    {
+      label: isEn ? 'Open in Browser' : '在浏览器中打开',
+      enabled: state.hasRevision,
+      click: () => onSelect('open-external'),
+    },
+  ];
+}
+
 function installPreviewStateListeners(view: WebContentsView): void {
+  view.webContents.on('context-menu', (event, params) => {
+    if (mainView !== view || !windowRef || windowRef.isDestroyed()) return;
+    event.preventDefault();
+    if (productSurface !== 'workbench') return;
+    const state = stateForCurrentPage() ?? previewState;
+    const isWorkspace = workspace.kind === 'workspace' && Boolean(workspace.workspaceId);
+    const hasRevision = Boolean(state?.revisionId || activePreview?.revisionId);
+    const x = Number.isFinite(params?.x) ? Math.round(params.x) : 0;
+    const y = Number.isFinite(params?.y) ? Math.round(params.y) : 0;
+    const pageId = state?.pageId ?? null;
+    const revisionId = state?.revisionId ?? activePreview?.revisionId ?? null;
+    const template = buildCanvasContextMenuTemplate(
+      currentLocale,
+      { isWorkspace, hasRevision, canResetView: canAdjustCanvasZoom() },
+      (action) => {
+        if (!windowRef || windowRef.isDestroyed()) return;
+        windowRef.webContents.send('d05:canvas-context-action', { action, x, y, pageId, revisionId });
+      },
+    );
+    const menu = Menu.buildFromTemplate(template);
+    menu.popup({ window: windowRef });
+  });
   view.webContents.on('before-input-event', (event, input) => {
     if (mainView !== view || input.type !== 'keyDown') return;
     if (handleCanvasZoomKeyInput(event, input, false)) return;
@@ -1064,9 +1168,10 @@ async function beginReviewCapture(mode:'annotate'|'quick'|'relocate', restoreFoc
   const png=encoded.png,dimensions=pngDimensions(png),pixelWidth=dimensions.width,pixelHeight=dimensions.height,snapState=stateForCurrentPage(); if (!snapState || snapState.pagePath!==state.pagePath) throw new Error('取证期间页面已变化，请重试');
   pausedRecording=recordingRuntime.pause('annotation');
   const evidence:import('../contracts/index.js').Evidence={evidenceId:`现场-${(await import('node:crypto')).randomUUID()}`,workspaceId,revisionId:snapState.revisionId,...(snapState.pageId?{pageId:snapState.pageId}:{}),path:snapState.pagePath!,scenarioId:snapState.scenarioId??undefined,viewport:{width:sample.width,height:sample.height,scale:viewportState.displayScale},scroll:{x:sample.scrollX,y:sample.scrollY},capturedAt:new Date().toISOString()};
-  const editorId=randomUUID(); reviewCapture={editorId,mode,workspaceId,reviewId:draft?.reviewId??reviewId,evidence:draft?.evidence??evidence,capturedEvidence:evidence,image:Buffer.from(png),width:pixelWidth,height:pixelHeight,candidates:sample.candidates.slice(0,160),attachments:new Map(),existingAttachments:new Map(draft?.attachments.map(a=>[a.evidenceId,{fileName:a.fileName,sizeBytes:a.sizeBytes}])??[]),sourceUrl:url,sourceFrame:frame,expectedVersion:draft?.version??null,draft: draft??undefined,resumeRecordingAfter:pausedRecording};
+  const candidates=limitReviewCandidates(Array.isArray(sample.candidates)?sample.candidates:[]);
+  const editorId=randomUUID(); reviewCapture={editorId,mode,workspaceId,reviewId:draft?.reviewId??reviewId,evidence:draft?.evidence??evidence,capturedEvidence:evidence,image:Buffer.from(png),width:pixelWidth,height:pixelHeight,candidates,attachments:new Map(),existingAttachments:new Map(draft?.attachments.map(a=>[a.evidenceId,{fileName:a.fileName,sizeBytes:a.sizeBytes}])??[]),sourceUrl:url,sourceFrame:frame,expectedVersion:draft?.version??null,draft: draft??undefined,resumeRecordingAfter:pausedRecording};
   captureCreated=true;
-  return {editorId,mode,evidence:draft?.evidence??evidence,captureEvidence:evidence,image:{dataUrl:`data:image/png;base64,${png.toString('base64')}`,width:pixelWidth,height:pixelHeight},candidates:sample.candidates.slice(0,160),restoreFocus,draft: draft??undefined};
+  return {editorId,mode,evidence:draft?.evidence??evidence,captureEvidence:evidence,image:{dataUrl:`data:image/png;base64,${png.toString('base64')}`,width:pixelWidth,height:pixelHeight},candidates,restoreFocus,draft: draft??undefined};
   } finally {if(pausedRecording&&!captureCreated)recordingRuntime.resumeAfterAnnotation(true);reviewCaptureBusy=false;}
 }
 async function quickReviewCapture(restoreFocus:boolean):Promise<void>{
@@ -1499,6 +1604,8 @@ const replayStartSchema = z.object({
   revisionId: z.string().regex(/^R[1-9][0-9]*$/),
   mode: z.enum(['all', 'step']),
   variables: z.record(z.string(), z.string().max(4000)).optional(),
+  pace: z.enum(['fast', 'observe']).optional(),
+  stepDelayMs: z.number().int().min(0).max(5000).optional(),
 }).strict();
 function reportReplayDiagnostic(runId: string, stage: string): void {
   if (d03Check) process.stdout.write(`D10_DIAG run=${runId} stage=${stage}\n`);
@@ -1548,9 +1655,13 @@ async function startReplay(input: unknown): Promise<ReplayRuntimeState> {
       if (saved.runId !== runId || saved.workspaceId !== workspaceId) throw new Error('保存服务返回的回放归属不匹配');
       return saved;
     };
-    const drive = async (_flow: Readonly<RecordedFlowPayload>, step: import('../contracts/recorded-flows.js').RecordedStep, _stepVariables: Record<string, string>, signal: AbortSignal) => {
+    const drive = async (activeFlow: Readonly<RecordedFlowPayload>, step: import('../contracts/recorded-flows.js').RecordedStep, _stepVariables: Record<string, string>, signal: AbortSignal) => {
       if (replaySession !== session || workspace.kind !== 'workspace' || workspace.workspaceId !== workspaceId || !session?.desktop) throw new Error('独立回放窗口已关闭或工作区已变化');
-      const result = await session.desktop.runStep(step, signal);
+      const stepIndex = replayRuntime.state?.nextStepIndex ?? activeFlow.steps.findIndex((item) => item.stepId === step.stepId);
+      const result = await session.desktop.runStep(step, signal, {
+        stepIndex: stepIndex >= 0 ? stepIndex : undefined,
+        totalSteps: activeFlow.steps.length,
+      });
       if (replaySession !== session || workspace.kind !== 'workspace' || workspace.workspaceId !== workspaceId) throw new Error('步骤执行期间工作区已变化');
       return result;
     };
@@ -1580,8 +1691,10 @@ async function startReplay(input: unknown): Promise<ReplayRuntimeState> {
       reportReplayDiagnostic(runId, '固定修订预览已打开');
       if (replayStartStopRequested) { await closeRevisionPreview(workspaceId, preview.sessionId).catch(() => undefined); session.preview = null; return await replayRuntime.stop(); }
       if (workspace.kind !== 'workspace' || workspace.workspaceId !== workspaceId || replaySession !== session) throw new Error('打开独立回放页面期间工作区已变化');
+      const stepDelayMs = options.stepDelayMs ?? (options.pace === 'observe' ? 600 : 0);
       const desktop = await ReplayDesktop.open({
         preview, project, flow: replayRuntime.state?.flow ?? flow, variables,
+        stepDelayMs,
         diagnostic: (stage) => reportReplayDiagnostic(runId, stage),
         onClosed: () => { if (replaySession === session) void closeReplaySession(); },
       });
@@ -2691,6 +2804,50 @@ function registerIpc(): void {
     setBounds();
     return true;
   });
+  ipcMain.handle('d05:show-context-menu', async (event, rawItems, rawAnchor) => {
+    senderIsShell(event);
+    if (!windowRef || windowRef.isDestroyed()) return null;
+    const items = z.array(contextMenuItemSchema).max(64).parse(rawItems);
+    const anchor = contextMenuAnchorSchema.parse(rawAnchor);
+    if (items.length === 0) return null;
+    return await new Promise<string | null>((resolve) => {
+      let settled = false;
+      let selectedId: string | null = null;
+      const finish = (value: string | null) => {
+        if (settled) return;
+        settled = true;
+        resolve(value);
+      };
+      const template: Electron.MenuItemConstructorOptions[] = items.map((item) => {
+        if (item.type === 'separator') return { type: 'separator' };
+        const type = item.type ?? 'normal';
+        return {
+          label: item.label!,
+          type,
+          enabled: item.enabled !== false,
+          ...(type === 'checkbox' || type === 'radio' ? { checked: Boolean(item.checked) } : {}),
+          ...(item.sublabel ? { sublabel: item.sublabel } : {}),
+          click: () => {
+            selectedId = item.id!;
+            finish(selectedId);
+          },
+        };
+      });
+      const menu = Menu.buildFromTemplate(template);
+      const popupOptions: Electron.PopupOptions = {
+        window: windowRef,
+        callback: () => {
+          setImmediate(() => finish(selectedId));
+        },
+      };
+      if (anchor) {
+        const bounds = windowRef.getContentBounds();
+        popupOptions.x = Math.max(0, Math.min(Math.max(0, bounds.width), Math.round(anchor.x)));
+        popupOptions.y = Math.max(0, Math.min(Math.max(0, bounds.height), Math.round(anchor.y)));
+      }
+      menu.popup(popupOptions);
+    });
+  });
   ipcMain.handle('d06:set-viewport', async (event, input, expectedWorkspaceId) => {
     senderIsShell(event);
     assertNoActiveRecording('更改视口');
@@ -2735,6 +2892,7 @@ function registerIpc(): void {
   ipcMain.handle('d06:canvas-zoom-step', (event, action) => { senderIsShell(event); return applyCanvasZoomStep(action); });
   ipcMain.handle('d06:canvas-pan', (event, input) => { senderIsShell(event); return applyCanvasPan(input); });
   ipcMain.handle('d06:canvas-hand-mode', (event, enabled) => { senderIsShell(event); return applyCanvasHandMode(enabled); });
+  ipcMain.handle('d06:canvas-restore-transform', (event, input) => { senderIsShell(event); return applyCanvasRestoreTransform(input); });
   ipcMain.on('d06:preview-wheel-zoom', (event, input) => {
     if (!mainView || mainView.webContents.isDestroyed() || event.sender !== mainView.webContents) return;
     applyCanvasWheelZoom(input, true);
@@ -2744,6 +2902,24 @@ function registerIpc(): void {
     applyCanvasPan(input);
   });
   ipcMain.on('d06:preview-input', (event) => { if (!mainView || event.sender !== mainView.webContents || event.senderFrame !== mainView.webContents.mainFrame) return; if (!previewHasUnsavedInput) { previewHasUnsavedInput = true; syncPreviewState(); } });
+  ipcMain.on('d05:present-key', (event, rawInput) => {
+    if (productSurface !== 'present' || !mainView || mainView.webContents.isDestroyed() || !windowRef || windowRef.isDestroyed()) return;
+    if (event.sender !== mainView.webContents || event.senderFrame !== mainView.webContents.mainFrame) return;
+    if (!rawInput || typeof rawInput !== 'object') return;
+    const input = rawInput as Record<string, unknown>;
+    const code = input.code;
+    if (code !== 'ArrowLeft' && code !== 'ArrowRight' && code !== 'Space') return;
+    const shiftKey = Boolean(input.shiftKey);
+    const key = code === 'Space' ? 'Space' : code;
+    const direction = code === 'ArrowLeft' || (code === 'Space' && shiftKey) ? 'prev' : 'next';
+    windowRef.webContents.send('d05:product-preview-signal', {
+      type: 'present-key',
+      key,
+      code,
+      shiftKey,
+      direction,
+    });
+  });
   ipcMain.on('d09:preview-event', (event, input) => { queueRecordingEvent(event, input); });
   ipcMain.handle('d05:preview-state', (event) => { senderIsShell(event); return previewState; });
   ipcMain.handle('d05:navigate', (event, direction) => { senderIsShell(event); if (!mainView || mainView.webContents.isDestroyed() || (direction !== 'back' && direction !== 'forward')) return false; const history = mainView.webContents.navigationHistory; if (direction === 'back' ? !history.canGoBack() : !history.canGoForward()) return false; direction === 'back' ? history.goBack() : history.goForward(); return true; });
@@ -3186,6 +3362,57 @@ function registerIpc(): void {
     if (oldPreview && oldPreview !== preview) { await oldPreview.close(); ownedSessions.splice(ownedSessions.indexOf(oldPreview), 1); }
     if (oldRevisionSession) await closeRevisionPreview(oldRevisionSession.workspaceId, oldRevisionSession.sessionId).catch(() => undefined);
     return { workspaceId: workspace.workspaceId, revisionId: revision };
+  });
+  ipcMain.handle('d03:open-demo-project', async (event) => {
+    senderIsShell(event);
+    assertNoActiveRecording('打开内置演示项目');
+    if (replayStartBusy) throw new Error('回放启动期间不能切换项目');
+    await closeReplaySession();
+    const sourceDir = path.join(samplesRoot, 'orders-r17');
+    if (!existsSync(path.join(sourceDir, 'stonemark.project.json'))) {
+      throw new Error('内置演示样例（orders-r17）不可用');
+    }
+    const demoDir = path.join(app.getPath('userData'), 'demo-projects', 'orders-r17');
+    const manifestPath = path.join(demoDir, 'stonemark.project.json');
+    if (!existsSync(manifestPath)) {
+      await mkdir(path.dirname(demoDir), { recursive: true });
+      await cp(sourceDir, demoDir, { recursive: true, force: true });
+    }
+    try {
+      const rawManifest = JSON.parse(await readFile(manifestPath, 'utf8')) as Record<string, unknown>;
+      const legacyDemoNames = new Set(['订单验收样例 R17', '订单评审样例 R17', '订单验收样例 R18', 'orders-r17', 'orders-r18']);
+      if (rawManifest && typeof rawManifest === 'object' && typeof rawManifest.name === 'string' && legacyDemoNames.has(rawManifest.name.trim())) {
+        rawManifest.name = '订单管理示例';
+        await writeFile(manifestPath, `${JSON.stringify(rawManifest, null, 2)}\n`, 'utf8');
+      }
+    } catch { /* 隔离副本清单格式化失败时保持原状，不影响演示项目打开 */ }
+    const resolvedDemoDir = await realpath(demoDir).catch(() => demoDir);
+    const trashed = await listProjectTrash().catch(() => []);
+    for (const item of trashed) {
+      if (typeof item.directory === 'string' && sameLocalPath(item.directory, resolvedDemoDir)) {
+        if (existsSync(manifestPath)) await restoreProjectWorkspace(item.workspaceId).catch(() => undefined);
+        else await purgeProjectWorkspace(item.workspaceId).catch(() => undefined);
+      }
+    }
+    const archived = await listArchivedProjectWorkspaces().catch(() => []);
+    for (const item of archived) {
+      if (typeof item.directory === 'string' && sameLocalPath(item.directory, resolvedDemoDir)) {
+        await unarchiveProjectWorkspace(item.workspaceId).catch(() => undefined);
+      }
+    }
+    const inspection = await inspectProjectDirectory(resolvedDemoDir);
+    if (inspection.kind !== 'project') throw new Error('内置演示项目清单无效');
+    const nextWorkspace = await openProjectDirectory(inspection.selectionToken);
+    const index = await requestProjectIndex(nextWorkspace.workspaceId);
+    await replaceWorkspace(nextWorkspace);
+    await rememberWorkspace(nextWorkspace);
+    return {
+      context: { ...workspace, directory: resolvedDemoDir },
+      index,
+      directory: resolvedDemoDir,
+      name: workspace.project.name,
+      workspaceId: workspace.workspaceId,
+    };
   });
 }
 

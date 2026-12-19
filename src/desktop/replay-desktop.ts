@@ -20,6 +20,148 @@ type DomCommand = {
 
 type DomReply = { ok: boolean; retryable?: boolean; message: string; actual?: { visible?: boolean; text?: string; value?: string } };
 
+type HighlightPayload = {
+  label: string;
+  locator?: DomCommand['locator'];
+  durationMs: number;
+};
+
+const REPLAY_ACTION_LABELS: Record<RecordedStep['kind'], string> = {
+  navigate: '跳转',
+  click: '点击',
+  fill: '输入',
+  select: '选择',
+  scroll: '滚动',
+  wait: '等待',
+  check: '检查',
+};
+
+export function formatReplayHudLabel(step: Pick<RecordedStep, 'kind' | 'locator' | 'target'>, stepIndex?: number, totalSteps?: number): string {
+  const action = REPLAY_ACTION_LABELS[step.kind] ?? '操作';
+  const progress = Number.isInteger(stepIndex) && Number.isInteger(totalSteps) && (totalSteps ?? 0) > 0
+    ? `${(stepIndex ?? 0) + 1}/${totalSteps} · `
+    : '';
+  const rawName = step.locator?.name || step.locator?.text || step.target || '';
+  const name = rawName.replace(/\s+/g, ' ').trim().slice(0, 20);
+  return name ? `${progress}${action} · ${name}` : `${progress}${action}`;
+}
+
+function replayHighlightDriver(payload: HighlightPayload): void {
+  const doc = document;
+  if (!doc?.body) return;
+  const normalized = (value: unknown) => typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, 4000) : '';
+  const roleOf = (element: Element) => {
+    const explicit = element.getAttribute('role');
+    if (explicit) return explicit;
+    const tag = element.tagName.toLowerCase();
+    if (tag === 'button') return 'button';
+    if (tag === 'a') return 'link';
+    if (tag === 'select') return (element as HTMLSelectElement).multiple ? 'listbox' : 'combobox';
+    if (tag === 'textarea') return 'textbox';
+    if (tag === 'input') {
+      const type = (element as HTMLInputElement).type;
+      if (type === 'checkbox') return 'checkbox';
+      if (type === 'radio') return 'radio';
+      return 'textbox';
+    }
+    return '';
+  };
+  const nameOf = (element: Element) => {
+    const labelled = element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement || element instanceof HTMLSelectElement
+      ? Array.from(element.labels || []).map((label) => normalized(label.innerText || label.textContent)).filter(Boolean).join(' ')
+      : '';
+    return normalized(element.getAttribute('aria-label') || element.getAttribute('title') || labelled || (element as HTMLElement).innerText || element.textContent);
+  };
+
+  // 顶部轻盈步骤进度标签
+  const hudId = '__stonemark_replay_hud';
+  let hud = doc.getElementById(hudId);
+  if (!hud) {
+    hud = doc.createElement('div');
+    hud.id = hudId;
+    hud.setAttribute('aria-hidden', 'true');
+    hud.style.cssText = [
+      'position:fixed',
+      'top:12px',
+      'left:50%',
+      'transform:translateX(-50%)',
+      'display:inline-flex',
+      'align-items:center',
+      'gap:8px',
+      'padding:6px 14px',
+      'border-radius:999px',
+      'background:rgba(31,56,44,0.92)',
+      'color:#f6f1e7',
+      'font:500 12px/1.2 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif',
+      'border:1px solid rgba(200,90,50,0.45)',
+      'box-shadow:0 8px 24px rgba(15,23,18,0.22)',
+      'pointer-events:none',
+      'z-index:2147483647',
+      'max-width:80vw',
+      'white-space:nowrap',
+      'overflow:hidden',
+      'text-overflow:ellipsis',
+    ].join(';');
+    doc.body.appendChild(hud);
+  }
+  hud.textContent = '';
+  const dot = doc.createElement('span');
+  dot.style.cssText = 'width:7px;height:7px;border-radius:50%;background:#d96b43;flex:none;box-shadow:0 0 0 3px rgba(217,107,67,0.28);';
+  const labelSpan = doc.createElement('span');
+  labelSpan.textContent = payload.label;
+  hud.appendChild(dot);
+  hud.appendChild(labelSpan);
+
+  // 目标元素陶土光环
+  const haloId = '__stonemark_replay_halo';
+  const oldHalo = doc.getElementById(haloId);
+  if (oldHalo) oldHalo.remove();
+  const locator = payload.locator;
+  if (!locator || locator.kind === 'page') return;
+  let matches: Element[] = [];
+  if (locator.kind === 'text' && locator.text) {
+    matches = Array.from(doc.querySelectorAll('body *')).filter((element) => normalized((element as HTMLElement).innerText || element.textContent) === normalized(locator.text));
+  } else if (locator.stonemarkId) {
+    matches = Array.from(doc.querySelectorAll('[data-stonemark-id]')).filter((element) => element.getAttribute('data-stonemark-id') === locator.stonemarkId);
+    if (locator.scope) matches = matches.filter((element) => element.parentElement?.closest('[data-stonemark-id]')?.getAttribute('data-stonemark-id') === locator.scope);
+  } else {
+    matches = Array.from(doc.querySelectorAll(locator.tag && /^[a-z][a-z0-9-]{0,31}$/i.test(locator.tag) ? locator.tag : '*'));
+    if (locator.scope) matches = matches.filter((element) => element.closest('[data-stonemark-id]')?.getAttribute('data-stonemark-id') === locator.scope || element.parentElement?.closest('[data-stonemark-id]')?.getAttribute('data-stonemark-id') === locator.scope);
+    if (locator.role) matches = matches.filter((element) => roleOf(element) === locator.role);
+    if (locator.name) matches = matches.filter((element) => nameOf(element) === locator.name);
+    if (locator.tag) matches = matches.filter((element) => element.tagName.toLowerCase() === locator.tag!.toLowerCase());
+  }
+  const target = matches.length === 1 ? matches[0] : null;
+  if (!target) return;
+  try { target.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' as ScrollBehavior }); } catch { /* ignore */ }
+  const rect = target.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return;
+  const halo = doc.createElement('div');
+  halo.id = haloId;
+  halo.setAttribute('aria-hidden', 'true');
+  const pad = 4;
+  halo.style.cssText = [
+    'position:fixed',
+    `left:${Math.max(0, Math.round(rect.left - pad))}px`,
+    `top:${Math.max(0, Math.round(rect.top - pad))}px`,
+    `width:${Math.round(rect.width + pad * 2)}px`,
+    `height:${Math.round(rect.height + pad * 2)}px`,
+    'border:2px solid #c85a32',
+    'border-radius:8px',
+    'background:rgba(200,90,50,0.10)',
+    'box-shadow:0 0 0 4px rgba(200,90,50,0.22),0 6px 18px rgba(200,90,50,0.18)',
+    'pointer-events:none',
+    'z-index:2147483646',
+    'transition:opacity 180ms ease',
+  ].join(';');
+  doc.body.appendChild(halo);
+  const keepMs = Math.max(360, Math.min(2000, payload.durationMs));
+  setTimeout(() => {
+    halo.style.opacity = '0';
+    setTimeout(() => halo.remove(), 200);
+  }, keepMs);
+}
+
 function replayDomDriver(command: DomCommand): DomReply {
   const normalized = (value: unknown) => typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, 4000) : '';
   const roleOf = (element: Element) => {
@@ -162,8 +304,14 @@ export type ReplayDesktopInput = {
   project: Project;
   flow: Readonly<RecordedFlowPayload>;
   variables: ReplayVariables;
+  stepDelayMs?: number;
   onClosed: () => void;
   diagnostic?: (stage: string) => void;
+};
+
+export type ReplayStepMeta = {
+  stepIndex?: number;
+  totalSteps?: number;
 };
 
 export class ReplayDesktop {
@@ -172,6 +320,7 @@ export class ReplayDesktop {
   private readonly project: Project;
   private readonly flow: Readonly<RecordedFlowPayload>;
   private readonly variables: ReplayVariables;
+  private readonly stepDelayMs: number;
   private closing = false;
   private readonly onClosed: () => void;
 
@@ -181,6 +330,7 @@ export class ReplayDesktop {
     this.project = input.project;
     this.flow = input.flow;
     this.variables = input.variables;
+    this.stepDelayMs = Math.max(0, Math.min(5000, Number(input.stepDelayMs) || 0));
     this.onClosed = input.onClosed;
     window.on('closed', () => { if (!this.closing) this.onClosed(); });
   }
@@ -261,12 +411,21 @@ export class ReplayDesktop {
     return null;
   }
 
-  async runStep(step: RecordedStep, signal: AbortSignal): Promise<ReplayDriverResult> {
+  async runStep(step: RecordedStep, signal: AbortSignal, meta?: ReplayStepMeta): Promise<ReplayDriverResult> {
     if (signal.aborted || this.window.isDestroyed()) throw new Error('回放窗口已关闭');
-    if (step.kind === 'navigate') return await this.navigate(step, signal);
+    const stepIndex = meta?.stepIndex ?? this.flow.steps.findIndex((candidate) => candidate.stepId === step.stepId);
+    const totalSteps = meta?.totalSteps ?? this.flow.steps.length;
+    const hudLabel = formatReplayHudLabel(step, stepIndex >= 0 ? stepIndex : undefined, totalSteps);
+    if (step.kind === 'navigate') {
+      const navResult = await this.navigate(step, signal);
+      await this.injectStepOverlay({ label: hudLabel, durationMs: Math.max(400, this.stepDelayMs) });
+      if (this.stepDelayMs > 0) await delay(this.stepDelayMs, signal);
+      return navResult;
+    }
     const pageId = this.currentPageId;
     if (pageId !== step.pageId) throw new ReplayStepError(`步骤要求页面 ${step.pageId}，当前页面为 ${pageId ?? '未登记页面'}`, { ...(pageId ? { pageId } : {}) });
     if (step.kind === 'wait') {
+      await this.injectStepOverlay({ label: hudLabel, durationMs: Math.max(400, Number(step.value) || 400) });
       const duration = Number(step.value);
       await delay(duration, signal);
       return { message: `已等待 ${duration} 毫秒`, actual: { pageId } };
@@ -287,6 +446,12 @@ export class ReplayDesktop {
       ...(step.kind === 'scroll' ? { x: scrollValue[0], y: scrollValue[1] } : {}),
     };
     const contents = this.window.webContents;
+    await this.injectStepOverlay({
+      label: hudLabel,
+      ...(locator ? { locator } : {}),
+      durationMs: Math.max(480, this.stepDelayMs),
+    });
+    if (this.stepDelayMs > 0) await delay(this.stepDelayMs, signal);
     const deadline = Date.now() + 10_000;
     let reply: DomReply | undefined;
     while (!reply) {
@@ -298,6 +463,7 @@ export class ReplayDesktop {
         if (navigation && await navigation.waitForStart(80)) {
           await navigation.waitForFinish();
           await this.applyViewport(signal);
+          await this.injectStepOverlay({ label: hudLabel, durationMs: Math.max(400, this.stepDelayMs) });
           return { message: '点击后页面已导航', actual: { ...(this.currentPageId ? { pageId: this.currentPageId } : {}) } };
         }
         if (result.ok) reply = result;
@@ -306,6 +472,7 @@ export class ReplayDesktop {
         if (navigation && await navigation.waitForStart(30)) {
           await navigation.waitForFinish();
           await this.applyViewport(signal);
+          await this.injectStepOverlay({ label: hudLabel, durationMs: Math.max(400, this.stepDelayMs) });
           return { message: '点击后页面已导航', actual: { ...(this.currentPageId ? { pageId: this.currentPageId } : {}) } };
         }
         if (!(error instanceof ReplayStepError) || !error.retryable || Date.now() >= deadline) throw error;
@@ -313,6 +480,14 @@ export class ReplayDesktop {
       if (!reply) await delay(Math.min(100, Math.max(1, deadline - Date.now())), signal);
     }
     return { message: reply.message, actual: { pageId, ...(reply.actual ?? {}) } };
+  }
+
+  private async injectStepOverlay(payload: HighlightPayload): Promise<void> {
+    if (this.window.isDestroyed() || this.window.webContents.isDestroyed()) return;
+    try {
+      const code = `(${replayHighlightDriver.toString()})(${JSON.stringify(payload)})`;
+      await this.window.webContents.executeJavaScriptInIsolatedWorld(999, [{ code }], true);
+    } catch { /* 页面切换或销毁期间静默跳过高亮注入 */ }
   }
 
   async capturePng(): Promise<Buffer> {
