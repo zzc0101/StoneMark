@@ -1,11 +1,7 @@
-import { h, brandMarkSvg, button, card, empty, status, timeline, toast } from '../ui/components.js';
+import { h, button, card, empty, quietEmpty, status, timeline, toast } from '../ui/components.js';
 import { iconEl } from '../ui/icons.js';
 import { formatRevisionLabel } from '../ui/labels.js';
 import { navigate } from '../ui/router.js';
-
-function renderEmptyStoneSvg() {
-  return brandMarkSvg({ className: 'c-stone-sketch-svg c-brand-mark-hero' });
-}
 
 const hostNames = { dsh: 'DSH', 'claude-code': 'Claude Code', codex: 'Codex', claude: 'Claude Code', antigravity: 'Antigravity' };
 const stateNames = {
@@ -124,11 +120,9 @@ export async function mountHandoff(root, params = {}, ctx = {}) {
   const content = h('section', { class: 'c-handoff-content' });
   const head = h('header', { class: 'c-page-head' }, [
     h('h1', { text: 'AI 协同交接' }),
-    h('p', { class: 'c-lead', text: '打包问题与冻结证据交给编码助手，追踪修复进度并就地对比验收。' }),
   ]);
   page.append(head, content); root.replaceChildren(page);
   let batches = []; let selected = null; let details = null; let batchInstruction = ''; let runs = []; let hostDiscovery = null; let host = 'codex'; let busy = false;
-  let launchingDemo = false;
   let refreshSerial = 0;
   let pollTimer = null;
   let viewState = null;
@@ -624,59 +618,23 @@ export async function mountHandoff(root, params = {}, ctx = {}) {
     renderTimelineInto(vs, buildTimelineEvents(summary, state));
   }
 
-  const openLocalFolder = () => {
-    if (typeof window.stonemarkViewBridge?.openProject === 'function') {
-      window.stonemarkViewBridge.openProject();
-      return;
-    }
-    navigate('/import');
-  };
-
-  const launchDemoProject = async (btn) => {
-    if (launchingDemo) return;
-    launchingDemo = true;
-    if (btn) btn.disabled = true;
-    try {
-      const api = window.stonemarkDesktop;
-      if (typeof api?.openDemoProject === 'function') {
-        const opened = await api.openDemoProject();
-        if (opened) {
-          await window.stonemarkViewBridge?.adoptWorkspace?.(opened);
-          window.dispatchEvent(new Event('stonemark:issues-updated'));
-          toast('已打开示例项目');
-          navigate('/workbench');
-          return;
-        }
-      }
-      if (typeof api?.demo === 'function') {
-        const opened = await api.demo('R17');
-        if (opened) await window.stonemarkViewBridge?.adoptWorkspace?.(opened);
-        toast('已打开示例项目');
-        navigate('/workbench');
-        return;
-      }
-      navigate('/projects/templates');
-    } catch {
-      toast('示例项目启动失败，请重试或直接打开本地目录。', { tone: 'error' });
-    } finally {
-      launchingDemo = false;
-      if (btn && btn.isConnected) btn.disabled = false;
-    }
-  };
-
   function render() {
     if (!workspaceId) {
       viewState = null;
-      const guide = h('div', { class: 'c-empty-guide-stage c-atelier-empty-stage c-workspace-empty-stage' }, [
-        h('section', { class: 'c-card c-empty-guide-card c-atelier-empty-card c-workspace-empty-card', dataset: { workspaceEmpty: 'handoff' } }, [
-          h('div', { class: 'c-empty-guide-art c-atelier-empty-art' }, [renderEmptyStoneSvg()]),
-          h('h2', { class: 'c-empty-guide-title', text: '打开项目后管理 AI 交接' }),
-          h('p', { class: 'c-empty-guide-desc c-muted', text: '选择本地 HTML 原型目录即可打包标注问题交给编码助手并追踪修复进度，或先体验示例项目。' }),
-          h('div', { class: 'c-empty-guide-actions c-atelier-empty-actions' }, [
-            button([iconEl('folder'), h('span', { text: '打开本地目录' })], { tone: 'primary', dataset: { emptyOpenLocal: '' }, onClick: openLocalFolder }),
-            button([iconEl('sparkles'), h('span', { text: '体验示例项目' })], { dataset: { emptyLaunchDemo: '' }, onClick: (event) => void launchDemoProject(event.currentTarget) }),
-          ]),
-        ]),
+      const guide = h('div', { class: 'c-quiet-empty-stage', dataset: { quietEmptyStage: 'handoff' } }, [
+        quietEmpty({
+          icon: 'sparkles',
+          title: '尚未选择要打开的原型项目',
+          description: '从项目列表中选择一个原型项目后，即可打包问题交给 AI 并追踪修复进度。',
+          actions: [
+            button('返回项目列表', {
+              tone: 'primary',
+              dataset: { emptyGoProjects: '' },
+              onClick: () => navigate('/projects'),
+            }),
+          ],
+          dataset: { quietEmpty: 'handoff' },
+        }),
       ]);
       content.replaceChildren(guide, message);
       return;

@@ -1,4 +1,4 @@
-import { h, brandMarkSvg, button } from '../ui/components.js';
+import { h, button } from '../ui/components.js';
 import { navigate } from '../ui/router.js';
 import { iconEl } from '../ui/icons.js';
 
@@ -35,7 +35,7 @@ function renderStateSketch(kind) {
   const strokeAccent = { stroke: 'var(--clay, #C95B3A)', 'stroke-width': '1.5', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' };
 
   if (kind === 'empty') {
-    return brandMarkSvg({ className: 'c-stone-sketch-svg c-brand-mark-hero' });
+    return h('div', { class: 'c-quiet-empty-icon', 'aria-hidden': 'true' }, [iconEl('folder', { size: 20 })]);
   }
   if (kind === 'missing') {
     return svgNode('svg', baseProps, [
@@ -80,7 +80,7 @@ function renderStateSketch(kind) {
 }
 
 const cards = [
-  ['empty', '还没有项目', '第一次打开', '还没有打开过项目。选一个 HTML 目录，或者从最近项目继续。', '打开项目', 'folder', () => window.stonemarkViewBridge?.openProject()],
+  ['empty', '尚未选择要打开的原型项目', '未选择项目', '从项目列表中选择任意原型即可进入画布预览与标注评审。', '返回项目列表', 'projects', () => navigate('/projects')],
   ['missing', '这个目录不在了', '项目找不到', '原来的目录被移动或重命名。重新选择位置后，评审记录仍会保留。', '重新定位', 'locate', () => { navigate('/projects/manage'); }],
   ['offline', '本机服务没有启动', '服务断开', '画布还能查看；保存标注和验收需要服务连接。', '重试连接', 'refresh', () => void window.stonemarkDesktop?.retry?.()],
   ['page-missing', '登记页面文件缺失', '页面缺失', '该页面已登记，但对应文件当前无法打开。可以检查页面清单或重新选择项目目录。', '查看页面清单', 'projects', () => navigate('/projects/manage')],

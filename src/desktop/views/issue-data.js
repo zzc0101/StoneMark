@@ -2,6 +2,29 @@ const issueStatuses = ['draft', 'returned', 'needsRelocation', 'continuable', 'u
 
 export async function findIssueSources(workspaceId) {
   const api = window.stonemarkDesktop;
+  if (typeof api?.listGlobalIssues === 'function') {
+    try {
+      const res = await api.listGlobalIssues();
+      if (res && !res.serviceError && Array.isArray(res.items)) {
+        const seen = new Set();
+        const out = [];
+        for (const item of res.items) {
+          const key = `${item.workspaceId || ''}:${item.reviewId}`;
+          if (!item?.reviewId || seen.has(key)) continue;
+          seen.add(key);
+          out.push({
+            id: item.reviewId,
+            title: item.draft?.fields?.expected || '未命名问题',
+            status: statusText[item.status] || '',
+            workspaceId: item.workspaceId || null,
+            projectName: item.projectName || '',
+            batchId: item.batchId || null,
+          });
+        }
+        return out;
+      }
+    } catch { /* 回退到单项目查询 */ }
+  }
   const snapshot = window.stonemarkViewBridge?.snapshot?.();
   if (!workspaceId || snapshot?.context?.kind !== 'workspace' || snapshot.workspaceId !== workspaceId || !api?.listFeedbackIssues) return [];
   const desktopContext = await api.context?.().catch(() => null);
@@ -15,7 +38,7 @@ export async function findIssueSources(workspaceId) {
     if (next === null || next === undefined || next <= offset) break;
     offset = next;
   }
-  return [...sources].map(([id, title]) => ({ id, title }));
+  return [...sources].map(([id, title]) => ({ id, title, workspaceId }));
 }
 
 export const statusText = {

@@ -1,4 +1,5 @@
 import { h, button, card, empty, status, promptDialog } from '../ui/components.js';
+import { iconEl } from '../ui/icons.js';
 import { navigate } from '../ui/router.js';
 
 const templateName = (item) => item.name || '未命名模板';
@@ -6,7 +7,12 @@ const templateName = (item) => item.name || '未命名模板';
 export async function mountProjectsTemplates(root, params = {}, ctx = {}) {
   const page = h('div', { class: 'c-projects-page' });
   const head = h('header', { class: 'c-page-head' }, [h('h1', { text: '项目模板' }), h('p', { class: 'c-lead', text: '模板来自已登记项目的项目清单结构。创建模板只写入 stonemark.project.json，不复制或移动源文件。' })]);
-  head.append(h('div', { class: 'c-actions' }, [button('返回项目列表', { onClick: () => navigate('/projects') }), button('回收站', { onClick: () => navigate('/projects/trash') })]));
+  head.append(h('div', { class: 'c-actions c-subpage-actions' }, [
+    button([iconEl('arrow-left'), h('span', { text: '返回项目列表' })], { class: 'c-ghost', onClick: () => navigate('/projects') }),
+    h('span', { class: 'c-grow' }),
+    button([iconEl('settings'), h('span', { text: '项目管理' })], { class: 'c-ghost', onClick: () => navigate('/projects/manage') }),
+    button([iconEl('trash'), h('span', { text: '回收站' })], { class: 'c-ghost', onClick: () => navigate('/projects/trash') }),
+  ]));
   page.append(head);
   const content = h('section', { class: 'c-content-block' }); page.append(content); root.replaceChildren(page);
   content.append(h('div', { class: 'c-loading', text: '正在准备模板…' }));

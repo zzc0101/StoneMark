@@ -2,14 +2,54 @@ import { h, button, card, empty, status, promptDialog } from '../ui/components.j
 import { iconEl } from '../ui/icons.js';
 import { navigate } from '../ui/router.js';
 import { candidateFileLabel, formatProjectDisplayName, moduleLabel, pageLabel, scenarioLabel, scenarioValue } from '../ui/labels.js';
+import { onLocaleChange } from '../ui/i18n.js';
 
 function cleanError() { return '工作区服务未完成请求'; }
 function pageStatus(value) { return ({ present: '已登记', missing: '缺失', invalid: '不可用', unsafe: '不安全' })[value] || '待检查'; }
 
+async function activateWorkspace(workspaceId) {
+  if (!workspaceId) return false;
+  const activeId = window.stonemarkViewBridge?.snapshot?.()?.workspaceId || null;
+  if (activeId === workspaceId) return true;
+  if (typeof window.stonemarkDesktop?.openRegistered !== 'function') {
+    throw new Error('工作区服务不可用');
+  }
+  const opened = await window.stonemarkDesktop.openRegistered(workspaceId);
+  await window.stonemarkViewBridge?.adoptWorkspace?.(opened);
+  window.dispatchEvent(new Event('stonemark:issues-updated'));
+  return true;
+}
+
 export async function mountProjectsManage(root, params = {}, ctx = {}) {
   const page = h('div', { class: 'c-project-manage' });
   const head = h('header', { class: 'c-page-head' }, [h('h1', { text: '项目管理' }), h('p', { class: 'c-lead', text: '查看页面清单、登记候选页面、检查缺失资源并重新定位项目。' })]);
-  head.append(h('div', { class: 'c-actions' }, [button([iconEl('arrow-right'), h('span', { text: '在画布打开' })], { tone: 'primary', onClick: () => navigate('/workbench') }), button([iconEl('layers'), h('span', { text: '模板' })], { onClick: () => navigate('/projects/templates') }), button([iconEl('arrow-left'), h('span', { text: '返回项目列表' })], { onClick: () => navigate('/projects') })])); page.append(head);
+  let currentItem = null;
+  const openInWorkbenchBtn = button([iconEl('arrow-right'), h('span', { text: '在画布打开' })], {
+    tone: 'primary',
+    dataset: { manageOpenWorkbench: '' },
+    onClick: async () => {
+      if (currentItem?.workspaceId) {
+        openInWorkbenchBtn.disabled = true;
+        try {
+          await activateWorkspace(currentItem.workspaceId);
+          navigate('/workbench');
+        } catch {
+          window.stonemarkReviewMessage?.('无法切换到该项目，请检查目录是否仍可访问后重试。');
+        } finally {
+          if (openInWorkbenchBtn.isConnected) openInWorkbenchBtn.disabled = false;
+        }
+        return;
+      }
+      navigate('/workbench');
+    },
+  });
+  head.append(h('div', { class: 'c-actions c-subpage-actions' }, [
+    button([iconEl('arrow-left'), h('span', { text: '返回项目列表' })], { class: 'c-ghost', onClick: () => navigate('/projects') }),
+    h('span', { class: 'c-grow' }),
+    button([iconEl('layers'), h('span', { text: '项目模板' })], { class: 'c-ghost', onClick: () => navigate('/projects/templates') }),
+    button([iconEl('trash'), h('span', { text: '回收站' })], { class: 'c-ghost', onClick: () => navigate('/projects/trash') }),
+    openInWorkbenchBtn,
+  ])); page.append(head);
   const content = h('section', { class: 'c-content-block' }); page.append(content); root.replaceChildren(page);
   content.append(h('div', { class: 'c-loading', text: '正在准备项目索引…' }));
   try {
@@ -17,10 +57,20 @@ export async function mountProjectsManage(root, params = {}, ctx = {}) {
     const requested = ctx.search?.get('workspace') || params.workspaceId || snapshot.workspaceId;
     const entries = await window.stonemarkDesktop?.listProjects?.() || [];
     const item = entries.find((entry) => entry.workspaceId === requested) || entries[0];
-    if (!item) { content.replaceChildren(empty('还没有已登记项目。先打开一个本地目录开始。', button('打开项目', { tone: 'primary', onClick: () => window.stonemarkViewBridge?.openProject?.() }))); return; }
+    currentItem = item || null;
+    if (!item) { content.replaceChildren(empty('还没有已登记项目。先打开一个本地目录开始。', button('打开本地目录', { tone: 'primary', onClick: () => navigate('/import') }))); return; }
     const index = await window.stonemarkDesktop.projectIndex(item.workspaceId);
     if (!ctx.isCurrent?.()) return;
     renderIndex(content, item, index);
+    const unsubLocale = onLocaleChange(() => {
+      if (!ctx.isCurrent?.()) return;
+      const latestDisplayName = formatProjectDisplayName(index?.project?.name || item.name || '未命名项目');
+      const nameHeading = content.querySelector('.c-manage-name');
+      if (nameHeading) nameHeading.textContent = latestDisplayName;
+      const nameInput = content.querySelector('input[aria-label="项目名称"], input[aria-label="Project Name"]');
+      if (nameInput && nameInput.readOnly) nameInput.value = latestDisplayName;
+    });
+    ctx.cleanup?.(() => unsubLocale?.());
   } catch (error) { content.replaceChildren(h('div', { class: 'c-error', role: 'alert' }, [h('strong', { text: '项目索引读取失败。' }), h('p', { text: `影响：页面登记和缺失检查暂时不可用。下一步：重新打开项目或重新定位后重试。` }), h('small', { text: cleanError(error) })])); }
 }
 
@@ -36,8 +86,9 @@ async function renderIndex(content, item, index) {
     try { const moved = await window.stonemarkDesktop.relocate(item.workspaceId); if (moved) window.stonemarkViewBridge?.adoptWorkspace?.(moved); }
     catch (error) { window.stonemarkReviewMessage?.(`重新定位失败：${cleanError(error)}。请确认目录仍可访问。`); }
   } });
+  const saveTemplate = button([iconEl('layers'), h('span', { text: '保存为模板' })], { title: '将当前项目清单结构保存为项目模板', onClick: async () => { const name = await promptDialog({ title: '保存为项目模板', description: '模板仅保存项目清单结构（模块、页面与场景约定），不复制源文件。', label: '模板名称', defaultValue: project.name || '项目模板', placeholder: '例如：商品运营原型模板', confirmText: '保存模板' }); if (!name?.trim()) return; try { if (typeof window.stonemarkDesktop?.saveProjectTemplate !== 'function') throw new Error('项目服务不可用'); await window.stonemarkDesktop.saveProjectTemplate({ workspaceId: item.workspaceId, name: name.trim() }); window.stonemarkReviewMessage?.('模板已保存。模板只包含项目清单结构，不复制源文件。'); } catch { window.stonemarkReviewMessage?.('模板保存失败。影响：模板未创建。下一步：检查工作区服务后重试。'); } } });
   const displayProjectName = formatProjectDisplayName(project.name || item.name || '未命名项目');
-  const summary = h('div', { class: 'c-manage-summary' }, [h('div', { class: 'c-manage-name', text: displayProjectName }), h('div', { class: 'c-manage-meta', text: `${project.modules?.length || 0} 个模块 · ${pages.length + candidates.length} 个页面` }), h('div', { class: 'c-manage-actions' }, [rescan, relocate])]);
+  const summary = h('div', { class: 'c-manage-summary' }, [h('div', { class: 'c-manage-name', text: displayProjectName }), h('div', { class: 'c-manage-meta', text: `${project.modules?.length || 0} 个模块 · ${pages.length + candidates.length} 个页面` }), h('div', { class: 'c-manage-actions' }, [saveTemplate, rescan, relocate])]);
   const tree = h('div', { class: 'c-manage-tree' });
   const grouped = new Map((project.modules || []).map((module) => [module.id, { module, pages: [] }]));
   for (const page of pages) grouped.get(page.moduleId)?.pages.push(page);
@@ -47,9 +98,17 @@ async function renderIndex(content, item, index) {
   const isActiveWorkspace = activeWorkspaceId === item.workspaceId;
   let workspaceSettings = { network: { allowedOrigins: [] } };
   let settingsVersion = null;
-  if (isActiveWorkspace) {
-    try { const result = await window.stonemarkDesktop?.getWorkspaceSettings?.(); workspaceSettings = result?.settings || { network: { allowedOrigins: [] } }; settingsVersion = result?.version ?? null; } catch { workspaceSettings = { network: { allowedOrigins: [] } }; }
-  }
+  let canSaveNetworkDirectly = isActiveWorkspace;
+  try {
+    const result = isActiveWorkspace
+      ? await window.stonemarkDesktop?.getWorkspaceSettings?.()
+      : await window.stonemarkDesktop?.getWorkspaceSettings?.(item.workspaceId);
+    if (result && (!result.workspaceId || result.workspaceId === item.workspaceId)) {
+      workspaceSettings = result.settings || { network: { allowedOrigins: [] } };
+      settingsVersion = result.version ?? null;
+      if (!isActiveWorkspace && result.workspaceId === item.workspaceId) canSaveNetworkDirectly = true;
+    }
+  } catch { workspaceSettings = { network: { allowedOrigins: [] } }; }
   const projectName = h('input', { class: 'c-input', value: displayProjectName, 'aria-label': '项目名称', readOnly: true, title: '项目名称来自项目清单 stonemark.project.json' });
   const entry = h('select', { class: 'c-input', disabled: !isActiveWorkspace }, [h('option', { value: '', text: '继承项目默认' }), ...pages.map((page) => h('option', { value: page.pageId, text: pageLabel(page, index) }))]);
   entry.value = workspaceSettings.defaultEntryPageId || project.entryPageId || '';
@@ -64,7 +123,7 @@ async function renderIndex(content, item, index) {
   const projectDefaultScene = project.defaultScenarioId;
   scenario.value = noScenario ? '' : (workspaceSettings.defaultScenarioId || projectDefaultScene || '');
   scenario.addEventListener('change', () => { noScenario = false; });
-  const saveDefaults = button('保存', { tone: 'primary', disabled: !isActiveWorkspace, onClick: async (event) => {
+  const saveDefaults = button('保存', { ...(isActiveWorkspace ? { tone: 'primary' } : {}), disabled: !isActiveWorkspace, onClick: async (event) => {
     event.currentTarget.disabled = true;
     try {
       const mode = viewport.value;
@@ -92,11 +151,102 @@ async function renderIndex(content, item, index) {
     } catch { window.stonemarkReviewMessage?.('项目默认值保存失败，请稍后重试。'); }
     finally { event.currentTarget.disabled = false; }
   }});
-  const settings = card([h('h2', { text: '项目默认值' }), !isActiveWorkspace ? h('p', { class: 'c-muted', text: '打开此项目画布后可编辑该项目的默认入口、视口与场景。' }) : null, h('label', { text: '项目名称' }), projectName, h('label', { text: '默认入口' }), entry, h('label', { text: '默认视口' }), viewport, customRow, h('label', { text: '默认场景' }), scenario, h('div', { class: 'c-actions' }, saveDefaults)], { class: 'c-manage-card' });
+  const activateAndEditBtn = !isActiveWorkspace
+    ? button([iconEl('play'), h('span', { text: '设为当前项目并编辑' })], {
+      size: 'sm',
+      dataset: { manageActivateWorkspace: item.workspaceId },
+      onClick: async (event) => {
+        const btn = event.currentTarget;
+        btn.disabled = true;
+        try {
+          await activateWorkspace(item.workspaceId);
+          window.stonemarkReviewMessage?.(`已切换当前项目为「${displayProjectName}」，现可编辑默认设置。`);
+          await renderIndex(content, item, index);
+        } catch {
+          if (btn.isConnected) btn.disabled = false;
+          window.stonemarkReviewMessage?.('切换当前项目失败，请检查项目目录是否可用后重试。');
+        }
+      },
+    })
+    : null;
+  const settings = card([h('h2', { text: '项目默认值' }), !isActiveWorkspace ? h('div', { class: 'c-actions', style: { marginBottom: '10px' } }, [h('p', { class: 'c-muted', text: '当前未激活此项目，切换后即可编辑默认入口、视口与场景。' }), activateAndEditBtn]) : null, h('label', { text: '项目名称' }), projectName, h('label', { text: '默认入口' }), entry, h('label', { text: '默认视口' }), viewport, customRow, h('label', { text: '默认场景' }), scenario, h('div', { class: 'c-actions' }, saveDefaults)], { class: 'c-manage-card' });
+
+  // 单项目外部访问域名白名单（从全局设置统一收归至项目管理）
+  const originsInput = h('textarea', {
+    class: 'c-input c-mono',
+    rows: 4,
+    value: (workspaceSettings.network?.allowedOrigins || []).join('\n'),
+    placeholder: '每行一个 https://... 外部访问域名，例如：\nhttps://cdn.example.com',
+    'aria-label': '外部访问域名白名单',
+    dataset: { manageAllowedOrigins: '' },
+    disabled: !canSaveNetworkDirectly,
+  });
+  const originsError = h('p', { class: 'c-field-error', hidden: true, role: 'alert' });
+  originsInput.addEventListener('input', () => {
+    originsInput.classList.remove('c-field-invalid');
+    originsError.hidden = true;
+    originsError.textContent = '';
+  });
+  const parseAllowedOrigins = (rawText) => {
+    const lines = String(rawText || '').split(/\r?\n/u).map((line) => line.trim()).filter(Boolean);
+    const normalized = [];
+    for (const line of lines) {
+      try {
+        const parsed = new URL(line);
+        if (!['http:', 'https:'].includes(parsed.protocol)) {
+          return { ok: false, error: `「${line}」不是有效的 http:// 或 https:// 域名。` };
+        }
+        if (!normalized.includes(parsed.origin)) normalized.push(parsed.origin);
+      } catch {
+        return { ok: false, error: `「${line}」格式无效，请填写完整域名（例如 https://cdn.example.com）。` };
+      }
+    }
+    return { ok: true, origins: normalized };
+  };
+  const saveOriginsBtn = button('保存白名单', {
+    size: 'sm',
+    ...(canSaveNetworkDirectly ? { tone: 'primary' } : {}),
+    disabled: !canSaveNetworkDirectly,
+    dataset: { manageSaveOrigins: '' },
+    onClick: async (event) => {
+      const btn = event.currentTarget;
+      const parsed = parseAllowedOrigins(originsInput.value);
+      if (!parsed.ok) {
+        originsInput.classList.add('c-field-invalid');
+        originsError.textContent = parsed.error;
+        originsError.hidden = false;
+        return;
+      }
+      btn.disabled = true;
+      try {
+        const next = {
+          ...workspaceSettings,
+          network: { allowedOrigins: parsed.origins },
+        };
+        const result = isActiveWorkspace
+          ? await window.stonemarkDesktop?.saveWorkspaceSettings?.({ settings: next, expectedVersion: settingsVersion }, item.workspaceId)
+          : await window.stonemarkDesktop?.saveWorkspaceSettings?.({ settings: next, expectedVersion: settingsVersion }, item.workspaceId, { allowInactive: true });
+        workspaceSettings = result?.settings || next;
+        settingsVersion = result?.version ?? settingsVersion;
+        originsInput.value = (workspaceSettings.network?.allowedOrigins || parsed.origins).join('\n');
+        window.stonemarkReviewMessage?.('外部访问域名白名单已保存。');
+      } catch {
+        window.stonemarkReviewMessage?.('外部访问域名白名单保存失败，请稍后重试。');
+      } finally {
+        if (btn.isConnected) btn.disabled = false;
+      }
+    },
+  });
+  const networkCard = card([
+    h('h2', { text: '外部访问域名白名单' }),
+    h('p', { class: 'c-muted', text: '原型预览默认拦截外部网络请求以保障安全；每行填写一个允许访问的 https://... 域名。' }),
+    originsInput,
+    originsError,
+    h('div', { class: 'c-actions' }, [saveOriginsBtn]),
+  ], { class: 'c-manage-card', dataset: { manageNetworkCard: item.workspaceId } });
   const archive = button('归档项目', { onClick: async () => { try { if (typeof window.stonemarkDesktop?.archiveProject !== 'function') throw new Error('项目服务不可用'); await window.stonemarkDesktop.archiveProject(item.workspaceId); window.stonemarkReviewMessage?.('项目已归档，源目录和石标数据均保留。'); navigate('/projects'); } catch { window.stonemarkReviewMessage?.('归档失败。影响：项目仍保持当前状态。下一步：检查工作区服务后重试。'); } } });
   const remove = button('移入回收站', { tone: 'danger', onClick: async () => { const expected = project.name || item.name || ''; const typed = await promptDialog({ title: '移入回收站', description: `项目登记将在回收站保留 7 天，不会删除源目录。请输入“${expected}”以确认。`, label: '确认项目名称', placeholder: expected, confirmText: '移入回收站', confirmTone: 'danger', expectedValue: expected }); if (typed !== expected) return; try { if (typeof window.stonemarkDesktop?.deleteProject !== 'function') throw new Error('项目服务不可用'); await window.stonemarkDesktop.deleteProject(item.workspaceId); window.stonemarkReviewMessage?.('项目已移入回收站，源目录和石标数据均保留。'); navigate('/projects'); } catch { window.stonemarkReviewMessage?.('移入回收站失败。影响：项目仍可使用。下一步：检查工作区服务后重试。'); } } });
-  const saveTemplate = button('保存为模板', { onClick: async () => { const name = await promptDialog({ title: '保存为项目模板', description: '模板仅保存项目清单结构（模块、页面与场景约定），不复制源文件。', label: '模板名称', defaultValue: project.name || '项目模板', placeholder: '例如：商品运营原型模板', confirmText: '保存模板' }); if (!name?.trim()) return; try { if (typeof window.stonemarkDesktop?.saveProjectTemplate !== 'function') throw new Error('项目服务不可用'); await window.stonemarkDesktop.saveProjectTemplate({ workspaceId: item.workspaceId, name: name.trim() }); window.stonemarkReviewMessage?.('模板已保存。模板只包含项目清单结构，不复制源文件。'); } catch { window.stonemarkReviewMessage?.('模板保存失败。影响：模板未创建。下一步：检查工作区服务后重试。'); } } });
-  const danger = card([h('h2', { text: '项目生命周期' }), h('p', { class: 'c-muted', text: '归档会从活动列表隐藏，移入回收站会保留 7 天。删除只移除石标登记和评审记录标记，不会移动或删除源文件。' }), h('div', { class: 'c-actions' }, [archive, saveTemplate, remove])], { class: 'c-manage-card c-danger-note' });
-  content.replaceChildren(summary, h('div', { class: 'c-manage-grid' }, [card([h('h2', { text: '页面与模块' }), tree], { class: 'c-manage-card' }), h('div', {}, [candidateCard, settings, danger])]));
+  const danger = card([h('h2', { text: '项目生命周期' }), h('p', { class: 'c-muted', text: '归档会从活动列表隐藏，移入回收站会保留 7 天。删除只移除石标登记和评审记录标记，不会移动或删除源文件。' }), h('div', { class: 'c-actions' }, [archive, remove])], { class: 'c-manage-card c-danger-note' });
+  content.replaceChildren(summary, h('div', { class: 'c-manage-grid' }, [card([h('h2', { text: '页面与模块' }), tree], { class: 'c-manage-card' }), h('div', {}, [candidateCard, settings, networkCard, danger])]));
 }
 async function registerCandidate(item, index, candidate, content) { try { const updated = await window.stonemarkDesktop.registerPage(item.workspaceId, { manifestVersion: index.manifestVersion, path: candidate.path, moduleDirectory: candidate.suggestedModuleDirectory || '.', name: candidate.name || '新页面' }); window.stonemarkReviewMessage?.('页面已登记。'); renderIndex(content, item, updated); } catch (error) { window.stonemarkReviewMessage?.(`页面登记失败：${cleanError(error)}。请重新扫描后再试。`); } }

@@ -1,18 +1,14 @@
-import { h, brandMarkSvg, button, card, empty, status, promptDialog, confirmDialog, toast } from '../ui/components.js';
+import { h, button, card, quietEmpty, status, promptDialog, confirmDialog, toast } from '../ui/components.js';
 import { iconEl } from '../ui/icons.js';
 import { navigate } from '../ui/router.js';
 import { formatRevisionLabel, formatProjectDisplayName } from '../ui/labels.js';
+import { isEnglish, onLocaleChange } from '../ui/i18n.js';
 import { describeStep } from './recording.js';
 
 export { describeStep };
 
-const SVG_NS = 'http://www.w3.org/2000/svg';
 const labels = { saved: '已保存', draft: '草稿' };
 const replayLabels = { passed: '通过', failed: '失败', stopped: '已停止', running: '回放中', paused: '已暂停' };
-
-function renderStoneSketchSvg() {
-  return brandMarkSvg({ className: 'c-stone-sketch-svg c-brand-mark-hero', ariaLabel: 'StoneMark' });
-}
 const VARIABLE_PATTERN = /\{\{([^{}]*)\}\}/g;
 const VARIABLE_KEY = /^\p{L}[\p{L}\p{N}_.-]{0,63}$/u;
 
@@ -153,101 +149,19 @@ function sanitizeStepsForSave(flow) {
 }
 
 export async function mountFlows(root, params = {}, ctx = {}) {
+  const desktop = window.stonemarkDesktop;
+  const isGlobalCapable = typeof desktop?.listGlobalFlows === 'function';
   const snapInit = window.stonemarkViewBridge?.snapshot?.() || {};
-  const workspaceId = snapInit.workspaceId || '';
-  const hasWorkspace = Boolean(snapInit.context?.kind === 'workspace' && workspaceId);
+  const initWorkspaceId = snapInit.workspaceId || '';
+  const hasSingleWorkspace = Boolean(snapInit.context?.kind === 'workspace' && initWorkspaceId);
 
-  const page = h('div', { class: 'c-flows-page' });
-  const headActions = hasWorkspace
-    ? h('div', { class: 'c-actions' }, [
-      button([iconEl('plus'), h('span', { text: '录制新流程' })], {
-        tone: 'primary',
-        title: '打开画布录制一条新的可回放交互流程',
-        dataset: { flowsRecordNew: '' },
-        onClick: () => navigate('/workbench/record'),
-      }),
-    ])
-    : null;
-  const head = h('header', { class: 'c-page-head c-action-head c-flows-head' }, [
-    h('h1', { text: '交互流程' }),
-    h('p', { class: 'c-lead', text: '录制真实操作路径与检查点，在独立环境中一键回放验证。' }),
-    headActions,
-  ]);
-  page.append(head);
-  const content = h('section', { class: 'c-flows-content' });
-  page.append(content);
-  root.replaceChildren(page);
-
-  let launchingDemo = false;
-  const openLocalDirectory = () => {
-    if (typeof window.stonemarkViewBridge?.openProject === 'function') {
-      window.stonemarkViewBridge.openProject();
-      return;
-    }
-    navigate('/import');
-  };
-  const launchDemoProject = async (triggerBtn = null) => {
-    if (launchingDemo) return;
-    launchingDemo = true;
-    if (triggerBtn) triggerBtn.disabled = true;
-    try {
-      const api = window.stonemarkDesktop;
-      if (typeof api?.openDemoProject === 'function') {
-        const opened = await api.openDemoProject();
-        if (opened) {
-          await window.stonemarkViewBridge?.adoptWorkspace?.(opened);
-          window.dispatchEvent(new Event('stonemark:issues-updated'));
-          const displayName = formatProjectDisplayName(opened.name || opened.index?.project?.name || '') || '订单管理示例';
-          toast(`已打开示例项目：${displayName}`);
-          navigate('/workbench');
-          return;
-        }
-      }
-      if (typeof api?.demo === 'function') {
-        const opened = await api.demo('R17');
-        if (opened) await window.stonemarkViewBridge?.adoptWorkspace?.(opened);
-        toast('已进入示例项目工作台');
-        navigate('/workbench');
-        return;
-      }
-      toast('当前环境暂未启用示例项目，已为你跳转到项目模板页。');
-      navigate('/projects/templates');
-    } catch {
-      toast('示例项目启动失败，请重试或直接打开本地目录。', { tone: 'error' });
-    } finally {
-      launchingDemo = false;
-      if (triggerBtn && triggerBtn.isConnected) triggerBtn.disabled = false;
-    }
-  };
-
-  if (!hasWorkspace) {
-    content.append(h('div', { class: 'c-empty-guide-stage', dataset: { emptyGuide: 'flows' } }, [
-      h('section', { class: 'c-card c-empty-guide-card' }, [
-        h('div', { class: 'c-empty-guide-art', 'aria-hidden': 'true' }, [renderStoneSketchSvg()]),
-        h('h2', { class: 'c-empty-guide-title', text: '打开项目后即可管理交互流程' }),
-        h('p', {
-          class: 'c-empty-guide-desc c-muted',
-          text: '选择本地 HTML 原型目录开始录制与回放关键路径，或直接打开示例项目体验完整流程。',
-        }),
-        h('div', { class: 'c-empty-guide-actions' }, [
-          button([iconEl('folder'), h('span', { text: '打开本地目录' })], {
-            tone: 'primary',
-            dataset: { emptyOpenLocal: '' },
-            onClick: openLocalDirectory,
-          }),
-          button([iconEl('sparkles'), h('span', { text: '体验示例项目' })], {
-            disabled: launchingDemo,
-            dataset: { emptyDemoLaunch: '' },
-            onClick: (event) => void launchDemoProject(event.currentTarget),
-          }),
-        ]),
-      ]),
-    ]));
-    return;
-  }
-
+  let projects = [];
+  let selectedWorkspaceId = ctx.search?.get?.('workspace') || params?.workspaceId || '';
   let flows = [];
   let runs = [];
+  let loadError = '';
+  let hasAnyProject = isGlobalCapable ? false : hasSingleWorkspace;
+  const revisionCache = new Map();
   let revisions = [];
   let latestRevisionId = '';
   let baselineRevisionId = snapInit.history?.baseline?.revisionId || '';
@@ -257,42 +171,298 @@ export async function mountFlows(root, params = {}, ctx = {}) {
   let viewedRunId = null;
   let editingFlow = null;
   let savingEdit = false;
-  let pace = 'observe'; // 'fast' | 'observe'
+  let pace = 'observe';
   const evidenceCache = new Map();
-  const catalog = () => window.stonemarkViewBridge?.snapshot?.()?.index || snapInit.index || {};
 
-  try {
-    if (workspaceId && window.stonemarkDesktop?.revisionHistory) {
-      const hist = await window.stonemarkDesktop.revisionHistory(workspaceId, 0).catch(() => null);
-      revisions = hist?.revisions || [];
-      latestRevisionId = hist?.latestRevisionId || revisions[0]?.revisionId || '';
-      baselineRevisionId = hist?.baseline?.revisionId || baselineRevisionId;
-      selectedRevision = snapInit.preview?.revisionId || latestRevisionId || '';
+  const ensureWorkspaceActive = async (targetWorkspaceId) => {
+    if (!targetWorkspaceId) return true;
+    const currentWid = window.stonemarkViewBridge?.snapshot?.()?.workspaceId || null;
+    if (currentWid === targetWorkspaceId) return true;
+    if (typeof desktop?.openRegistered !== 'function') return true;
+    const opened = await desktop.openRegistered(targetWorkspaceId);
+    if (opened) {
+      await window.stonemarkViewBridge?.adoptWorkspace?.(opened);
     }
-    const hiddenIds = readHiddenFlowIds(workspaceId);
-    let offset = 0;
-    do {
-      const result = await window.stonemarkDesktop.listRecordedFlows(offset);
-      for (const item of result.items || []) {
-        if (!hiddenIds.has(item.flowId)) flows.push(item);
+    return true;
+  };
+
+  const flowProjectName = (flow) => {
+    const raw = flow?.projectName
+      || projects.find((p) => p.workspaceId === flow?.workspaceId)?.projectName
+      || projects.find((p) => p.workspaceId === flow?.workspaceId)?.name
+      || '';
+    return raw ? formatProjectDisplayName(raw) : '';
+  };
+
+  const page = h('div', { class: 'c-flows-page' });
+  const projectFilter = h('select', {
+    class: 'c-input c-project-filter-select',
+    'aria-label': '按项目筛选流程',
+    title: '按所属项目筛选交互流程',
+    dataset: { flowsProjectFilter: '' },
+    hidden: !isGlobalCapable,
+    onchange: (event) => {
+      selectedWorkspaceId = event.target.value || '';
+      editingFlow = null;
+      viewedRunId = null;
+      render();
+    },
+  });
+
+  const handleRecordNew = async () => {
+    if (isGlobalCapable) {
+      const targetWid = selectedWorkspaceId || (projects.length === 1 ? projects[0].workspaceId : '');
+      if (!targetWid) {
+        if (!projects.length) {
+          navigate('/projects');
+          return;
+        }
+        toast('当前为全部项目视角，请先在上方筛选目标项目后再新建录制。');
+        projectFilter.focus?.();
+        return;
       }
-      offset = result.nextOffset;
-    } while (offset != null);
-    const allRuns = [];
-    for (const flow of flows) {
-      let runOffset = 0;
-      do {
-        const result = await window.stonemarkDesktop.listReplayRuns(flow.flowId, runOffset);
-        allRuns.push(...(result.items || []));
-        runOffset = result.nextOffset;
-      } while (runOffset != null);
+      try {
+        await ensureWorkspaceActive(targetWid);
+      } catch {
+        toast('切换到目标项目失败，请检查项目目录是否可用。', { tone: 'error' });
+        return;
+      }
     }
-    runs = allRuns;
-    if (!ctx.isCurrent?.()) return;
-    selected = flows[0] || null;
-    render();
-  } catch {
-    content.append(h('p', { class: 'c-error', role: 'alert', text: '流程读取失败。请确认工作区服务可用后重试。' }));
+    navigate('/workbench/record');
+  };
+
+  const recordNewBtn = button([iconEl('plus'), h('span', { text: '录制新流程' })], {
+    tone: 'primary',
+    title: '打开画布录制一条新的可回放交互流程',
+    dataset: { flowsRecordNew: '' },
+    onClick: () => void handleRecordNew(),
+  });
+  const headActions = h('div', { class: 'c-actions' }, [
+    projectFilter,
+    recordNewBtn,
+  ]);
+  const head = h('header', { class: 'c-page-head c-action-head c-flows-head' }, [
+    h('h1', { text: '交互流程' }),
+    headActions,
+  ]);
+  page.append(head);
+  const content = h('section', { class: 'c-flows-content' });
+  page.append(content);
+  root.replaceChildren(page);
+
+  function syncProjectFilter() {
+    if (!isGlobalCapable) {
+      projectFilter.hidden = true;
+      return;
+    }
+    projectFilter.hidden = false;
+    const validIds = new Set(projects.map((p) => p.workspaceId));
+    if (selectedWorkspaceId && validIds.size > 0 && !validIds.has(selectedWorkspaceId)) {
+      selectedWorkspaceId = '';
+    }
+    const opts = [
+      h('option', { value: '', text: `全部项目（${projects.length}）`, selected: !selectedWorkspaceId }),
+      ...projects.map((proj) => {
+        const display = formatProjectDisplayName(proj.projectName || proj.name || '未命名项目');
+        return h('option', { value: proj.workspaceId, text: display, selected: proj.workspaceId === selectedWorkspaceId });
+      }),
+    ];
+    projectFilter.replaceChildren(...opts);
+    projectFilter.value = selectedWorkspaceId;
+  }
+
+  async function ensureRevisionsLoaded(targetWid) {
+    if (!targetWid || typeof desktop?.revisionHistory !== 'function') {
+      revisions = [];
+      latestRevisionId = '';
+      baselineRevisionId = '';
+      selectedRevision = '';
+      return;
+    }
+    if (revisionCache.has(targetWid)) {
+      const cached = revisionCache.get(targetWid);
+      revisions = cached.revisions;
+      latestRevisionId = cached.latestRevisionId;
+      baselineRevisionId = cached.baselineRevisionId;
+      if (!revisions.some((r) => r.revisionId === selectedRevision)) {
+        selectedRevision = latestRevisionId || revisions[0]?.revisionId || '';
+      }
+      return;
+    }
+    try {
+      const hist = await desktop.revisionHistory(targetWid, 0).catch(() => null);
+      if (!ctx.isCurrent?.()) return;
+      const revList = hist?.revisions || [];
+      const latest = hist?.latestRevisionId || revList[0]?.revisionId || '';
+      const baseline = hist?.baseline?.revisionId || '';
+      revisionCache.set(targetWid, { revisions: revList, latestRevisionId: latest, baselineRevisionId: baseline });
+      if (selected && (selected.workspaceId || initWorkspaceId) === targetWid) {
+        revisions = revList;
+        latestRevisionId = latest;
+        baselineRevisionId = baseline;
+        selectedRevision = (window.stonemarkViewBridge?.snapshot?.()?.workspaceId === targetWid
+          ? window.stonemarkViewBridge?.snapshot?.()?.preview?.revisionId
+          : '') || latest || '';
+        render();
+      }
+    } catch { /* ignore */ }
+  }
+
+  function buildEmptyFlowsFrame() {
+    const emptyActions = selectedWorkspaceId
+      ? [
+        button('查看全部项目', {
+          size: 'sm',
+          onClick: () => {
+            selectedWorkspaceId = '';
+            render();
+          },
+        }),
+      ]
+      : null;
+    return h('div', { class: 'c-flows-empty-frame', dataset: { flowsEmptyFrame: '' } }, [
+      h('div', { class: 'c-flows-empty-head', role: 'row' }, [
+        h('span', { text: '流程名称' }),
+        h('span', { text: '所属项目' }),
+        h('span', { text: '步骤数' }),
+        h('span', { text: '最近回放' }),
+        h('span', { text: '状态' }),
+      ]),
+      h('div', { class: 'c-flows-empty-body' }, [
+        quietEmpty({
+          icon: 'flows',
+          title: '暂无录制流程',
+          description: '进入任意项目的工作台，点击底部「录制」即可创建可回放的交互流程。',
+          actions: emptyActions,
+          link: {
+            label: '前往项目列表 →',
+            dataset: { quietEmptyLink: 'projects' },
+            onClick: () => navigate('/projects'),
+          },
+          dataset: { quietEmpty: 'flows' },
+        }),
+      ]),
+    ]);
+  }
+
+  function renderLoadError() {
+    headActions.hidden = true;
+    content.replaceChildren(h('div', { class: 'c-empty c-error-card', role: 'alert', dataset: { flowsLoadError: '' } }, [
+      h('h2', { text: '交互流程读取失败' }),
+      h('p', { text: loadError || '工作区服务暂不可用，请重新加载或查看服务诊断。' }),
+      h('div', { class: 'c-actions' }, [
+        button([iconEl('refresh'), h('span', { text: '重新加载' })], {
+          tone: 'primary',
+          dataset: { flowsRetry: '' },
+          onClick: async () => {
+            const retryFn = desktop?.retryConnection || desktop?.retry;
+            if (typeof retryFn === 'function') {
+              try { await retryFn(); } catch { /* ignore */ }
+            }
+            await loadAll();
+          },
+        }),
+        button([iconEl('settings'), h('span', { text: '查看服务诊断' })], {
+          dataset: { flowsDiagnostics: '' },
+          onClick: () => navigate('/settings?tab=diagnostics'),
+        }),
+      ]),
+    ]));
+  }
+
+  if (!isGlobalCapable && !hasSingleWorkspace) {
+    syncProjectFilter();
+    content.replaceChildren(buildEmptyFlowsFrame());
+    return;
+  }
+
+  const catalog = () => {
+    const snap = window.stonemarkViewBridge?.snapshot?.();
+    if (!selected?.workspaceId || snap?.workspaceId === selected.workspaceId) {
+      return snap?.index || snapInit.index || {};
+    }
+    return {};
+  };
+
+  async function loadAll() {
+    loadError = '';
+    content.replaceChildren(h('div', { class: 'c-loading', role: 'status', text: '正在加载交互流程…' }));
+    try {
+      if (isGlobalCapable) {
+        const res = await desktop.listGlobalFlows();
+        if (!ctx.isCurrent?.()) return;
+        if (res?.serviceError) {
+          loadError = String(res.serviceError);
+          projects = Array.isArray(res.projects) ? res.projects : [];
+          flows = [];
+          runs = [];
+          hasAnyProject = projects.length > 0;
+          if (!hasAnyProject) {
+            renderLoadError();
+            return;
+          }
+        } else {
+          projects = Array.isArray(res?.projects) ? res.projects : [];
+          const rawFlows = Array.isArray(res?.flows) ? res.flows : [];
+          flows = rawFlows.filter((item) => !readHiddenFlowIds(item.workspaceId).has(item.flowId));
+          runs = Array.isArray(res?.runs) ? res.runs : [];
+          hasAnyProject = projects.length > 0 || flows.length > 0;
+        }
+        syncProjectFilter();
+        headActions.hidden = false;
+        const visible = visibleFlows();
+        selected = visible[0] || null;
+        if (selected?.workspaceId) void ensureRevisionsLoaded(selected.workspaceId);
+        render();
+        return;
+      }
+
+      if (initWorkspaceId && desktop?.revisionHistory) {
+        const hist = await desktop.revisionHistory(initWorkspaceId, 0).catch(() => null);
+        revisions = hist?.revisions || [];
+        latestRevisionId = hist?.latestRevisionId || revisions[0]?.revisionId || '';
+        baselineRevisionId = hist?.baseline?.revisionId || baselineRevisionId;
+        selectedRevision = snapInit.preview?.revisionId || latestRevisionId || '';
+        revisionCache.set(initWorkspaceId, { revisions, latestRevisionId, baselineRevisionId });
+      }
+      const hiddenIds = readHiddenFlowIds(initWorkspaceId);
+      const nextFlows = [];
+      let offset = 0;
+      do {
+        const result = await desktop.listRecordedFlows(offset);
+        for (const item of result.items || []) {
+          if (!hiddenIds.has(item.flowId)) nextFlows.push(item);
+        }
+        offset = result.nextOffset;
+      } while (offset != null);
+      const allRuns = [];
+      for (const flow of nextFlows) {
+        let runOffset = 0;
+        do {
+          const result = await desktop.listReplayRuns(flow.flowId, runOffset);
+          allRuns.push(...(result.items || []));
+          runOffset = result.nextOffset;
+        } while (runOffset != null);
+      }
+      if (!ctx.isCurrent?.()) return;
+      flows = nextFlows;
+      runs = allRuns;
+      selected = flows[0] || null;
+      render();
+    } catch (err) {
+      if (!ctx.isCurrent?.()) return;
+      if (isGlobalCapable) {
+        loadError = String(err?.message || '流程读取失败，请确认工作区服务可用后重试。');
+        renderLoadError();
+      } else {
+        content.replaceChildren(h('p', { class: 'c-error', role: 'alert', text: '流程读取失败。请确认工作区服务可用后重试。' }));
+      }
+    }
+  }
+
+  function visibleFlows() {
+    if (!selectedWorkspaceId) return flows;
+    return flows.filter((item) => item.workspaceId === selectedWorkspaceId);
   }
 
   function makeInsertedStep(kind, flow, insertIndex, extra = {}) {
@@ -368,44 +538,57 @@ export async function mountFlows(root, params = {}, ctx = {}) {
   }
 
   function render() {
+    syncProjectFilter();
     content.replaceChildren();
-    if (!flows.length) {
-      content.append(empty('还没有已保存的交互流程，先去画布录制一条。', button([iconEl('record'), h('span', { text: '开始录制' })], { tone: 'primary', onClick: () => navigate('/workbench/record') })));
+    const listItems = visibleFlows();
+    if (!listItems.length) {
+      content.append(buildEmptyFlowsFrame());
       return;
     }
-    if (!selected || !flows.some((f) => f.flowId === selected.flowId)) {
-      selected = flows[0];
+    if (!selected || !listItems.some((f) => f.flowId === selected.flowId)) {
+      selected = listItems[0];
       editingFlow = null;
       viewedRunId = null;
+      if (selected?.workspaceId) void ensureRevisionsLoaded(selected.workspaceId);
     }
 
     const list = h('aside', { class: 'c-flow-list', 'aria-label': '流程列表' });
-    for (const flow of flows) {
-      const lastRun = runs.find((item) => item.flow.flowId === flow.flowId);
+    for (const flow of listItems) {
+      const lastRun = runs.find((item) => item.flow?.flowId === flow.flowId);
+      const projName = flowProjectName(flow);
       const item = h('button', {
         class: `c-flow-item${selected?.flowId === flow.flowId ? ' c-on' : ''}`,
         type: 'button',
         'aria-pressed': String(selected?.flowId === flow.flowId),
+        dataset: { flowId: flow.flowId, ...(flow.workspaceId ? { workspaceId: flow.workspaceId } : {}) },
         onClick: () => {
           selected = flow;
           editingFlow = null;
           viewedRunId = null;
+          if (flow.workspaceId) void ensureRevisionsLoaded(flow.workspaceId);
           render();
         },
       });
+      if (projName) {
+        item.append(h('span', { class: 'c-project-tag c-flow-project-tag' }, [
+          h('span', { class: 'c-project-tag-dot', 'aria-hidden': 'true' }),
+          h('span', { text: projName }),
+        ]));
+      }
       item.append(
         h('strong', { text: flow.name }),
         h('span', { class: 'c-muted', text: `${flow.steps.length} 步 · ${labels[flow.status] || '流程'}` }),
       );
-      item.append(lastRun
-        ? status(replayLabels[lastRun.status] || '已运行', lastRun.status === 'failed' ? 'draft' : lastRun.status === 'passed' ? 'done' : 'ai')
+      const lastStatus = lastRun?.status || flow.lastRunStatus || null;
+      item.append(lastStatus
+        ? status(replayLabels[lastStatus] || '已运行', lastStatus === 'failed' ? 'draft' : lastStatus === 'passed' ? 'done' : 'ai')
         : h('span', { class: 'c-muted', text: '尚未回放' }));
       list.append(item);
     }
 
     const isEditing = Boolean(editingFlow && editingFlow.flowId === selected.flowId);
     const main = h('main', { class: `c-flow-detail${isEditing ? ' c-flow-editing' : ''}` });
-    const flowRuns = runs.filter((item) => item.flow.flowId === selected.flowId);
+    const flowRuns = runs.filter((item) => item.flow?.flowId === selected.flowId);
     const liveRunForSelected = currentRun && currentRun.flow?.flowId === selected.flowId ? currentRun : null;
     const isLiveActive = Boolean(liveRunForSelected && ['running', 'paused'].includes(liveRunForSelected.status));
     const viewedRun = viewedRunId ? flowRuns.find((item) => item.runId === viewedRunId) || null : null;
@@ -435,7 +618,7 @@ export async function mountFlows(root, params = {}, ctx = {}) {
       h('button', {
         type: 'button',
         text: '快速',
-        title: '无额外间隔快速连续执行全部步骤',
+        'data-tooltip': '无额外间隔快速连续执行全部步骤',
         'aria-pressed': String(pace === 'fast'),
         dataset: { replayPace: 'fast' },
         onclick: () => { pace = 'fast'; render(); },
@@ -443,7 +626,7 @@ export async function mountFlows(root, params = {}, ctx = {}) {
       h('button', {
         type: 'button',
         text: '观察 600ms',
-        title: '每步间隔 600ms，便于肉眼观察页面交互变化',
+        'data-tooltip': '每步间隔 600ms，便于观察页面交互变化',
         'aria-pressed': String(pace === 'observe'),
         dataset: { replayPace: 'observe' },
         onclick: () => { pace = 'observe'; render(); },
@@ -452,6 +635,7 @@ export async function mountFlows(root, params = {}, ctx = {}) {
 
     const canReplay = Boolean(selected.reconstructible);
     const vars = extractFlowVariables(selected);
+    const selectedProjName = flowProjectName(selected);
     const detailActions = [];
     if (isEditing) {
       detailActions.push(
@@ -470,30 +654,50 @@ export async function mountFlows(root, params = {}, ctx = {}) {
       if (revSelect) detailActions.push(revSelect);
       detailActions.push(paceSeg);
       detailActions.push(
+        button([iconEl('chevron-right'), h('span', { text: '单步回放' })], {
+          disabled: !canReplay,
+          dataset: { replayStart: 'step' },
+          'data-tooltip': canReplay ? '逐步执行并逐帧检查该流程' : '从当前现场补录的流程不支持自动回放',
+          onClick: () => void requestStartReplay(selected, 'step'),
+        }),
         button([iconEl('play'), h('span', { text: vars.length ? `回放（${vars.length} 变量）` : '重新回放' })], {
           tone: 'primary',
           disabled: !canReplay,
           dataset: { replayStart: 'all' },
-          title: canReplay ? '在独立会话中重新回放该流程' : '从当前现场补录的流程缺少可重建入口，需从入口开始录制才可自动回放',
+          'data-tooltip': canReplay ? '在独立会话中重新回放该流程' : '从当前现场补录的流程缺少可重建入口，需从入口开始录制才可自动回放',
           onClick: () => void requestStartReplay(selected, 'all'),
         }),
-        button([iconEl('chevron-right'), h('span', { text: '单步回放' })], {
-          disabled: !canReplay,
-          dataset: { replayStart: 'step' },
-          title: canReplay ? '逐步执行并逐帧检查该流程' : '从当前现场补录的流程不支持自动回放',
-          onClick: () => void requestStartReplay(selected, 'step'),
-        }),
-        button([iconEl('edit'), h('span', { text: '编辑流程' })], {
-          title: '编辑流程名称、步骤顺序与检查点',
+        h('span', { class: 'c-flow-actions-sep', 'aria-hidden': 'true' }),
+        selected.workspaceId
+          ? button(iconEl('external'), {
+            class: 'c-icon-tool',
+            'aria-label': '打开工作台',
+            'data-tooltip': '打开工作台',
+            dataset: { flowOpenWorkbench: selected.workspaceId },
+            onClick: async () => {
+              try {
+                await ensureWorkspaceActive(selected.workspaceId);
+                navigate('/workbench');
+              } catch {
+                toast('切换到所属项目失败，请检查项目目录是否可用。', { tone: 'error' });
+              }
+            },
+          })
+          : null,
+        button(iconEl('edit'), {
+          class: 'c-icon-tool',
+          'aria-label': '编辑流程',
+          'data-tooltip': '编辑流程',
           dataset: { flowEditToggle: '' },
           onClick: () => {
             editingFlow = JSON.parse(JSON.stringify(selected));
             render();
           },
         }),
-        button([iconEl('trash'), h('span', { text: '删除流程' })], {
-          class: 'c-ghost c-danger-text',
-          title: '从当前项目删除该流程',
+        button(iconEl('trash'), {
+          class: 'c-icon-tool c-danger-text',
+          'aria-label': '删除流程',
+          'data-tooltip': '删除流程',
           dataset: { flowDelete: selected.flowId },
           onClick: (event) => void removeFlow(selected, event.currentTarget),
         }),
@@ -514,6 +718,14 @@ export async function mountFlows(root, params = {}, ctx = {}) {
         ]),
       ])
       : h('div', {}, [
+        selectedProjName
+          ? h('div', { class: 'c-flow-detail-project' }, [
+            h('span', { class: 'c-project-tag' }, [
+              h('span', { class: 'c-project-tag-dot', 'aria-hidden': 'true' }),
+              h('span', { text: selectedProjName }),
+            ]),
+          ])
+          : null,
         h('h2', { text: selected.name }),
         h('p', {
           class: 'c-muted',
@@ -523,18 +735,25 @@ export async function mountFlows(root, params = {}, ctx = {}) {
 
     main.append(card(h('div', { class: 'c-flow-detail-head' }, [
       headTitleBlock,
-      !isEditing ? h('span', { class: 'c-grow' }) : null,
-      ...detailActions,
+      h('div', { class: 'c-flow-detail-actions' }, detailActions.filter(Boolean)),
     ]), { class: 'c-flow-card' }));
 
-    // 步骤卡片
     const stepsContainer = [];
     const displaySteps = isEditing ? editingFlow.steps : (activeRun?.flow?.steps || selected.steps);
     stepsContainer.push(h('h2', { text: isEditing ? '编排步骤' : '步骤' }));
 
     if (!isEditing && isViewingHistory && viewedRun) {
+      const en = isEnglish();
+      const replayEn = { passed: 'Passed', failed: 'Failed', stopped: 'Stopped', running: 'Running', paused: 'Paused' };
+      const runStatusText = en
+        ? (replayEn[viewedRun.status] || 'Ran')
+        : (replayLabels[viewedRun.status] || '已运行');
       stepsContainer.push(h('div', { class: 'c-history-banner' }, [
-        h('span', { text: `正在回看历史记录：${new Date(viewedRun.updatedAt || viewedRun.startedAt).toLocaleString('zh-CN')} · ${formatRevisionLabel(viewedRun.revisionId)} · ${replayLabels[viewedRun.status] || '已运行'}` }),
+        h('span', {
+          text: en
+            ? `Viewing run: ${new Date(viewedRun.updatedAt || viewedRun.startedAt).toLocaleString('en-US')} · ${formatRevisionLabel(viewedRun.revisionId)} · ${runStatusText}`
+            : `正在回看历史记录：${new Date(viewedRun.updatedAt || viewedRun.startedAt).toLocaleString('zh-CN')} · ${formatRevisionLabel(viewedRun.revisionId)} · ${runStatusText}`,
+        }),
         button([iconEl('refresh'), h('span', { text: '回到最新' })], { size: 'sm', title: '返回最新一次回放结果', onClick: () => { viewedRunId = null; render(); } }),
       ]));
     }
@@ -585,9 +804,9 @@ export async function mountFlows(root, params = {}, ctx = {}) {
         });
         const controls = h('div', { class: 'c-step-edit-controls' }, [
           button(iconEl('arrow-up'), {
-            size: 'sm',
+            class: 'c-icon-tool c-icon-tool-sm c-icon-tool-outlined',
             disabled: index === 0,
-            title: '上移一步',
+            'data-tooltip': '上移一步',
             'aria-label': `第 ${index + 1} 步上移`,
             dataset: { stepMoveUp: String(index) },
             onClick: () => {
@@ -597,9 +816,9 @@ export async function mountFlows(root, params = {}, ctx = {}) {
             },
           }),
           button(iconEl('arrow-down'), {
-            size: 'sm',
+            class: 'c-icon-tool c-icon-tool-sm c-icon-tool-outlined',
             disabled: index >= editingFlow.steps.length - 1,
-            title: '下移一步',
+            'data-tooltip': '下移一步',
             'aria-label': `第 ${index + 1} 步下移`,
             dataset: { stepMoveDown: String(index) },
             onClick: () => {
@@ -608,9 +827,10 @@ export async function mountFlows(root, params = {}, ctx = {}) {
               render();
             },
           }),
-          button([iconEl('trash'), h('span', { text: '删除' })], {
-            size: 'sm',
-            class: 'c-ghost c-danger-text',
+          button(iconEl('trash'), {
+            class: 'c-icon-tool c-icon-tool-sm c-danger-text',
+            'data-tooltip': '删除步骤',
+            'aria-label': '删除步骤',
             dataset: { stepRemove: String(index) },
             onClick: () => {
               if (editingFlow.steps.length <= 1) {
@@ -664,7 +884,7 @@ export async function mountFlows(root, params = {}, ctx = {}) {
 
         if (result?.status === 'failed') {
           body.append(h('p', { class: 'c-error', text: result.message || '这一步未通过。可以查看现场截图并重新回放。' }));
-          if (result.evidenceId && activeRun?.runId && window.stonemarkDesktop?.getReplayEvidence) {
+          if (result.evidenceId && activeRun?.runId && desktop?.getReplayEvidence) {
             const cacheKey = `${activeRun.runId}:${result.evidenceId}`;
             const previewHost = h('div');
             if (evidenceCache.has(cacheKey)) {
@@ -682,7 +902,8 @@ export async function mountFlows(root, params = {}, ctx = {}) {
                 }
                 event.currentTarget.disabled = true;
                 try {
-                  const dataUrl = evidenceCache.get(cacheKey) || await window.stonemarkDesktop.getReplayEvidence(activeRun.runId, result.evidenceId);
+                  await ensureWorkspaceActive(selected.workspaceId);
+                  const dataUrl = evidenceCache.get(cacheKey) || await desktop.getReplayEvidence(activeRun.runId, result.evidenceId);
                   if (dataUrl) {
                     evidenceCache.set(cacheKey, dataUrl);
                     previewHost.replaceChildren(h('img', { class: 'c-step-evidence', src: dataUrl, alt: `第 ${index + 1} 步失败现场截图` }));
@@ -717,11 +938,10 @@ export async function mountFlows(root, params = {}, ctx = {}) {
     stepsContainer.push(stepList);
     main.append(card(stepsContainer, { class: 'c-flow-card' }));
 
-    // 可点击的回放历史
     const historyBody = flowRuns.length
       ? h('div', { class: 'c-history-list', role: 'list' }, flowRuns.map((item) => {
         const isSelectedRun = activeRun?.runId === item.runId;
-        const timeStr = new Date(item.updatedAt || item.startedAt).toLocaleString('zh-CN');
+        const timeStr = new Date(item.updatedAt || item.startedAt).toLocaleString(isEnglish() ? 'en-US' : 'zh-CN');
         return h('button', {
           class: `c-history-item${isSelectedRun ? ' c-on' : ''}`,
           type: 'button',
@@ -763,6 +983,7 @@ export async function mountFlows(root, params = {}, ctx = {}) {
     savingEdit = true;
     render();
     try {
+      await ensureWorkspaceActive(editingFlow.workspaceId);
       const payload = {
         flowId: editingFlow.flowId,
         workspaceId: editingFlow.workspaceId,
@@ -777,10 +998,16 @@ export async function mountFlows(root, params = {}, ctx = {}) {
         durationMs: Math.max(0, Number(editingFlow.durationMs) || 0),
         steps: sanitizeStepsForSave(editingFlow),
       };
-      const saved = await window.stonemarkDesktop.saveRecordedFlow(payload, editingFlow.version ?? null);
+      const saved = await desktop.saveRecordedFlow(payload, editingFlow.version ?? null);
       if (!saved) throw new Error('保存未返回结果');
-      flows = flows.map((item) => item.flowId === saved.flowId ? saved : item);
-      selected = saved;
+      const enriched = {
+        ...saved,
+        workspaceId: saved.workspaceId || editingFlow.workspaceId,
+        projectName: editingFlow.projectName,
+        projectPath: editingFlow.projectPath,
+      };
+      flows = flows.map((item) => item.flowId === enriched.flowId ? enriched : item);
+      selected = enriched;
       editingFlow = null;
       toast('流程修改已保存');
     } catch {
@@ -794,7 +1021,7 @@ export async function mountFlows(root, params = {}, ctx = {}) {
   async function removeFlow(flow, trigger) {
     const confirmed = await confirmDialog({
       title: `删除流程「${flow.name}」？`,
-      description: '将从当前工作区的流程列表中移除该流程。',
+      description: '将从所属项目的流程列表中移除该流程。',
       confirmText: '删除',
       cancelText: '取消',
       confirmTone: 'danger',
@@ -802,14 +1029,15 @@ export async function mountFlows(root, params = {}, ctx = {}) {
     });
     if (!confirmed || !ctx.isCurrent?.()) return;
     try {
-      if (typeof window.stonemarkDesktop?.deleteRecordedFlow === 'function') {
-        await window.stonemarkDesktop.deleteRecordedFlow(flow.flowId);
+      await ensureWorkspaceActive(flow.workspaceId);
+      if (typeof desktop?.deleteRecordedFlow === 'function') {
+        await desktop.deleteRecordedFlow(flow.flowId);
       } else {
-        addHiddenFlowId(workspaceId || flow.workspaceId, flow.flowId);
+        addHiddenFlowId(flow.workspaceId || initWorkspaceId, flow.flowId);
       }
       flows = flows.filter((item) => item.flowId !== flow.flowId);
       if (selected?.flowId === flow.flowId) {
-        selected = flows[0] || null;
+        selected = visibleFlows()[0] || null;
         editingFlow = null;
         viewedRunId = null;
       }
@@ -833,12 +1061,16 @@ export async function mountFlows(root, params = {}, ctx = {}) {
 
   async function startReplay(flow, mode, variables = {}) {
     try {
+      await ensureWorkspaceActive(flow.workspaceId);
+      if (flow.workspaceId && !revisions.length) {
+        await ensureRevisionsLoaded(flow.workspaceId);
+      }
       const snapshot = window.stonemarkViewBridge?.snapshot?.() || {};
-      const revisionId = selectedRevision || snapshot.preview?.revisionId || revisions[0]?.revisionId;
-      if (!revisionId) throw new Error('当前没有可用修订');
+      const revisionId = selectedRevision || snapshot.preview?.revisionId || revisions[0]?.revisionId || flow.revisionId;
+      if (!revisionId) throw new Error('当前没有可用版本');
       viewedRunId = null;
       const stepDelayMs = pace === 'observe' ? 600 : 0;
-      currentRun = await window.stonemarkDesktop.startReplay({
+      currentRun = await desktop.startReplay({
         flowId: flow.flowId,
         revisionId,
         mode,
@@ -859,10 +1091,10 @@ export async function mountFlows(root, params = {}, ctx = {}) {
     try {
       viewedRunId = null;
       currentRun = action === 'step'
-        ? await window.stonemarkDesktop.stepReplay()
+        ? await desktop.stepReplay()
         : action === 'run'
-          ? await window.stonemarkDesktop.runReplay()
-          : await window.stonemarkDesktop.stopReplay();
+          ? await desktop.runReplay()
+          : await desktop.stopReplay();
       if (currentRun?.runId) runs = [currentRun, ...runs.filter((item) => item.runId !== currentRun.runId)];
       render();
     } catch {
@@ -870,10 +1102,18 @@ export async function mountFlows(root, params = {}, ctx = {}) {
     }
   }
 
-  const unsub = window.stonemarkDesktop?.onReplayState?.((run) => {
+  const unsub = desktop?.onReplayState?.((run) => {
     currentRun = run;
     if (run?.runId) runs = [run, ...runs.filter((item) => item.runId !== run.runId)];
     if (ctx.isCurrent?.()) render();
   });
-  ctx.cleanup?.(() => unsub?.());
+  const unsubLocale = onLocaleChange(() => {
+    if (ctx.isCurrent?.()) render();
+  });
+  ctx.cleanup?.(() => {
+    unsub?.();
+    unsubLocale?.();
+  });
+
+  await loadAll();
 }

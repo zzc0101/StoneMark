@@ -1,4 +1,5 @@
 import { h, button, empty, card, status, promptDialog } from '../ui/components.js';
+import { iconEl } from '../ui/icons.js';
 import { formatProjectDisplayName } from '../ui/labels.js';
 import { navigate } from '../ui/router.js';
 
@@ -8,7 +9,12 @@ const retention = (value) => value ? `删除于 ${new Date(value).toLocaleDateSt
 export async function mountProjectsTrash(root, params = {}, ctx = {}) {
   const page = h('div', { class: 'c-trash-page' });
   const head = h('header', { class: 'c-page-head' }, [h('h1', { text: '回收站' }), h('p', { class: 'c-lead', text: '项目登记会保留 7 天，恢复或永久移除都不会删除源目录。' })]);
-  head.append(h('div', { class: 'c-actions' }, [button('返回项目列表', { onClick: () => navigate('/projects') }), button('项目模板', { onClick: () => navigate('/projects/templates') })]));
+  head.append(h('div', { class: 'c-actions c-subpage-actions' }, [
+    button([iconEl('arrow-left'), h('span', { text: '返回项目列表' })], { class: 'c-ghost', onClick: () => navigate('/projects') }),
+    h('span', { class: 'c-grow' }),
+    button([iconEl('settings'), h('span', { text: '项目管理' })], { class: 'c-ghost', onClick: () => navigate('/projects/manage') }),
+    button([iconEl('layers'), h('span', { text: '项目模板' })], { class: 'c-ghost', onClick: () => navigate('/projects/templates') }),
+  ]));
   page.append(head);
   const content = h('section', { class: 'c-content-block' });
   page.append(content);
