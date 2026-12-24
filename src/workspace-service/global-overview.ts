@@ -1,6 +1,8 @@
-import { lstat, realpath } from 'node:fs/promises';
+import { lstat, readFile, realpath } from 'node:fs/promises';
+import type { BigIntStats } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { validateProject } from '../contracts/index.js';
 import {
   buildLocalDateWindow,
   compareGlobalOverviewProjects,
@@ -10,16 +12,17 @@ import {
   GLOBAL_OVERVIEW_PRIORITY_KEYS,
   isProjectActiveWithin7d,
   parseTimestampMs,
+  resolveGlobalOverviewRange,
   type GlobalOverview,
   type GlobalOverviewCloseBucket,
   type GlobalOverviewPriorityKey,
   type GlobalOverviewProjectStat,
+  type GlobalOverviewRangeInput,
   type GlobalOverviewReviewQueueItem,
 } from '../contracts/global-overview.js';
 import type { WorkspaceLifecycle } from '../contracts/project-index.js';
 import { reviewStatusSchema, type ReviewStatus } from '../contracts/review-feedback.js';
 import { normalizeSystemRootPath } from './management-key.js';
-import { readProjectManifest } from './project-index.js';
 
 export interface GlobalOverviewWorkspaceEntry {
   workspaceId: string;
@@ -33,7 +36,12 @@ export interface GlobalOverviewWorkspaceEntry {
 
 export interface GlobalOverviewOptions {
   now?: Date;
-  verifyDirectoryIdentity?: (directory: string, expectedIdentity: string) => Promise<boolean>;
+  range?: GlobalOverviewRangeInput;
+  verifyDirectoryIdentity?: (
+    directory: string,
+    expectedIdentity: string,
+    stat?: BigIntStats,
+  ) => Promise<boolean>;
 }
 
 const DRAFT_OR_RETURNED_STATUSES = new Set<ReviewStatus>([
@@ -172,13 +180,35 @@ function emptyProjectAggregation(
   };
 }
 
-async function verifyRealDirectory(directory: string): Promise<{ absolute: string; dev: bigint; ino: bigint } | null> {
+async function verifyRealDirectory(directory: string): Promise<{ absolute: string; stat: BigIntStats } | null> {
   try {
     const absolute = normalizeSystemRootPath(directory);
     const stat = await lstat(absolute, { bigint: true });
     if (!stat.isDirectory() || stat.isSymbolicLink()) return null;
     if (await realpath(absolute) !== absolute) return null;
-    return { absolute, dev: stat.dev, ino: stat.ino };
+    return { absolute, stat };
+  } catch {
+    return null;
+  }
+}
+
+async function readManifestProjectName(
+  verifiedRoot: string,
+  expectedProjectId: string,
+): Promise<string | null> {
+  try {
+    const manifestPath = path.join(verifiedRoot, 'stonemark.project.json');
+    const manifestStat = await lstat(manifestPath);
+    if (!manifestStat.isFile() || manifestStat.isSymbolicLink() || await realpath(manifestPath) !== manifestPath) {
+      return null;
+    }
+    const text = (await readFile(manifestPath, 'utf8')).replace(/^\uFEFF/, '');
+    const parsed: unknown = JSON.parse(text);
+    const project = validateProject(parsed);
+    if (project.projectId === expectedProjectId && project.name.trim()) {
+      return project.name.trim();
+    }
+    return null;
   } catch {
     return null;
   }
@@ -364,21 +394,17 @@ async function collectSingleProject(
   }
   if (entry.identity) {
     if (options.verifyDirectoryIdentity) {
-      const valid = await options.verifyDirectoryIdentity(dir.absolute, entry.identity).catch(() => false);
+      const valid = await options.verifyDirectoryIdentity(dir.absolute, entry.identity, dir.stat).catch(() => false);
       if (!valid) return emptyProjectAggregation(entry, resolvedName);
-    } else if (process.platform !== 'win32' && `${dir.dev}:${dir.ino}` !== entry.identity) {
+    } else if (process.platform !== 'win32' && `${dir.stat.dev}:${dir.stat.ino}` !== entry.identity) {
       return emptyProjectAggregation(entry, resolvedName);
     }
   }
 
-  try {
-    const manifest = await readProjectManifest(dir.absolute);
-    if (manifest.project.projectId === entry.projectId && manifest.project.name.trim()) {
-      resolvedName = manifest.project.name.trim();
-      hasAuthoritativeName = true;
-    }
-  } catch {
-    // 项目清单暂不可读时继续尝试读取数据库，失败则回退到 projectId
+  const manifestName = await readManifestProjectName(dir.absolute, entry.projectId);
+  if (manifestName) {
+    resolvedName = manifestName;
+    hasAuthoritativeName = true;
   }
 
   const storageDir = await verifyRealDirectory(path.join(dir.absolute, '.stonemark'));
@@ -399,6 +425,7 @@ async function collectSingleProject(
   }
 
   try {
+    db.exec('PRAGMA busy_timeout = 3000;');
     const tableRows = db.prepare(
       "SELECT name FROM sqlite_master WHERE type = 'table'",
     ).all() as Array<{ name: string }>;
@@ -562,10 +589,11 @@ export async function buildGlobalOverview(
 ): Promise<GlobalOverview> {
   const now = options.now ?? new Date();
   const nowMs = now.getTime();
+  const { range, dates } = resolveGlobalOverviewRange(options.range, now);
   const activeEntries = entries.filter((entry) => entry.lifecycle === 'active');
 
   if (activeEntries.length === 0) {
-    return createEmptyGlobalOverview(now);
+    return createEmptyGlobalOverview(now, options.range);
   }
 
   const results = await Promise.all(
@@ -573,7 +601,10 @@ export async function buildGlobalOverview(
   );
 
   const trend14d = buildLocalDateWindow(14, now).map((date) => ({ date, created: 0, passed: 0 }));
-  const trendMap = new Map(trend14d.map((point) => [point.date, point]));
+  const trend14dMap = new Map(trend14d.map((point) => [point.date, point]));
+
+  const trend = dates.map((date) => ({ date, created: 0, passed: 0 }));
+  const trendMap = new Map(trend.map((point) => [point.date, point]));
 
   const heatmap28d = buildLocalDateWindow(28, now).map((date) => ({ date, count: 0 }));
   const heatmapMap = new Map(heatmap28d.map((point) => [point.date, point]));
@@ -635,11 +666,15 @@ export async function buildGlobalOverview(
     }
 
     for (const date of item.trendCreatedDates) {
+      const point14d = trend14dMap.get(date);
+      if (point14d) point14d.created += 1;
       const point = trendMap.get(date);
       if (point) point.created += 1;
     }
 
     for (const date of item.trendPassedDates) {
+      const point14d = trend14dMap.get(date);
+      if (point14d) point14d.passed += 1;
       const point = trendMap.get(date);
       if (point) point.passed += 1;
     }
@@ -704,6 +739,8 @@ export async function buildGlobalOverview(
     }),
     projects,
     trend14d,
+    range,
+    trend,
     heatmap28d,
     closeHistogram: GLOBAL_OVERVIEW_CLOSE_BUCKETS.map((bucket) => ({
       bucket,

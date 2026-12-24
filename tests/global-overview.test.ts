@@ -8,7 +8,11 @@ import { randomUUID } from 'node:crypto';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import type { GlobalOverview, Project } from '../src/contracts/index.js';
-import { createEmptyGlobalOverview, formatLocalDateKey } from '../src/contracts/global-overview.js';
+import {
+  createEmptyGlobalOverview,
+  formatLocalDateKey,
+  parseGlobalOverviewRangeInput,
+} from '../src/contracts/global-overview.js';
 import { WorkspaceDatabase } from '../src/workspace-service/database.js';
 import {
   buildGlobalOverview,
@@ -579,6 +583,67 @@ test('损坏单库、未初始化库、目录丢失和符号链接数据库均�
   }
 });
 
+test('buildGlobalOverview 支持 7/14/30 天与自定义起止日期趋势聚合，并严格校验非法日期范围', async () => {
+  const sandbox = await mkdtemp(path.join(os.tmpdir(), 'stonemark-global-range-'));
+  const now = new Date(2026, 4, 15, 18, 0, 0, 0);
+
+  try {
+    const proj = await createWorkspaceFixture(sandbox, 'range-proj', 'ws-range', 'proj-range', '周期统计项目');
+    const db = new DatabaseSync(proj.dbPath);
+    try {
+      // 25 天前创建、24 天前通过（落入 30d，不落入 trend14d）
+      insertIssue(
+        db, 'ws-range', 'rev-25d', '25 天前问题', 'high', 'passed', 'b-range',
+        localTimeIso(now, -25, 9, 0),
+        localTimeIso(now, -24, 10, 0),
+      );
+      insertEvent(db, 'rev-25d', localTimeIso(now, -24, 10, 0), 'passed', '通过');
+
+      // 60 天前创建且当天通过（仅落入自定义历史区间）
+      insertIssue(
+        db, 'ws-range', 'rev-60d', '60 天前问题', 'normal', 'passed', 'b-range',
+        localTimeIso(now, -60, 11, 0),
+        localTimeIso(now, -60, 12, 0),
+      );
+      insertEvent(db, 'rev-60d', localTimeIso(now, -60, 12, 0), 'passed', '通过');
+    } finally {
+      db.close();
+    }
+
+    const entries: GlobalOverviewWorkspaceEntry[] = [
+      { workspaceId: 'ws-range', directory: proj.directory, projectId: 'proj-range', lifecycle: 'active' },
+    ];
+
+    const ov30 = await buildGlobalOverview(entries, { now, range: { days: 30 } });
+    assert.equal(ov30.trend14d.length, 14);
+    assert.deepEqual(ov30.range, { mode: '30d', days: 30, startDate: '2026-04-16', endDate: '2026-05-15' });
+    assert.equal(ov30.trend?.length, 30);
+    const day25Key = formatLocalDateKey(new Date(2026, 4, 15 - 25));
+    const day24Key = formatLocalDateKey(new Date(2026, 4, 15 - 24));
+    assert.deepEqual(ov30.trend?.find((d) => d.date === day25Key), { date: day25Key, created: 1, passed: 0 });
+    assert.deepEqual(ov30.trend?.find((d) => d.date === day24Key), { date: day24Key, created: 0, passed: 1 });
+    assert.equal(ov30.trend14d.some((d) => d.date === day25Key), false);
+
+    const day60Key = formatLocalDateKey(new Date(2026, 4, 15 - 60));
+    const ovCustom = await buildGlobalOverview(entries, {
+      now,
+      range: { startDate: '2026-03-15', endDate: '2026-03-20' },
+    });
+    assert.equal(ovCustom.trend14d.length, 14);
+    assert.deepEqual(ovCustom.range, { mode: 'custom', days: 6, startDate: '2026-03-15', endDate: '2026-03-20' });
+    assert.equal(ovCustom.trend?.length, 6);
+    assert.deepEqual(ovCustom.trend?.find((d) => d.date === day60Key), { date: day60Key, created: 1, passed: 1 });
+
+    // 非法范围校验：非 YYYY-MM-DD / 不存在日期 / 开始晚于结束 / 超过 365 天上限
+    assert.throws(() => parseGlobalOverviewRangeInput({ startDate: '2026-02-30', endDate: '2026-03-01' }), /日期格式无效/);
+    assert.throws(() => parseGlobalOverviewRangeInput({ startDate: '2026-05-15', endDate: '2026-05-01' }), /开始日期不能晚于结束日期/);
+    assert.throws(() => parseGlobalOverviewRangeInput({ startDate: '2025-05-15', endDate: '2026-05-15' }), /不能超过 365 天/);
+    assert.throws(() => parseGlobalOverviewRangeInput({ days: 21 }), /仅支持 7、14 或 30 天/);
+  } finally {
+    await rm(sandbox, { recursive: true, force: true });
+  }
+});
+
 test('workspace-service 进程提供 /v1/global-overview 鉴权端点并跨项目汇总', async () => {
   await mkdir(path.join(repo, '.artifacts'), { recursive: true });
   const sandbox = await mkdtemp(path.join(repo, '.artifacts', 'global-overview-svc-'));
@@ -638,6 +703,35 @@ test('workspace-service 进程提供 /v1/global-overview 鉴权端点并跨项�
     const aliasOverview = await requestWorkspaceTransport(endpoint, { method: 'global_overview_get', controlKey }) as GlobalOverview;
     assert.equal(aliasOverview.summary.projectsTotal, 1);
     assert.equal(aliasOverview.summary.issuesTotal, 1);
+    assert.equal(aliasOverview.range?.mode, '14d');
+    assert.equal(aliasOverview.trend?.length, 14);
+
+    // 扩展参数：30 天与自定义范围，以及非法范围拒绝
+    const overview30 = await requestWorkspaceTransport(endpoint, { method: '/v1/global-overview', days: 30, controlKey }) as GlobalOverview;
+    assert.equal(overview30.range?.mode, '30d');
+    assert.equal(overview30.trend?.length, 30);
+    assert.equal(overview30.trend14d.length, 14);
+
+    const todayStr = formatLocalDateKey(new Date());
+    const overviewCustom = await requestWorkspaceTransport(endpoint, {
+      method: 'global_overview_get',
+      startDate: todayStr,
+      endDate: todayStr,
+      controlKey,
+    }) as GlobalOverview;
+    assert.deepEqual(overviewCustom.range, { mode: 'custom', days: 1, startDate: todayStr, endDate: todayStr });
+    assert.equal(overviewCustom.trend?.length, 1);
+    assert.equal(overviewCustom.trend?.[0]?.created, 1);
+
+    await assert.rejects(
+      requestWorkspaceTransport(endpoint, {
+        method: '/v1/global-overview',
+        startDate: '2026-05-20',
+        endDate: '2026-05-10',
+        controlKey,
+      }),
+      (error: { code?: string }) => error.code === 'INVALID_GLOBAL_OVERVIEW_RANGE',
+    );
   } finally {
     if (proc) await stopService(proc);
     await rm(sandbox, { recursive: true, force: true });

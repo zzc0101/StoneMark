@@ -30,7 +30,7 @@ import { validateTransferTables } from './transfer-validator.js';
 import { planWorkspaceTransferMerge } from './transfer-merge.js';
 import { resolveWindowsPipeHelper } from './windows-helper-path.js';
 import { normalizeAllowedOrigins, resolveWorkspacePreviewDefaults, saveWorkspaceSettingsInputSchema, workspaceSettingsPayloadSchema } from '../contracts/workspace-settings.js';
-import type { GlobalOverview } from '../contracts/global-overview.js';
+import { parseGlobalOverviewRangeInput, type GlobalOverview, type GlobalOverviewRangeInput } from '../contracts/global-overview.js';
 import { buildGlobalOverview } from './global-overview.js';
 import { applicationVersion } from '../shared/app-version.js';
 
@@ -1207,15 +1207,25 @@ function context(value: Opened): WorkspaceContext {
   };
 }
 
-function serviceStatus(): WorkspaceServiceStatus {
+async function probeServiceIoHealth(): Promise<boolean> {
+  try {
+    const stat = await lstat(dataRoot());
+    return stat.isDirectory() && !stat.isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+async function serviceStatus(): Promise<WorkspaceServiceStatus> {
+  const ready = initialized ? await probeServiceIoHealth() : false;
   return {
     protocolVersion: 1,
     serviceVersion: applicationVersion(),
-    capabilities: ['workspace-settings', 'workspace-diagnostics', 'revision-preview-network', 'transfer-v1'],
+    capabilities: ['workspace-settings', 'workspace-diagnostics', 'revision-preview-network', 'transfer-v1', 'global-overview'],
     instanceId,
     platform: process.platform,
     pid: process.pid,
-    ready: initialized,
+    ready,
   };
 }
 
@@ -1362,7 +1372,7 @@ async function getWorkspace(id: unknown): Promise<Opened> {
   if (!entry) throw fail('WORKSPACE_MISMATCH', '工作区未授权；请在服务启动命令中使用 --workspace 授权目录');
   if (entry.lifecycle === 'deleted') throw fail('WORKSPACE_DELETED', '项目已在回收站中，请先恢复后再打开');
   const value=await getOpened(id,()=>openEntry(entry));
-  startMonitor(value);
+  if(entry.lifecycle==='active') startMonitor(value);
   const {absolute,st}=await ensureRealDir(entry.directory);
   if(await directoryIdentity(absolute,st)!==entry.identity) throw fail('WORKSPACE_CHANGED','已登记工作区目录已替换，请重新授权');
   const latest=value.db.listRevisions(0,1).revisions[0]; if(latest){const revision=value.db.getRevision(latest.revisionId);if(revision)value.project=revision.project;}
@@ -1439,10 +1449,14 @@ async function registryView(entry: RegistryEntry): Promise<RegisteredWorkspace> 
 async function listWorkspaces():Promise<RegisteredWorkspace[]> {
   return serialized(async()=>{const entries=await loadRegistry(); return await Promise.all(entries.filter(entry=>entry.lifecycle==='active').map(registryView));});
 }
-async function collectGlobalOverview(): Promise<GlobalOverview> {
+async function collectGlobalOverview(range?: GlobalOverviewRangeInput): Promise<GlobalOverview> {
   const entries = await serialized(() => loadRegistry());
   return await buildGlobalOverview(entries, {
-    verifyDirectoryIdentity: async (directory, expectedIdentity) => {
+    ...(range ? { range } : {}),
+    verifyDirectoryIdentity: async (directory, expectedIdentity, stat) => {
+      if (stat) {
+        return await directoryIdentity(directory, stat) === expectedIdentity;
+      }
       const { absolute, st } = await ensureRealDir(directory);
       return absolute === directory && await directoryIdentity(absolute, st) === expectedIdentity;
     },
@@ -1472,7 +1486,7 @@ async function updateLifecycle(workspaceId: unknown, action: 'archive'|'unarchiv
       return null;
     }
     await saveRegistry(entries);
-    if (action === 'delete') {
+    if (action === 'archive' || action === 'delete') {
       const pending = opened.get(entry.workspaceId); const value = await pending?.catch(() => undefined);
       if (value) { await value.monitor?.close(); for (const preview of value.previews?.values() ?? []) await preview.close(); value.db.close(); opened.delete(entry.workspaceId); }
     }
@@ -1576,7 +1590,7 @@ async function dispatchRequest(input: unknown) {
   const recordedFlowMethods=['recorded_flow_list','recorded_flow_get','recorded_flow_save'];
   const methods=['service_get_status','project_get_contract','project_get_context','project_get_index','evidence_save_object','evidence_get_object','batch_save','batch_claim','attempt_finish',...draftMethods,...feedbackMethods,...recordedFlowMethods,...replayMethods,...publishedMethods,...aiHostMethods,...revisionMethods,...management];
   if(typeof req.method!=='string'||!methods.includes(req.method)) throw fail('METHOD_NOT_FOUND','不支持的工作区服务方法');
-  if(req.method==='service_get_status') return serviceStatus();
+  if(req.method==='service_get_status') return await serviceStatus();
   if(management.includes(req.method)) checkControlKey(req.controlKey);
   if(management.includes(req.method)&&!initialized) throw fail('SERVICE_STARTING','工作区服务正在初始化，请稍后重试');
   const fields:Record<string,string[]>={project_get_contract:['method'],project_get_context:['method','workspaceId'],evidence_save_object:['method','workspaceId','evidenceId','base64'],evidence_get_object:['method','workspaceId','evidenceId'],batch_save:['method','workspaceId','batch'],batch_claim:['method','workspaceId','batchId','requestId'],attempt_finish:['method','workspaceId','batchId','attemptId'],revision_list:['method','workspaceId','offset'],revision_get:['method','workspaceId','revisionId'],revision_changes:['method','workspaceId','revisionId','fromRevisionId','offset'],revision_refresh:['method','workspaceId'],revision_open_preview:['method','workspaceId','revisionId','scenarioId','pageId','pagePath'],revision_close_preview:['method','workspaceId','sessionId'],revision_set_baseline:['method','workspaceId','revisionId','entryPageId','scenarioId','controlKey'],project_inspect_directory:['method','directory','controlKey'],project_open_directory:['method','selectionToken','controlKey'],project_initialize_directory:['method','selectionToken','input','controlKey'],project_list_workspaces:['method','controlKey'],project_list_archived:['method','controlKey'],project_list_trash:['method','controlKey'],project_archive_workspace:['method','workspaceId','controlKey'],project_unarchive_workspace:['method','workspaceId','controlKey'],project_delete_workspace:['method','workspaceId','controlKey'],project_restore_workspace:['method','workspaceId','controlKey'],project_purge_workspace:['method','workspaceId','controlKey'],project_template_save:['method','input','controlKey'],project_template_list:['method','controlKey'],project_template_initialize:['method','input','controlKey'],project_get_index:['method','workspaceId'],project_register_page:['method','workspaceId','input','controlKey'],project_relocate_workspace:['method','workspaceId','selectionToken','controlKey']};
@@ -1588,9 +1602,9 @@ async function dispatchRequest(input: unknown) {
   Object.assign(fields,{published_review_list:['method','workspaceId','batchId','status','offset'],published_review_get:['method','workspaceId','batchId','reviewId'],published_batch_list:['method','workspaceId','offset'],published_batch_get:['method','workspaceId','batchId'],published_evidence_get:['method','workspaceId','batchId','evidenceId'],published_flow_get:['method','workspaceId','batchId','flowId']});
   Object.assign(fields,{ai_host_configuration_get:['method','workspaceId','host','controlKey'],ai_host_configuration_save:['method','workspaceId','configuration','expectedVersion','controlKey'],ai_host_run_list:['method','workspaceId','offset','batchId','controlKey'],ai_host_run_get:['method','workspaceId','runId','controlKey'],ai_host_run_create:['method','workspaceId','input','controlKey'],ai_host_run_update:['method','workspaceId','input','controlKey'],ai_host_run_confirm_exit:['method','workspaceId','input','controlKey']});
   Object.assign(fields,{workspace_transfer_export:['method','workspaceId','input','controlKey'],workspace_transfer_inspect:['method','input','controlKey'],workspace_transfer_import:['method','input','controlKey'],workspace_transfer_materialize:['method','workspaceId','input','controlKey'],workspace_materialization_status:['method','workspaceId','operationId','controlKey'],workspace_materialization_ack:['method','workspaceId','input','controlKey']});
-  Object.assign(fields,{workspace_settings_get:['method','workspaceId','controlKey'],workspace_settings_save:['method','workspaceId','input','controlKey'],workspace_get_diagnostics:['method','workspaceId','controlKey'],global_overview_get:['method','controlKey'],'/v1/global-overview':['method','controlKey']});
+  Object.assign(fields,{workspace_settings_get:['method','workspaceId','controlKey'],workspace_settings_save:['method','workspaceId','input','controlKey'],workspace_get_diagnostics:['method','workspaceId','controlKey'],global_overview_get:['method','days','startDate','endDate','controlKey'],'/v1/global-overview':['method','days','startDate','endDate','controlKey']});
   if(Object.keys(req).some(key=>!fields[req.method as string]!.includes(key))) throw fail('INVALID_REQUEST','请求包含未支持的字段');
-  const optional=new Set(['workspaceId','offset','fromRevisionId','scenarioId','pageId','pagePath','expectedBatchId','status','flowId','controlKey','batchId','previousRunId']);
+  const optional=new Set(['workspaceId','offset','fromRevisionId','scenarioId','pageId','pagePath','expectedBatchId','status','flowId','controlKey','batchId','previousRunId','days','startDate','endDate']);
   if((req.method==='review_draft_save'||req.method==='recorded_flow_save'||req.method==='replay_run_save')&&req.expectedVersion!==null&&(!Number.isSafeInteger(req.expectedVersion)||Number(req.expectedVersion)<1))throw fail('INVALID_REQUEST','版本号无效');
   for(const key of fields[req.method as string]!) if(!(key in req)&&!optional.has(key)) throw fail('INVALID_REQUEST',`请求缺少必填字段：${key}`);
   if(feedbackControlMethods.includes(req.method)||req.method==='review_draft_delete')checkControlKey(req.controlKey);
@@ -1603,7 +1617,19 @@ async function dispatchRequest(input: unknown) {
   if (req.method === 'project_get_contract') return { contract };
   if(req.method==='project_inspect_directory') return await inspectDirectory(req.directory);
   if(req.method==='project_list_workspaces') return await listWorkspaces();
-  if(req.method==='global_overview_get'||req.method==='/v1/global-overview') return await collectGlobalOverview();
+  if(req.method==='global_overview_get'||req.method==='/v1/global-overview') {
+    let range: GlobalOverviewRangeInput | undefined;
+    try {
+      range = parseGlobalOverviewRangeInput({
+        ...(req.days !== undefined ? { days: req.days } : {}),
+        ...(req.startDate !== undefined ? { startDate: req.startDate } : {}),
+        ...(req.endDate !== undefined ? { endDate: req.endDate } : {}),
+      });
+    } catch (cause) {
+      throw fail('INVALID_GLOBAL_OVERVIEW_RANGE', (cause as Error).message);
+    }
+    return await collectGlobalOverview(range);
+  }
   if(req.method==='project_list_archived') return await listArchived();
   if(req.method==='project_list_trash') return await listTrash();
   if(req.method==='project_archive_workspace') return await updateLifecycle(req.workspaceId, 'archive');
@@ -2297,9 +2323,10 @@ async function serve() {
     await ensureControlKey();
     await cleanupMaterializationStages(endpoint);
     const entries = await authorizeDirectories(workspaceArgs(process.argv.slice(2)));
-    for (const entry of entries) { try { const value=await getOpened(entry.workspaceId,()=>openEntry(entry));startMonitor(value); } catch (e) { process.stderr.write(`工作区 ${entry.workspaceId} 暂不可用：${(e as Error).message}\n`); } }
+    const activeEntries = entries.filter(entry => entry.lifecycle === 'active');
+    for (const entry of activeEntries) { try { const value=await getOpened(entry.workspaceId,()=>openEntry(entry));startMonitor(value); } catch (e) { process.stderr.write(`工作区 ${entry.workspaceId} 暂不可用：${(e as Error).message}\n`); } }
     initialized=true;
-    for(const entry of entries) process.stderr.write(`已授权工作区 ${entry.workspaceId}：${entry.directory}\n`);
+    for(const entry of activeEntries) process.stderr.write(`已授权工作区 ${entry.workspaceId}：${entry.directory}\n`);
     process.stderr.write(`工作区服务启动，实例 ${instanceId}，已授权 ${opened.size} 个工作区\n`);
     const stop = () => { void transport.close(); };
     process.once('SIGINT', stop); process.once('SIGTERM', stop);

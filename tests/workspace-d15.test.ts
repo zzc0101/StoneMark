@@ -421,6 +421,13 @@ test('真实服务管道提供状态、设置、预览网络与存储诊断，�
   const diagnostics = await client.getWorkspaceDiagnostics(workspace.workspaceId);
   assert.equal(diagnostics.workspaceId, workspace.workspaceId);
   assert.equal(diagnostics.totalBytes, diagnostics.databaseBytes + diagnostics.walBytes + diagnostics.shmBytes + diagnostics.objectsBytes + diagnostics.stagingBytes);
+  const overviewDefault = await client.getGlobalOverview();
+  assert.equal(overviewDefault.trend14d.length, 14);
+  assert.equal(overviewDefault.range?.mode, '14d');
+  const overview30d = await client.getGlobalOverview({ days: 30 });
+  assert.equal(overview30d.range?.mode, '30d');
+  assert.equal(overview30d.trend?.length, 30);
+  assert.equal(overview30d.trend14d.length, 14);
   assert.equal(diagnostics.diagnostics.some(item => item.stage === 'transfer-staging' && item.code === 'STORAGE_SCAN_FAILED'), false);
   assert.equal(typeof diagnostics.measuredAt, 'string');
   const materializationStage = path.join(root, '.stonemark-materialize-live-writer');

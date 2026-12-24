@@ -127,6 +127,11 @@ export class WorkspaceDatabase {
     this.db = new DatabaseSync(file);
     try {
       this.db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=3000;');
+      try {
+        this.db.exec('PRAGMA journal_mode=WAL;');
+      } catch {
+        // 兼容只读或不支持 WAL 的文件系统/临时库场景，安全保留默认日志模式
+      }
       this.initialize();
       const meta = this.db.prepare('SELECT workspace_id FROM workspace_meta').get() as { workspace_id?: string } | undefined;
       if (meta?.workspace_id !== workspaceId) throw error('WORKSPACE_MISMATCH', '数据库属于其他工作区');
