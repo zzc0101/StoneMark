@@ -16,6 +16,7 @@ class MiniNode {
   _text = '';
   disabled = false;
   hidden = false;
+  value = '';
 
   constructor(tagName: string, nodeType = 1) {
     this.tagName = tagName.toUpperCase();
@@ -69,6 +70,7 @@ class MiniNode {
   setAttribute(name: string, value: string) {
     const val = String(value);
     this.attrs.set(name, val);
+    if (name === 'value') this.value = val;
     if (name.startsWith('data-')) {
       const camel = name.slice(5).replace(/-([a-z])/g, (_m, ch) => ch.toUpperCase());
       this.dataset[camel] = val;
@@ -76,6 +78,7 @@ class MiniNode {
   }
 
   getAttribute(name: string): string | null {
+    if (name === 'value' && this.value) return this.value;
     if (name.startsWith('data-')) {
       const camel = name.slice(5).replace(/-([a-z])/g, (_m, ch) => ch.toUpperCase());
       if (camel in this.dataset) return String(this.dataset[camel]);
@@ -380,19 +383,19 @@ function installGlobals(env: ReturnType<typeof createDomEnv>) {
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
-test('左侧导航将「首页」置于「项目」前且 `/` 路由绑定 nav: home，快捷键支持 g h', () => {
+test('左侧导航将「首页」置于「项目」前且仅保留 5 个全局入口，`/` 路由绑定 nav: home，快捷键支持 g h', () => {
   const appSource = readFileSync('src/desktop/ui/app.js', 'utf8');
   const shortcutsSource = readFileSync('src/desktop/ui/shortcuts.js', 'utf8');
 
   assert.match(appSource, /\{\s*title:\s*'首页',\s*path:\s*'\/',\s*key:\s*'home',\s*nav:\s*'home'\s*\}/u);
-  assert.match(appSource, /primaryNavKeys\s*=\s*\['home',\s*'projects',\s*'workbench',\s*'board',\s*'flows',\s*'delivery'\]/u);
+  assert.match(appSource, /primaryNavKeys\s*=\s*\['home',\s*'projects',\s*'board',\s*'flows',\s*'delivery'\]/u);
   assert.match(appSource, /navLabels\s*=\s*\{\s*home:\s*'首页',\s*projects:\s*'项目'/u);
   assert.match(appSource, /home:\s*svgIcon\('home',\s*'c-nav-icon'\)/u);
   assert.match(appSource, /if\s*\(page\.key === 'home'\)\s*return mountHome\(section,\s*page\.params,\s*ctx\)/u);
   assert.match(shortcutsSource, /destinations\s*=\s*\{\s*h:\s*'\/'/u);
 });
 
-test('首页默认渲染「案头概览」视图，支持切换「数据洞察」完整图表与 7/14 天周期并持久化偏好', async () => {
+test('首页默认直接渲染全量数据统计看板（Hero/4-KPI/2x2图表/3列分析/待验收队列/快捷工作台），支持 7/14 天周期切换并持久化偏好', async () => {
   const env = createDomEnv();
   const restore = installGlobals(env);
   try {
@@ -434,19 +437,32 @@ test('首页默认渲染「案头概览」视图，支持切换「数据洞察�
     await homeMod.mountHome(root, {}, ctx);
     await tick();
 
-    // 默认「案头概览」视图与 14 天周期
+    // 默认直接展示完整数据统计看板与 14 天周期（不再折叠进次级 Tab）
     const page = root.querySelector('.c-home-page')!;
-    assert.equal(page.getAttribute('data-home-view'), 'overview');
+    assert.equal(page.getAttribute('data-home-view'), 'dashboard');
     assert.equal(page.getAttribute('data-home-range'), '14');
-    assert.ok(root.querySelector('[data-home-panel="overview"]'), '应默认渲染案头概览面板');
-    assert.equal(root.querySelector('[data-home-panel="insights"]'), null);
-    assert.ok(root.querySelector('[data-home-pulse]'), '案头概览应展示 3 项数字脉动条');
-    assert.ok(root.querySelector('.c-atelier-grid'), '案头概览应展示 62/38 黄金双栏布局');
-    assert.equal(root.querySelectorAll('.c-atelier-project-card').length, sample.projects.length, '应展示最近项目封面大卡');
-    assert.ok(root.querySelector('[data-home-review-queue]'), '应展示待你人工验收焦点队列');
+    assert.equal(root.querySelector('[data-home-view-switch]'), null, '首页不再把数据统计折叠进次级 Tab');
+    assert.ok(root.querySelector('[data-home-panel="dashboard"]'), '应默认直接渲染数据统计看板');
+    assert.ok(root.querySelector('[data-home-insights-hero]'), '应默认渲染 Hero 闭环率环形图横幅');
+    assert.equal(root.querySelectorAll('.c-home-kpi-card').length, 4, '应默认展示 4 张 KPI 卡片');
+    assert.ok(root.querySelector('[data-chart="status-donut"]'), '应渲染状态分布环形图');
+    assert.ok(root.querySelector('[data-chart="trend"]'), '应渲染趋势图');
+    assert.ok(root.querySelector('[data-chart="project-progress"]'), '应渲染项目进度对比');
+    assert.ok(root.querySelector('[data-chart="flow-health"]'), '应渲染流程健康度与优先级');
+    assert.equal(root.querySelectorAll('[data-bar-date]').length, 14, '默认应渲染 14 天柱状条');
+    assert.match(root.textContent, /50%/u, '20/40 应显示 50% 闭环率');
+    assert.match(root.textContent, /AI 一次通过率 85%/u);
+    assert.ok(root.querySelector('[data-chart="heatmap"]'), '应渲染 28 天热力图');
+    assert.equal(root.querySelectorAll('[data-heat-date]').length, 28, '热力图应包含 28 天格子');
+    assert.match(root.textContent, /连续活跃 5 天/u);
+    assert.ok(root.querySelector('[data-chart="histogram"]'), '应渲染闭环耗时直方图');
+    assert.equal(root.querySelectorAll('[data-bucket]').length, 5, '直方图应包含 5 个耗时桶');
+    assert.match(root.textContent, /70% 在 30 分钟内闭环/u, '(5+9)/20 = 70%');
+    assert.ok(root.querySelector('[data-home-review-queue]'), '应展示待你人工验收快捷下钻队列');
     assert.match(root.textContent, /待你人工验收（6）/u);
+    assert.ok(root.querySelector('[data-home-quick-switch]'), '应展示快捷进入项目工作台入口');
 
-    // 点击最近项目封面卡：应打开对应项目并进入工作台
+    // 点击项目进度条：应打开对应项目并进入工作台
     root.querySelector('[data-open-project="ws-orders"]')!.click();
     await tick();
     assert.deepEqual(openedWorkspaces, ['ws-orders']);
@@ -459,38 +475,22 @@ test('首页默认渲染「案头概览」视图，支持切换「数据洞察�
     assert.deepEqual(openedWorkspaces, ['ws-orders', 'ws-ops']);
     assert.equal(env.locationObj.hash, '#/issues/rev-202/compare');
 
-    // 切换到「数据洞察」视图并验证 4-KPI、环形图、趋势图、热力图与直方图
-    root.querySelector('[data-home-view-btn="insights"]')!.click();
-    assert.equal(env.store.get(homeMod.HOME_VIEW_STORAGE_KEY), 'insights');
-    assert.ok(root.querySelector('[data-home-panel="insights"]'), '应渲染数据洞察面板');
-    assert.equal(root.querySelectorAll('.c-home-kpi-card').length, 4);
-    assert.ok(root.querySelector('[data-chart="status-donut"]'), '应渲染状态分布环形图');
-    assert.ok(root.querySelector('[data-chart="trend"]'), '应渲染趋势图');
-    assert.ok(root.querySelector('[data-chart="project-progress"]'), '应渲染项目进度对比');
-    assert.ok(root.querySelector('[data-chart="flow-health"]'), '应渲染流程健康度与优先级');
-    assert.equal(root.querySelectorAll('[data-bar-date]').length, 14, '默认应渲染 14 天柱状条');
-    assert.match(root.textContent, /50%/u, '20/40 应显示 50% 闭环率');
+    // 切换近 7 天与近 30 天周期并验证持久化
+    root.querySelector('[data-home-range-btn="30"]')!.click();
+    assert.equal(env.store.get(homeMod.HOME_RANGE_STORAGE_KEY), '30');
+    assert.equal(root.querySelectorAll('[data-bar-date]').length, 30, '切到近 30 天后应渲染 30 根柱状条');
+    assert.ok(root.querySelector('[data-home-range-btn="custom"]'), '应存在自定义日期范围按钮');
 
-    // 切换近 7 天周期并验证持久化
     root.querySelector('[data-home-range-btn="7"]')!.click();
     assert.equal(env.store.get(homeMod.HOME_RANGE_STORAGE_KEY), '7');
     assert.equal(root.querySelectorAll('[data-bar-date]').length, 7, '切到近 7 天后应渲染 7 根柱状条');
 
-    assert.ok(root.querySelector('[data-home-insights-hero]'), '应渲染洞察 Hero 横幅');
-    assert.match(root.textContent, /AI 一次通过率 85%/u);
-    assert.ok(root.querySelector('[data-chart="heatmap"]'), '应渲染 28 天热力图');
-    assert.equal(root.querySelectorAll('[data-heat-date]').length, 28, '热力图应包含 28 天格子');
-    assert.match(root.textContent, /连续活跃 5 天/u);
-    assert.ok(root.querySelector('[data-chart="histogram"]'), '应渲染闭环耗时直方图');
-    assert.equal(root.querySelectorAll('[data-bucket]').length, 5, '直方图应包含 5 个耗时桶');
-    assert.match(root.textContent, /70% 在 30 分钟内闭环/u, '(5+9)/20 = 70%');
-
-    // 重新挂载，验证读取持久化偏好
+    // 重新挂载，验证读取持久化周期偏好
     for (const fn of cleanups.splice(0)) fn();
 
     await homeMod.mountHome(root, {}, ctx);
     await tick();
-    assert.equal(root.querySelector('.c-home-page')!.getAttribute('data-home-view'), 'insights');
+    assert.equal(root.querySelector('.c-home-page')!.getAttribute('data-home-view'), 'dashboard');
     assert.equal(root.querySelector('.c-home-page')!.getAttribute('data-home-range'), '7');
 
     // 验证中英文实时切换
@@ -501,12 +501,20 @@ test('首页默认渲染「案头概览」视图，支持切换「数据洞察�
     assert.match(root.textContent, /近 28 天评审活跃热力/u);
 
     for (const fn of cleanups.splice(0)) fn();
+
+    // 静态样式与死代码守卫：app.css / quality.css 不再残留 .c-home-empty-banner*，home.js 不再残留 renderZeroProjects*
+    const homeSource = readFileSync('src/desktop/views/home.js', 'utf8');
+    const appCss = readFileSync('src/desktop/styles/app.css', 'utf8');
+    const qualityCss = readFileSync('src/desktop/styles/quality.css', 'utf8');
+    assert.doesNotMatch(homeSource, /c-home-empty-banner|renderZeroProjectsBanner|renderZeroProjectsGuide/u, 'home.js 不得残留引导横幅与死代码');
+    assert.doesNotMatch(appCss, /\.c-home-empty-banner/u, 'app.css 不得残留 .c-home-empty-banner* 样式');
+    assert.doesNotMatch(qualityCss, /\.c-home-empty-banner/u, 'quality.css 不得残留 .c-home-empty-banner* 暗色样式');
   } finally {
     restore();
   }
 });
 
-test('0 项目在案头概览展示叠石品牌空态与内置演示直达，切至数据洞察保留 0 基线完整 KPI 与图表', async () => {
+test('0 项目直接展示纯净 0 基线数据统计看板（无引导横幅、无打开本地目录按钮），有项目页头仅保留周期切换与继续评审', async () => {
   const env = createDomEnv();
   const restore = installGlobals(env);
   try {
@@ -533,87 +541,43 @@ test('0 项目在案头概览展示叠石品牌空态与内置演示直达，切
     await homeMod.mountHome(root, {}, ctx);
     await tick();
 
-    // 0 项目在默认「案头概览」展示单屏居中叠石空态卡片 + 打开本地目录/体验示例项目双入口，并隐藏重复头栏控件
-    const emptyCard = root.querySelector('[data-home-empty="no-projects"]');
-    assert.ok(emptyCard, '0 项目默认案头概览应展示居中叠石空态卡片');
-    assert.ok(emptyCard!.querySelector('.c-stone-sketch-svg'), '空态卡片应包含叠石线描 SVG 品牌插画');
-    assert.ok(emptyCard!.querySelector('[data-home-empty-open]'), '空态卡片应提供打开本地目录入口');
-    assert.ok(emptyCard!.querySelector('[data-home-demo-launch]'), '空态卡片应提供体验示例项目入口');
+    // 0 项目首页直接渲染纯净 0 基线数据统计看板：不再渲染引导横幅与「打开本地目录 / 体验示例项目」按钮
+    assert.equal(root.querySelector('.c-home-empty-banner'), null, '0 项目首页不应再渲染 .c-home-empty-banner 引导横幅');
+    assert.equal(root.querySelector('[data-home-empty="no-projects"]'), null, '0 项目首页不应再渲染 0 项目引导条');
+    assert.equal(root.querySelector('[data-home-empty-open]'), null, '首页不应再渲染打开本地目录引导按钮');
+    assert.equal(root.querySelector('[data-home-open-project]'), null, '首页页头不应再渲染打开本地目录按钮');
+    assert.equal(root.querySelector('[data-home-demo-launch]'), null, '首页不应再渲染体验示例项目按钮');
+    assert.equal(root.querySelector('.c-home-head-actions'), null, '0 项目首页页头右侧不应渲染操作按钮组');
+    assert.doesNotMatch(root.textContent, /打开本地目录|体验示例项目/u, '首页文案不应再包含打开本地目录或体验示例项目按钮');
     assert.equal(root.querySelector('.c-kicker'), null, '首页页头不应再渲染 .c-kicker 眉标');
-    assert.ok(root.querySelector('.c-home-head-minimal'), '0 项目默认首页应使用精简页头');
-    assert.equal(root.querySelector('[data-home-view-btn="insights"]'), null, '0 项目默认首页应隐藏无意义的分段切换');
-    assert.equal(root.querySelector('.c-home-head-controls'), null, '0 项目默认首页应隐藏重复的右上角头栏按钮');
-    assert.equal(root.querySelectorAll('.c-primary').length, 1, '0 项目页应保持一屏一印唯一主按钮');
-    assert.doesNotMatch(root.textContent, /orders-r17|darwin|ATELIER|清晰克制/u, '0 项目首页不应暴露内部目录名、darwin 平台名或旧自夸/眉标文案');
+    assert.equal(root.querySelector('.c-home-head-minimal'), null, '0 项目首页应展示完整页头而非精简页头');
+    assert.ok(root.querySelector('.c-home-head-controls'), '0 项目首页应展示周期切换控件');
+    assert.ok(root.querySelector('[data-home-range-switch]'), '0 项目首页页头右侧应保留近 7/14 天周期切换');
+    assert.equal(root.querySelector('[data-home-resume]'), null, '0 项目时应隐藏无意义的继续评审按钮');
+
+    // 完整数据统计看板在 0 项目下全部渲染且指标为 0 / 0%
+    assert.ok(root.querySelector('[data-home-panel="dashboard"]'), '0 项目时应默认直接渲染数据统计看板');
+    assert.ok(root.querySelector('[data-home-insights-hero]'), '0 项目时应渲染 Hero 闭环率环形图横幅');
+    const kpiSection = root.querySelector('[data-home-kpis]');
+    assert.ok(kpiSection, '0 项目时应渲染 KPI 汇总区');
+    assert.equal(root.querySelectorAll('.c-home-kpi-card').length, 4, '0 项目时应完整展示 4 张 KPI 卡片');
+    assert.match(kpiSection!.textContent, /0%/u, '0 项目 KPI 闭环率应显示 0%');
+    assert.ok(root.querySelector('[data-chart="status-donut"]')!.querySelector('svg'), '0 项目时应渲染状态分布环形图 SVG');
+    assert.ok(root.querySelector('[data-chart="trend"]')!.querySelector('svg'), '0 项目时应渲染趋势图 SVG');
+    assert.equal(root.querySelectorAll('[data-bar-date]').length, 14, '0 项目默认应渲染 14 天趋势柱框架');
+    assert.ok(root.querySelector('[data-chart="project-progress"]'), '0 项目时应渲染项目进度卡片');
+    assert.ok(root.querySelector('[data-chart="flow-health"]'), '0 项目时应渲染流程健康度卡片');
+    assert.equal(root.querySelectorAll('[data-heat-date]').length, 28, '0 项目时热力图应渲染 28 天格子');
+    assert.equal(root.querySelectorAll('[data-bucket]').length, 5, '0 项目时直方图应渲染 5 个耗时桶');
+    assert.ok(root.querySelector('[data-home-review-queue]'), '0 项目时应渲染待验收队列卡片');
+    assert.ok(root.querySelector('[data-home-quick-switch]'), '0 项目时应渲染快捷工作台与服务状态条');
+    assert.doesNotMatch(root.textContent, /orders-r17|darwin|ATELIER|清晰克制|NaN/u, '0 项目首页不应暴露内部目录名、darwin 平台名、旧眉标或 NaN');
     assert.match(root.textContent, /macOS/u, '本机服务状态应友好展示 macOS 平台名');
 
-    // 通过持久化视图偏好进入「数据洞察」，验证 0 项目时完整渲染 4-KPI 与全部 SVG 图表并带「暂无数据」标识
-    for (const fn of cleanups.splice(0)) fn();
-    env.store.set(homeMod.HOME_VIEW_STORAGE_KEY, 'insights');
-    await homeMod.mountHome(root, {}, ctx);
-    await tick();
-    const zeroBanner = root.querySelector('[data-home-empty-banner="no-projects"]');
-    assert.ok(zeroBanner, '数据洞察 0 项目时顶部应展示轻量引导提示条');
-    assert.match(zeroBanner!.textContent, /当前尚未登记本地项目，图表均显示为 0/u);
-    assert.ok(root.querySelector('[data-home-panel="insights"]'), '应渲染数据洞察面板');
-    assert.equal(root.querySelectorAll('.c-home-kpi-card').length, 4, '应完整展示 4 张 KPI 卡片');
-    assert.match(root.querySelector('[data-home-kpis]')!.textContent, /0%/u, 'KPI 闭环率应显示 0%');
-
-    const donutCard = root.querySelector('[data-chart="status-donut"]')!;
-    assert.ok(donutCard.querySelector('svg'), '0 问题时状态分布环形图仍应完整渲染 SVG');
-    assert.match(donutCard.textContent, /0%/u, '环形图中心应显示 0%');
-    assert.match(donutCard.textContent, /闭环率/u);
-    assert.equal(donutCard.querySelectorAll('.c-home-legend-row').length, 4, '环形图右侧应保留 4 项图例');
-    assert.match(donutCard.textContent, /0 \(0%\)/u);
-    assert.ok(donutCard.querySelector('[data-home-nodata]'), '状态分布卡应标注「暂无数据」');
-
-    const trendCard = root.querySelector('[data-chart="trend"]')!;
-    assert.ok(trendCard.querySelector('svg'), '趋势图应始终渲染完整 SVG');
-    assert.equal(trendCard.querySelectorAll('[data-bar-date]').length, 14, '0 数据时仍应渲染 14 天日期柱');
-    assert.ok(trendCard.querySelector('[data-home-nodata]'), '趋势图 0 数据应标注「暂无数据」');
-
-    const progressCard = root.querySelector('[data-chart="project-progress"]')!;
-    assert.ok(progressCard.querySelector('[data-home-nodata]'), '项目进度对比 0 项目应标注「暂无数据」');
-    assert.match(progressCard.textContent, /暂无项目数据/u);
-
-    const flowCard = root.querySelector('[data-chart="flow-health"]')!;
-    assert.ok(flowCard.querySelector('.c-home-flow-bar-empty'), '0 流程时应展示灰底空进度槽');
-    assert.equal(flowCard.querySelectorAll('.c-home-pri-pill').length, 3, '应永远展示 3 档优先级胶囊');
-    assert.match(flowCard.textContent, /未闭环 0/u);
-    assert.ok(flowCard.querySelectorAll('[data-home-nodata]').length >= 2, '流程健康与优先级均应标注「暂无数据」');
-
-    const hero = root.querySelector('[data-home-insights-hero]')!;
-    assert.ok(hero.querySelector('svg'), '洞察 Hero 应完整渲染环形图 SVG');
-    assert.match(hero.textContent, /0%/u);
-    assert.ok(hero.querySelector('[data-home-nodata]'), '洞察 Hero 0 数据应标注「暂无数据」');
-
-    const heatmapCard = root.querySelector('[data-chart="heatmap"]')!;
-    assert.equal(heatmapCard.querySelectorAll('[data-heat-date]').length, 28, '热力图应始终渲染 28 个日期方格');
-    assert.match(heatmapCard.textContent, /连续活跃 0 天/u);
-    assert.ok(heatmapCard.querySelector('[data-home-nodata]'), '热力图全 0 时应标注「暂无数据」');
-
-    const histCard = root.querySelector('[data-chart="histogram"]')!;
-    assert.ok(histCard.querySelector('svg'), '0 闭环数据时直方图不再隐藏，应始终渲染 SVG');
-    assert.equal(histCard.querySelectorAll('[data-bucket]').length, 5, '直方图应完整渲染 5 个耗时区间空柱');
-    assert.ok(histCard.querySelector('[data-home-nodata]'), '直方图头部应标注「暂无数据」');
-    assert.match(histCard.textContent, /<10m/u);
-    assert.match(histCard.textContent, />3h/u);
-
-    const priConvCard = root.querySelector('[data-chart="priority-convergence"]')!;
-    assert.equal(priConvCard.querySelectorAll('.c-home-pri-progress-row').length, 3, '优先级收敛卡片应始终展示高/中/低 3 条进度条');
-    assert.match(priConvCard.textContent, /未闭环 0 \/ 共 0/u);
-    assert.ok(priConvCard.querySelector('[data-home-nodata]'), '优先级收敛卡片应标注「暂无数据」');
-
-    const quickBar = root.querySelector('[data-home-quick-switch]')!;
-    assert.ok(quickBar.querySelector('[data-home-nodata]'), '底部快捷切换条 0 项目时应标注「暂无数据」');
-    assert.doesNotMatch(root.textContent, /NaN/u);
-
-    // 验证 0 项目下中英文实时切换
-    i18nMod.setLocale('en-US', { persist: false, syncIpc: false });
-    assert.match(root.textContent, /No data/u);
-    assert.match(root.textContent, /No local projects registered yet/u);
-    i18nMod.setLocale('zh-CN', { persist: false, syncIpc: false });
-    assert.match(root.textContent, /暂无数据/u);
+    // 0 项目状态下也支持直接切换近 7 天 / 近 14 天周期
+    root.querySelector('[data-home-range-btn="7"]')!.click();
+    assert.equal(root.querySelectorAll('[data-bar-date]').length, 7, '0 项目切到近 7 天后趋势图应切换为 7 天');
+    root.querySelector('[data-home-range-btn="14"]')!.click();
 
     for (const fn of cleanups.splice(0)) fn();
 
@@ -624,25 +588,34 @@ test('0 项目在案头概览展示叠石品牌空态与内置演示直达，切
       getServiceStatus: async () => ({ ready: true, platform: 'darwin' }),
     };
 
-    // 重置回案头概览验证有项目但 0 问题的展示
-    env.store.set(homeMod.HOME_VIEW_STORAGE_KEY, 'overview');
     await homeMod.mountHome(root, {}, ctx);
     await tick();
-    assert.equal(root.querySelector('[data-home-empty="no-projects"]'), null, '有项目时不应显示 0 项目空态卡片');
-    assert.ok(root.querySelector('.c-atelier-project-card'), '有项目 0 问题应展示项目封面卡');
-    assert.match(root.textContent, /演示原型项目/u);
-    assert.match(root.textContent, /已通过 0\/0/u);
-    assert.doesNotMatch(root.textContent, /NaN/u);
-
-    // 切到数据洞察验证 0 问题仍完整渲染图表与「暂无数据」标识
-    root.querySelector('[data-home-view-btn="insights"]')!.click();
-    assert.equal(root.querySelector('[data-home-empty-banner="no-projects"]'), null, '有项目时不应显示 0 项目引导条');
+    assert.equal(root.querySelector('.c-home-empty-banner'), null, '有项目时不应显示 .c-home-empty-banner');
+    assert.equal(root.querySelector('[data-home-empty="no-projects"]'), null, '有项目时不应显示顶部 0 项目引导条');
+    assert.equal(root.querySelector('[data-home-open-project]'), null, '有项目时页头不再保留打开本地目录按钮');
+    assert.equal(root.querySelector('[data-home-demo-launch]'), null, '有项目时首页不出现体验示例项目按钮');
+    assert.doesNotMatch(root.textContent, /打开本地目录|体验示例项目/u, '有项目首页不应出现打开本地目录或体验示例项目按钮');
+    assert.ok(root.querySelector('[data-home-range-switch]'), '有项目时页头应保留近 7/14 天周期切换');
+    assert.ok(root.querySelector('[data-home-resume]'), '有项目时页头应仅保留继续评审主按钮');
+    assert.equal(root.querySelector('.c-home-head-actions')!.querySelectorAll('button').length, 1, '有项目时页头操作区应仅有继续评审 1 个按钮');
+    assert.ok(root.querySelector('[data-home-panel="dashboard"]'), '有项目应默认直接展示完整数据统计看板');
+    assert.equal(root.querySelectorAll('.c-home-kpi-card').length, 4, '应完整展示 4 张 KPI 卡片');
+    assert.match(root.querySelector('[data-home-kpis]')!.textContent, /0%/u, 'KPI 闭环率应显示 0%');
     assert.ok(root.querySelector('.c-home-stack-track-empty'), '有项目 0 问题应展示灰底 0 进度条');
     assert.ok(root.querySelector('[data-chart="status-donut"]')!.querySelector('svg'), '有项目 0 问题仍应完整渲染环形图 SVG');
+    assert.ok(root.querySelector('[data-chart="trend"]')!.querySelector('svg'), '趋势图应始终渲染完整 SVG');
+    assert.equal(root.querySelectorAll('[data-heat-date]').length, 28, '热力图应始终渲染 28 个日期方格');
     assert.ok(root.querySelector('[data-chart="histogram"]')!.querySelector('svg'), '0 闭环样本应完整渲染直方图 SVG');
     assert.equal(root.querySelectorAll('[data-bucket]').length, 5);
+    assert.match(root.textContent, /演示原型项目/u);
     assert.match(root.textContent, /暂无数据/u);
     assert.doesNotMatch(root.textContent, /NaN/u);
+
+    // 验证中英文实时切换
+    i18nMod.setLocale('en-US', { persist: false, syncIpc: false });
+    assert.match(root.textContent, /No data/u);
+    i18nMod.setLocale('zh-CN', { persist: false, syncIpc: false });
+    assert.match(root.textContent, /暂无数据/u);
 
     // 触发 issues-updated 重新拉取数据
     let overviewCalls = 0;
@@ -657,6 +630,69 @@ test('0 项目在案头概览展示叠石品牌空态与内置演示直达，切
     assert.match(root.textContent, /订单中心改版/u);
 
     for (const fn of cleanups.splice(0)) fn();
+
+    // 静态样式与死代码守卫：app.css / quality.css 不再残留 .c-home-empty-banner*，home.js 不再残留 renderZeroProjects*
+    const homeSource = readFileSync('src/desktop/views/home.js', 'utf8');
+    const appCss = readFileSync('src/desktop/styles/app.css', 'utf8');
+    const qualityCss = readFileSync('src/desktop/styles/quality.css', 'utf8');
+    assert.doesNotMatch(homeSource, /c-home-empty-banner|renderZeroProjectsBanner|renderZeroProjectsGuide/u, 'home.js 不得残留引导横幅与死代码');
+    assert.doesNotMatch(appCss, /\.c-home-empty-banner/u, 'app.css 不得残留 .c-home-empty-banner* 样式');
+    assert.doesNotMatch(qualityCss, /\.c-home-empty-banner/u, 'quality.css 不得残留 .c-home-empty-banner* 暗色样式');
+  } finally {
+    restore();
+  }
+});
+
+test('首页去 AI 味与微交互回归：零卡片说明书 .c-sub、4 张 KPI 均可点击、趋势图例与项目排序可交互切换', async () => {
+  const env = createDomEnv();
+  const restore = installGlobals(env);
+  try {
+    env.win.stonemarkDesktop = {
+      getGlobalOverview: async () => makeSampleOverview(),
+      listProjects: async () => makeSampleOverview().projects,
+      getServiceStatus: async () => ({ ready: true, platform: 'darwin' }),
+    };
+    env.win.stonemarkViewBridge = { snapshot: () => ({}) };
+
+    const homeMod = await import(pathToFileURL(path.resolve('src/desktop/views/home.js')).href);
+    const root = new MiniNode('section');
+    env.body.append(root);
+    const cleanups: Array<() => void> = [];
+    await homeMod.mountHome(root, {}, {
+      isCurrent: () => true,
+      signal: { aborted: false },
+      cleanup: (fn: () => void) => cleanups.push(fn),
+    });
+    await tick();
+
+    // 1. 卡片头部不再堆积 AI 味说明书 .c-sub 或多余的 (i) 图标
+    assert.equal(root.querySelectorAll('.c-home-chart-card .c-sub').length, 0, '图表卡片不应残留标题下方 .c-sub 说明书');
+    assert.equal(root.querySelectorAll('.c-home-info-dot').length, 0, '自解释标题旁不应挂载多余的 i 图标');
+    assert.equal(root.querySelectorAll('.c-home-nodata-tag').length, 0, '不应堆积冗余的暂无数据药丸');
+
+    // 2. 4 张 KPI 卡片全部为可点击交互按钮
+    const kpiCards = root.querySelectorAll('.c-home-kpi-card');
+    assert.equal(kpiCards.length, 4);
+    assert.ok(kpiCards.every((el) => el.tagName === 'BUTTON'), '4 张 KPI 卡片均应支持点击下钻');
+
+    // 3. 趋势图图例支持点击切换新增/通过显隐，且防止两者同时关闭
+    const createdToggle = root.querySelector('[data-trend-toggle="created"]')!;
+    const passedToggle = root.querySelector('[data-trend-toggle="passed"]')!;
+    assert.equal(createdToggle.getAttribute('aria-pressed'), 'true');
+    assert.equal(passedToggle.getAttribute('aria-pressed'), 'true');
+    createdToggle.click();
+    assert.equal(root.querySelector('[data-trend-toggle="created"]')!.getAttribute('aria-pressed'), 'false');
+    // 当新增已关时，再点通过不应把两条序列全部关掉
+    root.querySelector('[data-trend-toggle="passed"]')!.click();
+    assert.equal(root.querySelector('[data-trend-toggle="passed"]')!.getAttribute('aria-pressed'), 'true');
+
+    // 4. 项目进度卡片支持「未闭环 ↓ / 最近」实时排序切换
+    const sortRecent = root.querySelector('[data-project-sort="recent"]')!;
+    assert.ok(sortRecent, '多项目时应展示排序切换控件');
+    sortRecent.click();
+    assert.equal(root.querySelector('[data-project-sort="recent"]')!.getAttribute('aria-pressed'), 'true');
+
+    for (const fn of cleanups) fn();
   } finally {
     restore();
   }
@@ -686,16 +722,10 @@ test('滚动容器回归校验：首页/导入页内层不重复携带 .c-conten
     await homeMod.mountHome(root, {}, ctx);
     await tick();
 
-    // 总览视图：.c-home-content 不应再携带 .c-content
-    const overviewBody = root.querySelector('.c-home-content');
-    assert.ok(overviewBody, '总览视图应渲染 .c-home-content 容器');
-    assert.equal(overviewBody!.classList.contains('c-content'), false, '首页内层 .c-home-content 不得重复携带 .c-content');
-
-    // 洞察视图：.c-home-content 同样不得携带 .c-content
-    root.querySelector('[data-home-view-btn="insights"]')!.click();
-    const insightsBody = root.querySelector('.c-home-content');
-    assert.ok(insightsBody, '洞察视图应渲染 .c-home-content 容器');
-    assert.equal(insightsBody!.classList.contains('c-content'), false, '洞察视图内层 .c-home-content 不得重复携带 .c-content');
+    // 首页内层 .c-home-content 不应重复携带 .c-content
+    const dashboardBody = root.querySelector('.c-home-content');
+    assert.ok(dashboardBody, '首页应渲染 .c-home-content 容器');
+    assert.equal(dashboardBody!.classList.contains('c-content'), false, '首页内层 .c-home-content 不得重复携带 .c-content');
 
     for (const fn of cleanups.splice(0)) fn();
   } finally {
@@ -723,4 +753,104 @@ test('滚动容器回归校验：首页/导入页内层不重复携带 .c-conten
   // 同源隐患视图（状态页与问题看板列）也应释放嵌套滚动链
   assert.match(workbenchCss, /\.c-ui \.c-states-page\{[^}]*overflow:visible;overscroll-behavior:auto/u);
   assert.match(issuesCss, /\.c-ui \.c-issues \.c-cards\{[^}]*overflow:visible;overscroll-behavior:auto/u);
+});
+
+test('首页自定义起止日期浮层：非法校验、就地清错不重建输入、应用长区间自动抽稀 X 轴及旧 mock 回退', async () => {
+  const env = createDomEnv();
+  const restore = installGlobals(env);
+  try {
+    const calls: Array<any> = [];
+    const baseSample = makeSampleOverview();
+    env.win.stonemarkDesktop = {
+      getGlobalOverview: async (opts?: any) => {
+        calls.push(opts);
+        if (opts?.startDate && opts?.endDate) {
+          const dates: string[] = [];
+          const [sy, sm, sd] = opts.startDate.split('-').map(Number);
+          const [ey, em, ed] = opts.endDate.split('-').map(Number);
+          const cur = new Date(sy, sm - 1, sd);
+          const end = new Date(ey, em - 1, ed);
+          while (cur <= end) {
+            const y = cur.getFullYear();
+            const m = String(cur.getMonth() + 1).padStart(2, '0');
+            const d = String(cur.getDate()).padStart(2, '0');
+            dates.push(`${y}-${m}-${d}`);
+            cur.setDate(cur.getDate() + 1);
+          }
+          return {
+            ...baseSample,
+            range: { mode: 'custom', days: dates.length, startDate: opts.startDate, endDate: opts.endDate },
+            trend: dates.map((date, i) => ({ date, created: (i % 3) + 1, passed: i % 2 })),
+          };
+        }
+        return baseSample;
+      },
+      listProjects: async () => baseSample.projects,
+      getServiceStatus: async () => ({ ready: true, platform: 'darwin' }),
+    };
+    env.win.stonemarkViewBridge = { snapshot: () => ({}) };
+
+    const homeMod = await import(pathToFileURL(path.resolve('src/desktop/views/home.js')).href);
+    const i18nMod = await import(pathToFileURL(path.resolve('src/desktop/ui/i18n.js')).href);
+    i18nMod.setLocale('zh-CN', { persist: false, syncIpc: false });
+
+    const root = new MiniNode('section');
+    env.body.append(root);
+    const cleanups: Array<() => void> = [];
+    const ctx = {
+      isCurrent: () => true,
+      signal: { aborted: false },
+      cleanup: (fn: () => void) => cleanups.push(fn),
+    };
+
+    await homeMod.mountHome(root, {}, ctx);
+    await tick();
+
+    // 1. 打开自定义浮层，验证非法范围（开始晚于结束）与超跨度拦截
+    root.querySelector('[data-home-range-btn="custom"]')!.click();
+    assert.ok(root.querySelector('.c-home-range-popover'));
+    root.querySelector('[data-home-range-start]')!.value = '2026-12-20';
+    root.querySelector('[data-home-range-end]')!.value = '2026-12-01';
+    root.querySelector('[data-home-range-apply]')!.click();
+    assert.match(root.querySelector('.c-home-range-popover-err')!.textContent, /开始日期不能晚于结束日期/u);
+
+    // 2. 编辑开始日期时就地清错且不销毁重建输入框节点（避免失焦）
+    const startBefore = root.querySelector('[data-home-range-start]')!;
+    startBefore.value = '2026-11-25';
+    startBefore.dispatchEvent({ type: 'input', target: startBefore });
+    assert.equal(root.querySelector('.c-home-range-popover-err'), null, '修改日期应立即清除错误提示');
+    assert.equal(root.querySelector('[data-home-range-start]'), startBefore, '清除错误不应重建输入节点导致失焦');
+
+    // 3. 超过 365 天拦截
+    startBefore.value = '2025-11-01';
+    root.querySelector('[data-home-range-end]')!.value = '2026-12-01';
+    root.querySelector('[data-home-range-apply]')!.click();
+    assert.match(root.querySelector('.c-home-range-popover-err')!.textContent, /不能超过 365 天/u);
+
+    // 4. 应用 26 天自定义区间：持久化、请求区间参数、动态标题与 X 轴自动抽稀
+    root.querySelector('[data-home-range-start]')!.value = '2026-11-28';
+    root.querySelector('[data-home-range-end]')!.value = '2026-12-23';
+    root.querySelector('[data-home-range-apply]')!.click();
+    await tick();
+    await tick();
+
+    assert.equal(root.querySelector('.c-home-range-popover'), null);
+    assert.equal(env.store.get(homeMod.HOME_RANGE_STORAGE_KEY), 'custom');
+    assert.deepEqual(calls[calls.length - 1], { startDate: '2026-11-28', endDate: '2026-12-23' });
+    assert.equal(root.querySelector('[data-home-range-btn="custom"]')!.textContent, '11/28–12/23');
+    assert.match(root.querySelector('[data-chart="trend"]')!.textContent, /11\/28 – 12\/23 吞吐趋势/u);
+    assert.equal(root.querySelectorAll('[data-bar-date]').length, 26);
+    const xLabels = root.querySelectorAll('[data-x-label]');
+    assert.ok(xLabels.length >= 5 && xLabels.length <= 9, `26 天长区间应抽稀 X 轴刻度，当前 ${xLabels.length}`);
+
+    // 5. 切回 30 天时，旧 mock 未返回 trend 字段也能优雅补零展示 30 天
+    root.querySelector('[data-home-range-btn="30"]')!.click();
+    await tick();
+    await tick();
+    assert.equal(root.querySelectorAll('[data-bar-date]').length, 30);
+
+    for (const fn of cleanups.splice(0)) fn();
+  } finally {
+    restore();
+  }
 });

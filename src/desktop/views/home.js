@@ -7,10 +7,13 @@ import { getLocale, isEnglish, onLocaleChange, t } from '../ui/i18n.js';
 
 export const HOME_VIEW_STORAGE_KEY = 'stonemark-home-view';
 export const HOME_RANGE_STORAGE_KEY = 'stonemark-home-range';
+export const HOME_CUSTOM_RANGE_STORAGE_KEY = 'stonemark-home-custom-range';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
-const VALID_VIEWS = new Set(['overview', 'insights']);
-const VALID_RANGES = new Set([7, 14]);
+const VALID_VIEWS = new Set(['dashboard', 'insights', 'overview']);
+const VALID_PRESET_RANGES = new Set([7, 14, 30]);
+const MAX_CUSTOM_RANGE_DAYS = 365;
+const LOCAL_YMD_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const HISTOGRAM_BUCKETS = ['<10m', '10-30m', '30-60m', '1-3h', '>3h'];
 const PRIORITY_KEYS = ['high', 'medium', 'low'];
 const STATUS_COLORS = {
@@ -22,16 +25,75 @@ const STATUS_COLORS = {
 
 let gradientSeed = 0;
 
+function parseLocalYmd(value) {
+  if (typeof value !== 'string') return null;
+  const match = LOCAL_YMD_RE.exec(value.trim());
+  if (!match) return null;
+  const y = Number(match[1]);
+  const m = Number(match[2]);
+  const d = Number(match[3]);
+  if (!Number.isInteger(y) || !Number.isInteger(m) || !Number.isInteger(d)) return null;
+  if (m < 1 || m > 12 || d < 1 || d > 31) return null;
+  const date = new Date(y, m - 1, d);
+  if (date.getFullYear() !== y || date.getMonth() !== m - 1 || date.getDate() !== d) return null;
+  return date;
+}
+
+function diffLocalYmdDays(startDate, endDate) {
+  const start = parseLocalYmd(startDate);
+  const end = parseLocalYmd(endDate);
+  if (!start || !end) return null;
+  const sUtc = Date.UTC(start.getFullYear(), start.getMonth(), start.getDate());
+  const eUtc = Date.UTC(end.getFullYear(), end.getMonth(), end.getDate());
+  return Math.round((eUtc - sUtc) / 86400000) + 1;
+}
+
+export function validateHomeCustomRange(startDate, endDate, locale = getLocale()) {
+  const en = isEnglish(locale);
+  const s = typeof startDate === 'string' ? startDate.trim() : '';
+  const e = typeof endDate === 'string' ? endDate.trim() : '';
+  if (!parseLocalYmd(s) || !parseLocalYmd(e)) {
+    return {
+      valid: false,
+      days: 0,
+      error: en ? 'Please select valid start and end dates.' : '请选择有效的开始日期和结束日期',
+    };
+  }
+  if (s > e) {
+    return {
+      valid: false,
+      days: 0,
+      error: en ? 'Start date cannot be later than end date.' : '开始日期不能晚于结束日期',
+    };
+  }
+  const days = diffLocalYmdDays(s, e);
+  if (days === null || days < 1) {
+    return {
+      valid: false,
+      days: 0,
+      error: en ? 'Please select valid start and end dates.' : '请选择有效的开始日期和结束日期',
+    };
+  }
+  if (days > MAX_CUSTOM_RANGE_DAYS) {
+    return {
+      valid: false,
+      days,
+      error: en ? `Date range cannot exceed ${MAX_CUSTOM_RANGE_DAYS} days.` : `自定义日期跨度不能超过 ${MAX_CUSTOM_RANGE_DAYS} 天`,
+    };
+  }
+  return { valid: true, days, startDate: s, endDate: e, error: '' };
+}
+
 export function readHomeViewPreference(storage = globalThis.localStorage) {
   try {
     const raw = storage?.getItem?.(HOME_VIEW_STORAGE_KEY);
-    if (raw && VALID_VIEWS.has(raw)) return raw;
+    if (raw && VALID_VIEWS.has(raw)) return 'dashboard';
   } catch { /* ignore storage errors */ }
-  return 'overview';
+  return 'dashboard';
 }
 
-export function writeHomeViewPreference(view, storage = globalThis.localStorage) {
-  const next = VALID_VIEWS.has(view) ? view : 'overview';
+export function writeHomeViewPreference(_view, storage = globalThis.localStorage) {
+  const next = 'dashboard';
   try {
     storage?.setItem?.(HOME_VIEW_STORAGE_KEY, next);
   } catch { /* ignore storage errors */ }
@@ -40,19 +102,46 @@ export function writeHomeViewPreference(view, storage = globalThis.localStorage)
 
 export function readHomeRangePreference(storage = globalThis.localStorage) {
   try {
-    const raw = Number(storage?.getItem?.(HOME_RANGE_STORAGE_KEY));
-    if (VALID_RANGES.has(raw)) return raw;
+    const raw = storage?.getItem?.(HOME_RANGE_STORAGE_KEY);
+    if (raw === 'custom') return 'custom';
+    const numeric = Number(raw);
+    if (VALID_PRESET_RANGES.has(numeric)) return numeric;
   } catch { /* ignore storage errors */ }
   return 14;
 }
 
 export function writeHomeRangePreference(range, storage = globalThis.localStorage) {
-  const numeric = Number(range);
-  const next = VALID_RANGES.has(numeric) ? numeric : 14;
+  const next = range === 'custom'
+    ? 'custom'
+    : (VALID_PRESET_RANGES.has(Number(range)) ? Number(range) : 14);
   try {
     storage?.setItem?.(HOME_RANGE_STORAGE_KEY, String(next));
   } catch { /* ignore storage errors */ }
   return next;
+}
+
+export function readHomeCustomRangePreference(storage = globalThis.localStorage) {
+  try {
+    const raw = storage?.getItem?.(HOME_CUSTOM_RANGE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    const check = validateHomeCustomRange(parsed.startDate, parsed.endDate);
+    if (!check.valid) return null;
+    return { startDate: check.startDate, endDate: check.endDate };
+  } catch { /* ignore storage errors */ }
+  return null;
+}
+
+export function writeHomeCustomRangePreference(customRange, storage = globalThis.localStorage) {
+  if (!customRange || typeof customRange !== 'object') return null;
+  const check = validateHomeCustomRange(customRange.startDate, customRange.endDate);
+  if (!check.valid) return null;
+  const normalized = { startDate: check.startDate, endDate: check.endDate };
+  try {
+    storage?.setItem?.(HOME_CUSTOM_RANGE_STORAGE_KEY, JSON.stringify(normalized));
+  } catch { /* ignore storage errors */ }
+  return normalized;
 }
 
 function toNonNegInt(value) {
@@ -73,15 +162,38 @@ function formatLocalYmd(date) {
   return `${y}-${m}-${d}`;
 }
 
-function buildEmptyDays(count, factory) {
-  const now = new Date();
-  now.setHours(12, 0, 0, 0);
+function buildEmptyDays(count, factory, anchorDate = null) {
+  const anchor = anchorDate instanceof Date && !Number.isNaN(anchorDate.getTime())
+    ? new Date(anchorDate.getFullYear(), anchorDate.getMonth(), anchorDate.getDate(), 12, 0, 0, 0)
+    : (() => {
+      const d = new Date();
+      d.setHours(12, 0, 0, 0);
+      return d;
+    })();
   const list = [];
   for (let offset = count - 1; offset >= 0; offset -= 1) {
-    const d = new Date(now.getTime() - offset * 86400000);
+    const d = new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate() - offset);
     list.push(factory(formatLocalYmd(d)));
   }
   return list;
+}
+
+function buildDateRangePoints(startDate, endDate, factory) {
+  const start = parseLocalYmd(startDate);
+  const days = diffLocalYmdDays(startDate, endDate);
+  if (!start || days === null || days < 1) return [];
+  const list = [];
+  for (let offset = 0; offset < days; offset += 1) {
+    const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + offset);
+    list.push(factory(formatLocalYmd(d)));
+  }
+  return list;
+}
+
+function defaultCustomRangeDates(now = new Date()) {
+  const end = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const start = new Date(end.getFullYear(), end.getMonth(), end.getDate() - 13);
+  return { startDate: formatLocalYmd(start), endDate: formatLocalYmd(end) };
 }
 
 function normalizePriorities(rawPriorities) {
@@ -179,6 +291,27 @@ export function normalizeGlobalOverview(raw, fallbackProjects = []) {
     }))
     : buildEmptyDays(14, (date) => ({ date, created: 0, passed: 0 }));
 
+  const rawRange = hasRaw && raw.range && typeof raw.range === 'object' ? raw.range : null;
+  const range = rawRange
+    && ['7d', '14d', '30d', 'custom'].includes(String(rawRange.mode || ''))
+    && typeof rawRange.startDate === 'string'
+    && typeof rawRange.endDate === 'string'
+    ? {
+      mode: String(rawRange.mode),
+      days: toNonNegInt(rawRange.days),
+      startDate: String(rawRange.startDate),
+      endDate: String(rawRange.endDate),
+    }
+    : null;
+
+  const trend = Array.isArray(hasRaw ? raw.trend : null) && raw.trend.length
+    ? raw.trend.map((item) => ({
+      date: String(item?.date || ''),
+      created: toNonNegInt(item?.created),
+      passed: toNonNegInt(item?.passed),
+    }))
+    : null;
+
   const heatmap28d = Array.isArray(hasRaw ? raw.heatmap28d : null) && raw.heatmap28d.length
     ? raw.heatmap28d.map((item) => ({
       date: String(item?.date || ''),
@@ -219,10 +352,69 @@ export function normalizeGlobalOverview(raw, fallbackProjects = []) {
     priorities: normalizePriorities(hasRaw ? raw.priorities : null),
     projects,
     trend14d,
+    range,
+    trend,
     heatmap28d,
     closeHistogram,
     reviewQueue,
   };
+}
+
+export function resolveTrendSeries(overview, currentRange, customRange = null) {
+  const trend14d = Array.isArray(overview?.trend14d) ? overview.trend14d : [];
+  const serverTrend = Array.isArray(overview?.trend) && overview.trend.length ? overview.trend : null;
+  const serverRange = overview?.range || null;
+
+  if (currentRange === 'custom' && customRange?.startDate && customRange?.endDate) {
+    if (
+      serverTrend
+      && serverRange?.mode === 'custom'
+      && serverRange.startDate === customRange.startDate
+      && serverRange.endDate === customRange.endDate
+    ) {
+      return serverTrend;
+    }
+    const existing = new Map();
+    for (const pt of trend14d) {
+      if (pt?.date) existing.set(pt.date, pt);
+    }
+    if (serverTrend) {
+      for (const pt of serverTrend) {
+        if (pt?.date) existing.set(pt.date, pt);
+      }
+    }
+    return buildDateRangePoints(customRange.startDate, customRange.endDate, (date) => {
+      const hit = existing.get(date);
+      return hit
+        ? { date, created: toNonNegInt(hit.created), passed: toNonNegInt(hit.passed) }
+        : { date, created: 0, passed: 0 };
+    });
+  }
+
+  const presetDays = VALID_PRESET_RANGES.has(Number(currentRange)) ? Number(currentRange) : 14;
+  if (serverTrend && serverRange?.mode === `${presetDays}d` && serverTrend.length === presetDays) {
+    return serverTrend;
+  }
+  if (presetDays <= trend14d.length) {
+    return trend14d.slice(-presetDays);
+  }
+  const existing = new Map();
+  for (const pt of trend14d) {
+    if (pt?.date) existing.set(pt.date, pt);
+  }
+  if (serverTrend) {
+    for (const pt of serverTrend) {
+      if (pt?.date) existing.set(pt.date, pt);
+    }
+  }
+  const lastDateStr = trend14d[trend14d.length - 1]?.date || '';
+  const anchor = parseLocalYmd(lastDateStr);
+  return buildEmptyDays(presetDays, (date) => {
+    const hit = existing.get(date);
+    return hit
+      ? { date, created: toNonNegInt(hit.created), passed: toNonNegInt(hit.passed) }
+      : { date, created: 0, passed: 0 };
+  }, anchor);
 }
 
 export function computeActiveStreak(heatmap28d = []) {
@@ -271,6 +463,33 @@ function shortDateLabel(ymd) {
   return ymd;
 }
 
+function formatCustomRangeLabel(customRange, compact = false) {
+  if (!customRange?.startDate || !customRange?.endDate) return '';
+  const sParts = customRange.startDate.split('-');
+  const eParts = customRange.endDate.split('-');
+  const crossYear = sParts.length === 3 && eParts.length === 3 && sParts[0] !== eParts[0];
+  if (crossYear) {
+    const s = compact ? `${sParts[0].slice(2)}/${sParts[1]}/${sParts[2]}` : `${sParts[0]}/${sParts[1]}/${sParts[2]}`;
+    const e = compact ? `${eParts[0].slice(2)}/${eParts[1]}/${eParts[2]}` : `${eParts[0]}/${eParts[1]}/${eParts[2]}`;
+    return compact ? `${s}–${e}` : `${s} – ${e}`;
+  }
+  const s = shortDateLabel(customRange.startDate);
+  const e = shortDateLabel(customRange.endDate);
+  return compact ? `${s}–${e}` : `${s} – ${e}`;
+}
+
+function formatTrendChartTitle(currentRange, customRange, locale) {
+  const en = isEnglish(locale);
+  if (currentRange === 'custom' && customRange?.startDate && customRange?.endDate) {
+    const span = formatCustomRangeLabel(customRange, false);
+    return en ? `${span} Throughput Trend` : `${span} 吞吐趋势`;
+  }
+  const days = VALID_PRESET_RANGES.has(Number(currentRange)) ? Number(currentRange) : 14;
+  return en
+    ? `Global Review Throughput (Last ${days}d)`
+    : `全项目评审吞吐趋势（近 ${days} 天）`;
+}
+
 function shortDayLabel(ymd) {
   if (!ymd || typeof ymd !== 'string') return '';
   const parts = ymd.split('-');
@@ -300,44 +519,6 @@ function svgEl(tag, attrs = {}, children = []) {
 /** 原版 StoneMark 叠石品牌图形（与左上角 Logo 100% 一致） */
 function renderAtelierStoneSketch() {
   return brandMarkSvg({ className: 'c-stone-sketch-svg c-brand-mark-hero', ariaLabel: 'StoneMark' });
-}
-
-/** 项目封面卡的极简线描原型缩略图 */
-function renderProjectCoverArt(project, index) {
-  const variant = index % 3;
-  const accent = project.review > 0 ? 'var(--clay, #C95B3A)' : 'var(--sage, #4B6E5C)';
-  return svgEl('svg', {
-    class: 'c-atelier-cover-svg',
-    viewBox: '0 0 240 96',
-    fill: 'none',
-    'aria-hidden': 'true',
-  }, [
-    // 浏览器顶栏框架
-    svgEl('rect', { x: '12', y: '10', width: '216', height: '76', rx: '6', stroke: 'currentColor', 'stroke-width': '1.1', opacity: '0.22' }),
-    svgEl('line', { x1: '12', y1: '24', x2: '228', y2: '24', stroke: 'currentColor', 'stroke-width': '1', opacity: '0.16' }),
-    svgEl('circle', { cx: '22', cy: '17', r: '2', fill: 'currentColor', opacity: '0.28' }),
-    svgEl('circle', { cx: '30', cy: '17', r: '2', fill: 'currentColor', opacity: '0.22' }),
-    svgEl('circle', { cx: '38', cy: '17', r: '2', fill: 'currentColor', opacity: '0.16' }),
-    ...(variant === 0
-      ? [
-        svgEl('rect', { x: '22', y: '32', width: '48', height: '44', rx: '3', stroke: 'currentColor', 'stroke-width': '1', opacity: '0.18' }),
-        svgEl('rect', { x: '78', y: '32', width: '138', height: '18', rx: '3', stroke: accent, 'stroke-width': '1.2', opacity: '0.52' }),
-        svgEl('rect', { x: '78', y: '56', width: '64', height: '20', rx: '3', stroke: 'currentColor', 'stroke-width': '1', opacity: '0.2' }),
-        svgEl('rect', { x: '150', y: '56', width: '66', height: '20', rx: '3', stroke: 'currentColor', 'stroke-width': '1', opacity: '0.2' }),
-      ]
-      : variant === 1
-        ? [
-          svgEl('rect', { x: '22', y: '32', width: '116', height: '44', rx: '3', stroke: 'currentColor', 'stroke-width': '1', opacity: '0.18' }),
-          svgEl('rect', { x: '146', y: '32', width: '70', height: '44', rx: '3', stroke: accent, 'stroke-width': '1.2', opacity: '0.52' }),
-          svgEl('line', { x1: '32', y1: '45', x2: '108', y2: '45', stroke: 'currentColor', 'stroke-width': '1.2', opacity: '0.26' }),
-          svgEl('line', { x1: '32', y1: '55', x2: '90', y2: '55', stroke: 'currentColor', 'stroke-width': '1.2', opacity: '0.18' }),
-        ]
-        : [
-          svgEl('rect', { x: '22', y: '32', width: '60', height: '44', rx: '3', stroke: 'currentColor', 'stroke-width': '1', opacity: '0.2' }),
-          svgEl('rect', { x: '90', y: '32', width: '60', height: '44', rx: '3', stroke: accent, 'stroke-width': '1.2', opacity: '0.52' }),
-          svgEl('rect', { x: '158', y: '32', width: '58', height: '44', rx: '3', stroke: 'currentColor', 'stroke-width': '1', opacity: '0.2' }),
-        ]),
-  ]);
 }
 
 function niceUpperBound(maxVal) {
@@ -446,7 +627,7 @@ function renderDonutChart(summary, locale, tooltip, size = 148) {
     let offset = 0;
     for (const part of activeParts) {
       const len = (part.val / total) * circ;
-      const gap = activeParts.length > 1 ? 3 : 0;
+      const gap = activeParts.length > 1 ? 5 : 0;
       const dashLen = activeParts.length > 1 ? Math.max(2, len - gap) : circ;
       const seg = svgEl('circle', {
         class: 'c-home-chart-interactive',
@@ -458,7 +639,7 @@ function renderDonutChart(summary, locale, tooltip, size = 148) {
         'stroke-width': stroke,
         'stroke-dasharray': `${dashLen.toFixed(2)} ${circ.toFixed(2)}`,
         'stroke-dashoffset': (-offset).toFixed(2),
-        'stroke-linecap': activeParts.length > 1 ? 'round' : 'butt',
+        'stroke-linecap': 'round',
         transform: `rotate(-90 ${cx} ${cy})`,
         'data-segment': part.key,
       });
@@ -479,7 +660,8 @@ function renderDonutChart(summary, locale, tooltip, size = 148) {
       'text-anchor': 'middle',
       fill: 'var(--ink)',
       'font-size': size >= 140 ? '21' : '18',
-      'font-weight': '700',
+      'font-weight': '600',
+      'letter-spacing': '-0.025em',
       text: `${passRate}%`,
     }),
     svgEl('text', {
@@ -495,13 +677,58 @@ function renderDonutChart(summary, locale, tooltip, size = 148) {
   return svg;
 }
 
-function renderTrendChart(trend14d, range, locale, tooltip, height = 166) {
+function buildSmoothCurvePath(points, minY, maxY) {
+  if (!points.length) return '';
+  if (points.length === 1) return `M ${points[0].cx.toFixed(1)} ${points[0].cy.toFixed(1)}`;
+  const clampY = (y) => Math.max(minY, Math.min(maxY, y));
+  let d = `M ${points[0].cx.toFixed(1)} ${points[0].cy.toFixed(1)}`;
+  for (let i = 0; i < points.length - 1; i += 1) {
+    const p0 = points[Math.max(0, i - 1)];
+    const p1 = points[i];
+    const p2 = points[i + 1];
+    const p3 = points[Math.min(points.length - 1, i + 2)];
+    const cp1x = p1.cx + (p2.cx - p0.cx) / 6;
+    const cp1y = clampY(p1.cy + (p2.cy - p0.cy) / 6);
+    const cp2x = p2.cx - (p3.cx - p1.cx) / 6;
+    const cp2y = clampY(p2.cy - (p3.cy - p1.cy) / 6);
+    d += ` C ${cp1x.toFixed(1)} ${cp1y.toFixed(1)}, ${cp2x.toFixed(1)} ${cp2y.toFixed(1)}, ${p2.cx.toFixed(1)} ${p2.cy.toFixed(1)}`;
+  }
+  return d;
+}
+
+function isInsideNode(target, container) {
+  if (!target || !container) return false;
+  if (typeof container.contains === 'function') {
+    try {
+      return container.contains(target);
+    } catch { /* fallback to parentElement walk */ }
+  }
+  let cur = target;
+  while (cur) {
+    if (cur === container) return true;
+    cur = cur.parentElement || cur.parentNode || null;
+  }
+  return false;
+}
+
+function shouldShowTrendXLabel(index, count) {
+  if (count <= 7) return true;
+  if (count <= 14) return index % 2 === 0 || index === count - 1;
+  const labelStep = Math.max(2, Math.ceil((count - 1) / 6));
+  if (index === 0 || index === count - 1) return true;
+  return index % labelStep === 0 && (count - 1 - index) >= Math.ceil(labelStep * 0.6);
+}
+
+function renderTrendChart(trendSeries, currentRange, customRange, locale, tooltip, height = 166, seriesOpts = {}) {
   const en = isEnglish(locale);
-  const series = (Array.isArray(trend14d) ? trend14d : []).slice(-range);
+  const showCreated = seriesOpts.showCreated !== false;
+  const showPassed = seriesOpts.showPassed !== false;
+  const series = Array.isArray(trendSeries) ? trendSeries : [];
+  const count = series.length;
   const w = 440;
   const hgt = height;
   const padL = 30;
-  const padR = 12;
+  const padR = 14;
   const padT = 14;
   const padB = 26;
   const plotW = w - padL - padR;
@@ -509,22 +736,30 @@ function renderTrendChart(trend14d, range, locale, tooltip, height = 166) {
 
   const maxRaw = series.reduce((acc, item) => Math.max(acc, item.created || 0, item.passed || 0), 0);
   const maxVal = niceUpperBound(maxRaw);
-  const step = series.length ? plotW / series.length : plotW;
-  const barW = Math.min(18, Math.max(6, step * 0.44));
+  const step = count ? plotW / count : plotW;
+  const barW = count <= 14
+    ? Math.min(18, Math.max(6, step * 0.44))
+    : count <= 35
+      ? Math.min(11, Math.max(3.5, step * 0.56))
+      : Math.min(8, Math.max(1.6, step * 0.64));
+  const barRadius = count <= 14 ? '4' : count <= 35 ? '2.5' : '1.2';
+  const dotRadius = count <= 14 ? '3.2' : count <= 35 ? '2.3' : '2';
   const gradId = `c-home-area-grad-${++gradientSeed}`;
+  const ariaLabel = formatTrendChartTitle(currentRange, customRange, locale);
 
   const svg = svgEl('svg', {
     class: 'c-home-svg-fluid',
     viewBox: `0 0 ${w} ${hgt}`,
     role: 'img',
-    'data-range': String(range),
-    'aria-label': en ? `Last ${range} days trend` : `近 ${range} 天趋势图`,
+    'data-range': String(currentRange),
+    'data-range-days': String(count),
+    'aria-label': ariaLabel,
   });
 
   const defs = svgEl('defs', {}, [
     svgEl('linearGradient', { id: gradId, x1: '0', y1: '0', x2: '0', y2: '1' }, [
-      svgEl('stop', { offset: '0%', 'stop-color': 'var(--clay)', 'stop-opacity': '0.24' }),
-      svgEl('stop', { offset: '100%', 'stop-color': 'var(--clay)', 'stop-opacity': '0.01' }),
+      svgEl('stop', { offset: '0%', 'stop-color': 'var(--accent)', 'stop-opacity': '0.20' }),
+      svgEl('stop', { offset: '100%', 'stop-color': 'var(--accent)', 'stop-opacity': '0.01' }),
     ]),
   ]);
   svg.append(defs);
@@ -539,7 +774,8 @@ function renderTrendChart(trend14d, range, locale, tooltip, height = 166) {
         x2: w - padR,
         y2: y.toFixed(1),
         stroke: 'var(--line)',
-        'stroke-dasharray': val === 0 ? null : '3 3',
+        'stroke-dasharray': val === 0 ? null : '2 4',
+        'stroke-opacity': val === 0 ? '1' : '0.8',
       }),
       svgEl('text', {
         x: padL - 6,
@@ -572,32 +808,34 @@ function renderTrendChart(trend14d, range, locale, tooltip, height = 166) {
       y: barY.toFixed(1),
       width: barW.toFixed(1),
       height: Math.max(created > 0 ? 2 : 0, bh).toFixed(1),
-      rx: '3.5',
+      rx: barRadius,
       fill: 'var(--mid)',
-      opacity: '0.5',
+      opacity: showCreated ? '0.46' : '0',
+      'pointer-events': showCreated ? 'auto' : 'none',
       'data-bar-date': item.date,
     });
     tooltip.bind(bar, tipLines);
     svg.append(bar);
 
-    const showLabel = range <= 7 || index % 2 === 0 || index === series.length - 1;
-    if (showLabel) {
+    if (shouldShowTrendXLabel(index, count)) {
+      const labelText = (count <= 7 || count > 14) ? dateShort : shortDayLabel(item.date);
       svg.append(svgEl('text', {
         x: cx.toFixed(1),
         y: String(hgt - 6),
-        'text-anchor': 'middle',
+        'text-anchor': index === 0 && count > 14 ? 'start' : index === count - 1 && count > 14 ? 'end' : 'middle',
         fill: 'var(--muted)',
-        'font-size': '11',
-        text: range <= 7 ? dateShort : shortDayLabel(item.date),
+        'font-size': count > 14 ? '10' : '11',
+        'data-x-label': item.date,
+        text: labelText,
       }));
     }
 
     const cy = padT + plotH - (passed / maxVal) * plotH;
-    points.push({ cx, cy, item, tipLines });
+    points.push({ cx, cy, item, passed, tipLines });
   });
 
-  if (points.length) {
-    const lineD = points.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.cx.toFixed(1)} ${p.cy.toFixed(1)}`).join(' ');
+  if (points.length && showPassed) {
+    const lineD = buildSmoothCurvePath(points, padT, padT + plotH);
     const baseLine = (padT + plotH).toFixed(1);
     const areaD = `${lineD} L ${points[points.length - 1].cx.toFixed(1)} ${baseLine} L ${points[0].cx.toFixed(1)} ${baseLine} Z`;
     svg.append(
@@ -605,21 +843,23 @@ function renderTrendChart(trend14d, range, locale, tooltip, height = 166) {
       svgEl('path', {
         d: lineD,
         fill: 'none',
-        stroke: 'var(--clay)',
-        'stroke-width': '2.2',
+        stroke: 'var(--accent)',
+        'stroke-width': count > 35 ? '1.8' : '2.2',
         'stroke-linecap': 'round',
         'stroke-linejoin': 'round',
       }),
     );
+    const showAllDots = count <= 35;
     for (const pt of points) {
+      if (!showAllDots && pt.passed <= 0) continue;
       const dot = svgEl('circle', {
         class: 'c-home-chart-interactive',
         cx: pt.cx.toFixed(1),
         cy: pt.cy.toFixed(1),
-        r: '3.5',
+        r: dotRadius,
         fill: 'var(--card)',
-        stroke: 'var(--clay)',
-        'stroke-width': '2',
+        stroke: 'var(--accent)',
+        'stroke-width': count > 14 ? '1.6' : '2',
       });
       tooltip.bind(dot, pt.tipLines);
       svg.append(dot);
@@ -844,59 +1084,70 @@ function renderServiceBadge(service, locale) {
   ]);
 }
 
-function renderNoDataTag(locale) {
-  const en = isEnglish(locale);
-  return h('span', {
-    class: 'c-home-nodata-tag',
-    dataset: { homeNodata: '' },
-    text: en ? 'No data' : '暂无数据',
-  });
-}
-
-function renderZeroProjectsBanner(locale, onLaunchDemo) {
-  const en = isEnglish(locale);
-  return h('section', {
-    class: 'c-card c-home-empty-banner',
-    role: 'status',
-    dataset: { homeEmptyBanner: 'no-projects' },
-  }, [
-    h('div', { class: 'c-home-empty-banner-copy' }, [
-      h('span', { class: 'c-home-empty-banner-dot', 'aria-hidden': 'true' }),
-      h('span', {
-        text: en
-          ? 'No local projects registered yet — charts show 0. Open a local folder or try the sample project.'
-          : '当前尚未登记本地项目，图表均显示为 0 · 可打开本地目录或体验示例项目',
-      }),
-    ]),
-    h('div', { class: 'c-home-empty-banner-actions' }, [
-      h('button', {
-        class: 'c-btn c-sm',
-        type: 'button',
-        dataset: { homeBannerOpenProject: '' },
-        onclick: () => navigate('/import'),
-      }, [iconEl('folder'), h('span', { text: en ? 'Open Local Folder' : '打开本地目录' })]),
-      h('button', {
-        class: 'c-btn c-ghost c-sm',
-        type: 'button',
-        dataset: { homeBannerDemo: '' },
-        onclick: (event) => void onLaunchDemo(event.currentTarget),
-      }, [iconEl('sparkles'), h('span', { text: en ? 'Try Demo Project' : '体验示例项目' })]),
-    ]),
-  ]);
-}
-
 export async function mountHome(root, _params = {}, ctx = {}) {
   let currentView = readHomeViewPreference();
+  let customRange = readHomeCustomRangePreference();
   let currentRange = readHomeRangePreference();
+  if (currentRange === 'custom' && !customRange) {
+    currentRange = 14;
+  }
+  let trendShowCreated = true;
+  let trendShowPassed = true;
+  let projectSortMode = 'open';
+  let popoverOpen = false;
+  let draftStartDate = '';
+  let draftEndDate = '';
+  let popoverError = '';
+  let activeRangeAnchor = null;
   let overview = normalizeGlobalOverview(null, []);
   let serviceStatus = null;
   let loaded = false;
-  let launchingDemo = false;
+  let projectsError = '';
+  let overviewError = '';
+  let retryingService = false;
   let requestSeq = 0;
+  let overviewSeq = 0;
 
   const page = h('div', { class: 'c-home-page', dataset: { homeView: currentView, homeRange: String(currentRange) } });
   const tooltip = createTooltipController(page);
   root.replaceChildren(page);
+
+  const buildRangeRequestOptions = () => {
+    if (currentRange === 'custom' && customRange?.startDate && customRange?.endDate) {
+      return { startDate: customRange.startDate, endDate: customRange.endDate };
+    }
+    const days = VALID_PRESET_RANGES.has(Number(currentRange)) ? Number(currentRange) : 14;
+    return { days };
+  };
+
+  const closePopover = () => {
+    if (!popoverOpen) return;
+    popoverOpen = false;
+    popoverError = '';
+    render();
+  };
+
+  const openPopover = () => {
+    const seed = customRange || defaultCustomRangeDates();
+    draftStartDate = seed.startDate;
+    draftEndDate = seed.endDate;
+    popoverError = '';
+    popoverOpen = true;
+    render();
+  };
+
+  const selectPresetRange = (days) => {
+    const wasPopoverOpen = popoverOpen;
+    popoverOpen = false;
+    popoverError = '';
+    if (currentRange === days) {
+      if (wasPopoverOpen) render();
+      return;
+    }
+    currentRange = writeHomeRangePreference(days);
+    render();
+    void refreshOverviewForRange();
+  };
 
   const openProjectAndGo = async (workspaceId, targetPath = '/workbench') => {
     if (!workspaceId) {
@@ -921,54 +1172,18 @@ export async function mountHome(root, _params = {}, ctx = {}) {
     }
   };
 
-  const openBuiltInDemo = async (triggerBtn = null) => {
-    if (launchingDemo) return;
-    launchingDemo = true;
-    if (triggerBtn) triggerBtn.disabled = true;
-    try {
-      const api = window.stonemarkDesktop;
-      if (typeof api?.openDemoProject === 'function') {
-        const opened = await api.openDemoProject();
-        if (opened) {
-          await window.stonemarkViewBridge?.adoptWorkspace?.(opened);
-          window.dispatchEvent(new Event('stonemark:issues-updated'));
-          toast(t('已打开示例项目', 'Opened demo project'));
-          navigate('/workbench');
-          return;
-        }
-      }
-      if (typeof api?.demo === 'function') {
-        const opened = await api.demo('R17');
-        if (opened) await window.stonemarkViewBridge?.adoptWorkspace?.(opened);
-        toast(t('已进入内置演示工作台', 'Entered built-in demo workbench'));
-        navigate('/workbench');
-        return;
-      }
-      toast(t('当前环境暂未启用一键演示，已为你跳转到项目模板页。', 'Built-in demo launcher unavailable; opening templates instead.'));
-      navigate('/projects/templates');
-    } catch {
-      toast(
-        t('内置演示项目启动失败，请重试或直接打开本地原型目录。', 'Failed to open built-in demo project. Please retry or open a local folder.'),
-        { tone: 'error' },
-      );
-    } finally {
-      launchingDemo = false;
-      if (triggerBtn && triggerBtn.isConnected) triggerBtn.disabled = false;
-    }
-  };
-
-  const resumeLastReview = async () => {
+  const resumeLastReview = async (targetPath = '/workbench') => {
     const activeWorkspaceId = window.stonemarkViewBridge?.snapshot?.()?.workspaceId || null;
     if (activeWorkspaceId) {
-      navigate('/workbench');
+      navigate(targetPath);
       return;
     }
     const recent = sortRecentProjects(overview.projects)[0];
     if (recent?.workspaceId) {
-      await openProjectAndGo(recent.workspaceId, '/workbench');
+      await openProjectAndGo(recent.workspaceId, targetPath);
       return;
     }
-    navigate('/import');
+    navigate('/projects');
   };
 
   const openIssueItem = async (item, { compare = false } = {}) => {
@@ -983,12 +1198,79 @@ export async function mountHome(root, _params = {}, ctx = {}) {
     await openProjectAndGo(item.workspaceId, path);
   };
 
-  const openLocalProject = () => {
-    if (typeof window.stonemarkViewBridge?.openProject === 'function') {
-      window.stonemarkViewBridge.openProject();
-      return;
-    }
-    navigate('/import');
+  const hasFatalServiceError = () => {
+    const hasProjects = overview.summary.projectsTotal > 0 || overview.projects.length > 0;
+    if (hasProjects) return false;
+    return Boolean(projectsError || overviewError || (serviceStatus !== null && serviceStatus.ready === false));
+  };
+
+  const renderServiceErrorCard = (locale) => {
+    const en = isEnglish(locale);
+    const detailText = projectsError || overviewError || '';
+    return h('div', { class: 'c-home-stack c-atelier-empty-stage', dataset: { homePanel: 'error' } }, [
+      h('section', {
+        class: 'c-card c-home-error-card',
+        role: 'alert',
+        dataset: { homeError: 'service-unavailable' },
+      }, [
+        h('div', { class: 'c-atelier-empty-art' }, [renderAtelierStoneSketch()]),
+        h('h2', { text: en ? 'Workspace Service Unavailable' : '工作区服务连接异常' }),
+        h('p', {
+          class: 'c-muted',
+          text: en
+            ? 'Unable to load your local projects or review metrics from the workspace service. Reconnect to retry or open diagnostics.'
+            : '未能从本机工作区服务读取项目列表与评审统计，请重新连接后重试，或查看服务诊断排查原因。',
+        }),
+        detailText ? h('div', { class: 'c-home-error-detail', text: detailText }) : null,
+        h('div', { class: 'c-atelier-empty-actions' }, [
+          h('button', {
+            class: 'c-btn c-primary',
+            type: 'button',
+            disabled: retryingService,
+            dataset: { homeRetryConnect: '' },
+            onclick: () => void retryServiceAndReload(),
+          }, [iconEl('refresh'), h('span', { text: retryingService ? (en ? 'Reconnecting…' : '正在重新连接…') : (en ? 'Reconnect & Reload' : '重新连接并加载') })]),
+          h('button', {
+            class: 'c-btn',
+            type: 'button',
+            dataset: { homeDiagnostics: '' },
+            onclick: () => navigate('/settings?tab=diagnostics'),
+          }, [iconEl('settings'), h('span', { text: en ? 'Service Diagnostics' : '查看服务诊断' })]),
+        ]),
+        h('div', { class: 'c-atelier-empty-foot' }, [renderServiceBadge(serviceStatus, locale)]),
+      ]),
+    ]);
+  };
+
+  const renderOverviewWarningBanner = (locale) => {
+    const en = isEnglish(locale);
+    return h('section', {
+      class: 'c-card c-home-warn-banner',
+      role: 'status',
+      dataset: { homeOverviewWarning: '' },
+    }, [
+      h('div', { class: 'c-home-warn-banner-copy' }, [
+        h('span', { class: 'c-home-warn-banner-dot', 'aria-hidden': 'true' }),
+        h('span', {
+          text: en
+            ? 'Global metrics are temporarily unavailable; showing local projects first.'
+            : '全局统计暂时不可用，已先加载本地项目列表。',
+        }),
+      ]),
+      h('div', { class: 'c-home-warn-banner-actions' }, [
+        h('button', {
+          class: 'c-btn c-sm',
+          type: 'button',
+          dataset: { homeWarnRetry: '' },
+          onclick: () => void loadData(),
+        }, [iconEl('refresh'), h('span', { text: en ? 'Retry' : '重试统计' })]),
+        h('button', {
+          class: 'c-btn c-ghost c-sm',
+          type: 'button',
+          onclick: () => navigate('/settings?tab=diagnostics'),
+        }, [h('span', { text: en ? 'Diagnostics' : '查看诊断' })]),
+      ]),
+    ]);
   };
 
   const renderControlsBar = (locale) => {
@@ -998,98 +1280,208 @@ export async function mountHome(root, _params = {}, ctx = {}) {
     const activeSnapshot = window.stonemarkViewBridge?.snapshot?.() || {};
     const rawActiveName = activeSnapshot.index?.project?.name || recentFirst?.name || '';
     const activeProjectName = rawActiveName ? formatProjectDisplayName(rawActiveName, locale) : '';
-    const isZeroOverview = !hasProjects && currentView === 'overview';
+    const fatalError = loaded && hasFatalServiceError();
 
-    const viewSwitch = h('div', {
+    const customActive = currentRange === 'custom' && Boolean(customRange);
+    const customBtnLabel = customActive
+      ? formatCustomRangeLabel(customRange, true)
+      : (en ? 'Custom' : '自定义');
+
+    const rangeSwitch = h('div', {
       class: 'c-viewseg c-home-seg',
-      role: 'tablist',
-      'aria-label': en ? 'Home View' : '首页视图',
-      dataset: { homeViewSwitch: '' },
+      role: 'group',
+      'aria-label': en ? 'Time Range' : '统计周期',
+      dataset: { homeRangeSwitch: '' },
     }, [
       h('button', {
         type: 'button',
-        role: 'tab',
-        class: currentView === 'overview' ? 'c-on' : '',
-        'aria-selected': String(currentView === 'overview'),
-        dataset: { homeViewBtn: 'overview' },
-        text: en ? 'Overview' : '概览',
-        onclick: () => {
-          if (currentView === 'overview') return;
-          currentView = writeHomeViewPreference('overview');
-          render();
-        },
+        class: currentRange === 7 ? 'c-on' : '',
+        'aria-pressed': String(currentRange === 7),
+        dataset: { homeRangeBtn: '7' },
+        text: en ? 'Last 7d' : '近 7 天',
+        onclick: () => selectPresetRange(7),
       }),
       h('button', {
         type: 'button',
-        role: 'tab',
-        class: currentView === 'insights' ? 'c-on' : '',
-        'aria-selected': String(currentView === 'insights'),
-        dataset: { homeViewBtn: 'insights' },
-        text: en ? 'Dashboard' : '数据看板',
-        onclick: () => {
-          if (currentView === 'insights') return;
-          currentView = writeHomeViewPreference('insights');
-          render();
+        class: currentRange === 14 ? 'c-on' : '',
+        'aria-pressed': String(currentRange === 14),
+        dataset: { homeRangeBtn: '14' },
+        text: en ? 'Last 14d' : '近 14 天',
+        onclick: () => selectPresetRange(14),
+      }),
+      h('button', {
+        type: 'button',
+        class: currentRange === 30 ? 'c-on' : '',
+        'aria-pressed': String(currentRange === 30),
+        dataset: { homeRangeBtn: '30' },
+        text: en ? 'Last 30d' : '近 30 天',
+        onclick: () => selectPresetRange(30),
+      }),
+      h('button', {
+        type: 'button',
+        class: customActive ? 'c-on' : '',
+        'aria-pressed': String(customActive),
+        'aria-expanded': String(popoverOpen),
+        'aria-haspopup': 'dialog',
+        'aria-label': en ? 'Custom Date Range' : '自定义日期范围',
+        dataset: {
+          homeRangeBtn: 'custom',
+          tooltip: en ? 'Custom Date Range' : '自定义日期范围',
+        },
+        text: customBtnLabel,
+        onclick: (event) => {
+          event?.stopPropagation?.();
+          if (popoverOpen) closePopover();
+          else openPopover();
         },
       }),
     ]);
 
-    const rangeSwitch = currentView === 'insights'
-      ? h('div', {
-        class: 'c-viewseg c-home-seg',
-        role: 'group',
-        'aria-label': en ? 'Time Range' : '统计周期',
-        dataset: { homeRangeSwitch: '' },
+    let rangePopover = null;
+    if (popoverOpen) {
+      let errorEl = null;
+      const clearPopoverErrorInline = () => {
+        if (!popoverError) return;
+        popoverError = '';
+        if (errorEl) {
+          errorEl.remove();
+          errorEl = null;
+        }
+      };
+
+      const startInput = h('input', {
+        type: 'date',
+        value: draftStartDate,
+        'aria-label': en ? 'Start Date' : '开始日期',
+        dataset: { homeRangeStart: '' },
+        oninput: (event) => {
+          draftStartDate = String(event?.target?.value ?? startInput.value ?? '');
+          clearPopoverErrorInline();
+        },
+        onchange: (event) => {
+          draftStartDate = String(event?.target?.value ?? startInput.value ?? '');
+          clearPopoverErrorInline();
+        },
+        onkeydown: (event) => {
+          if (event?.key === 'Enter') {
+            event.preventDefault?.();
+            applyCustomRange();
+          }
+        },
+      });
+      const endInput = h('input', {
+        type: 'date',
+        value: draftEndDate,
+        'aria-label': en ? 'End Date' : '结束日期',
+        dataset: { homeRangeEnd: '' },
+        oninput: (event) => {
+          draftEndDate = String(event?.target?.value ?? endInput.value ?? '');
+          clearPopoverErrorInline();
+        },
+        onchange: (event) => {
+          draftEndDate = String(event?.target?.value ?? endInput.value ?? '');
+          clearPopoverErrorInline();
+        },
+        onkeydown: (event) => {
+          if (event?.key === 'Enter') {
+            event.preventDefault?.();
+            applyCustomRange();
+          }
+        },
+      });
+
+      const applyCustomRange = () => {
+        const nextStart = String(startInput.value ?? startInput.getAttribute?.('value') ?? draftStartDate ?? '').trim();
+        const nextEnd = String(endInput.value ?? endInput.getAttribute?.('value') ?? draftEndDate ?? '').trim();
+        draftStartDate = nextStart;
+        draftEndDate = nextEnd;
+        const result = validateHomeCustomRange(nextStart, nextEnd, locale);
+        if (!result.valid) {
+          popoverError = result.error;
+          render();
+          return;
+        }
+        customRange = writeHomeCustomRangePreference({ startDate: result.startDate, endDate: result.endDate });
+        currentRange = writeHomeRangePreference('custom');
+        popoverOpen = false;
+        popoverError = '';
+        render();
+        void refreshOverviewForRange();
+      };
+
+      errorEl = popoverError
+        ? h('div', {
+          class: 'c-home-range-popover-err',
+          role: 'alert',
+          dataset: { homeRangeError: '' },
+          text: popoverError,
+        })
+        : null;
+
+      rangePopover = h('div', {
+        class: 'c-home-range-popover',
+        role: 'dialog',
+        'aria-label': en ? 'Custom Date Range' : '自定义日期范围',
+        dataset: { homeRangePopover: '' },
+        onclick: (event) => event?.stopPropagation?.(),
       }, [
-        h('button', {
-          type: 'button',
-          class: currentRange === 7 ? 'c-on' : '',
-          'aria-pressed': String(currentRange === 7),
-          dataset: { homeRangeBtn: '7' },
-          text: en ? 'Last 7d' : '近 7 天',
-          onclick: () => {
-            if (currentRange === 7) return;
-            currentRange = writeHomeRangePreference(7);
-            render();
-          },
-        }),
-        h('button', {
-          type: 'button',
-          class: currentRange === 14 ? 'c-on' : '',
-          'aria-pressed': String(currentRange === 14),
-          dataset: { homeRangeBtn: '14' },
-          text: en ? 'Last 14d' : '近 14 天',
-          onclick: () => {
-            if (currentRange === 14) return;
-            currentRange = writeHomeRangePreference(14);
-            render();
-          },
-        }),
-      ])
-      : null;
+        h('div', { class: 'c-home-range-popover-row' }, [
+          h('label', { text: en ? 'Start Date' : '开始日期' }),
+          startInput,
+        ]),
+        h('div', { class: 'c-home-range-popover-row' }, [
+          h('label', { text: en ? 'End Date' : '结束日期' }),
+          endInput,
+        ]),
+        errorEl,
+        h('div', { class: 'c-home-range-popover-actions' }, [
+          h('button', {
+            type: 'button',
+            class: 'c-btn c-ghost c-sm',
+            dataset: { homeRangeCancel: '' },
+            text: en ? 'Cancel' : '取消',
+            onclick: () => closePopover(),
+          }),
+          h('button', {
+            type: 'button',
+            class: 'c-btn c-primary c-sm',
+            dataset: { homeRangeApply: '' },
+            text: en ? 'Apply' : '应用',
+            onclick: () => applyCustomRange(),
+          }),
+        ]),
+      ]);
+    }
+
+    const rangeAnchor = h('div', {
+      class: 'c-home-range-anchor',
+      style: { position: 'relative' },
+    }, [rangeSwitch, rangePopover]);
+    activeRangeAnchor = rangeAnchor;
 
     const greeting = getGreeting(locale);
-    const titleText = !hasProjects && currentView === 'overview'
-      ? (en ? 'Start Prototype Review' : '开始原型评审')
-      : currentView === 'insights'
-        ? (en ? `${greeting} · Dashboard` : `${greeting} · 数据看板`)
-        : greeting;
+    const titleText = greeting;
 
     const projectsCount = overview.summary.projectsTotal || overview.projects.length;
     const readyCount = overview.summary.readyForReview;
-    const leadText = !hasProjects
-      ? (en
-        ? 'Open a local HTML prototype to annotate feedback, hand off to AI, and verify right on the canvas.'
-        : '打开本地 HTML 原型，标注修改意见、交接 AI 并在画布上直接验收。')
-      : readyCount > 0
-        ? (en
-          ? `${projectsCount} project${projectsCount === 1 ? '' : 's'} · ${readyCount} awaiting verification`
-          : `${projectsCount} 个项目 · ${readyCount} 项待你验收`)
-        : (en
-          ? `${projectsCount} project${projectsCount === 1 ? '' : 's'}${activeProjectName ? ` · Last opened: ${activeProjectName}` : ''}`
-          : `${projectsCount} 个项目${activeProjectName ? ` · 最近打开：${activeProjectName}` : ''}`);
+    const leadText = !loaded && !hasProjects
+      ? (en ? 'Loading local projects and workspace status…' : '正在读取本地项目与工作区状态…')
+      : fatalError
+        ? (en ? 'Local workspace service did not respond normally.' : '本地工作区服务未能正常响应，请先重连或查看诊断。')
+        : !hasProjects
+          ? (en
+            ? '0 projects · Link a local prototype in Projects to start tracking.'
+            : '0 个项目 · 可在左侧「项目」页关联本地原型')
+          : readyCount > 0
+            ? (en
+              ? `${projectsCount} project${projectsCount === 1 ? '' : 's'} · ${readyCount} awaiting verification`
+              : `${projectsCount} 个项目 · ${readyCount} 项待你验收`)
+            : (en
+              ? `${projectsCount} project${projectsCount === 1 ? '' : 's'}${activeProjectName ? ` · Last opened: ${activeProjectName}` : ''}`
+              : `${projectsCount} 个项目${activeProjectName ? ` · 最近打开：${activeProjectName}` : ''}`);
 
-    if (isZeroOverview) {
+    if (fatalError || (!loaded && !hasProjects)) {
+      activeRangeAnchor = null;
       return h('header', { class: 'c-page-head c-home-head c-home-head-minimal' }, [
         h('div', { class: 'c-home-head-main' }, [
           h('div', { class: 'c-home-head-copy' }, [
@@ -1100,30 +1492,16 @@ export async function mountHome(root, _params = {}, ctx = {}) {
       ]);
     }
 
-    // 严格一屏一印：有项目时仅「继续评审」为 c-primary；0 项目洞察视图时仅「打开本地目录」为 c-primary
-    const actionButtons = h('div', { class: 'c-home-head-actions' }, [
-      hasProjects
-        ? h('button', {
+    const actionButtons = hasProjects
+      ? h('div', { class: 'c-home-head-actions' }, [
+        h('button', {
           class: 'c-btn c-primary',
           type: 'button',
           dataset: { homeResume: '' },
           onclick: () => void resumeLastReview(),
-        }, [iconEl('play'), h('span', { text: en ? 'Continue Review' : '继续评审' })])
-        : null,
-      h('button', {
-        class: hasProjects ? 'c-btn' : 'c-btn c-primary',
-        type: 'button',
-        dataset: { homeOpenProject: '' },
-        onclick: () => navigate('/import'),
-      }, [iconEl('folder'), h('span', { text: en ? 'Open Project' : '打开项目' })]),
-      h('button', {
-        class: 'c-btn c-ghost',
-        type: 'button',
-        dataset: { homeDemo: '' },
-        disabled: launchingDemo,
-        onclick: (event) => void openBuiltInDemo(event.currentTarget),
-      }, [iconEl('sparkles'), h('span', { text: en ? 'Try Demo Project' : '体验示例项目' })]),
-    ]);
+        }, [iconEl('play'), h('span', { text: en ? 'Continue Review' : '继续评审' })]),
+      ])
+      : null;
 
     return h('header', { class: 'c-page-head c-home-head' }, [
       h('div', { class: 'c-home-head-main' }, [
@@ -1132,226 +1510,15 @@ export async function mountHome(root, _params = {}, ctx = {}) {
           h('p', { class: 'c-lead', text: leadText }),
         ]),
         h('div', { class: 'c-home-head-controls' }, [
-          h('div', { class: 'c-home-switch-row' }, [viewSwitch, rangeSwitch]),
+          h('div', { class: 'c-home-switch-row' }, [rangeAnchor]),
           actionButtons,
         ]),
       ]),
     ]);
   };
 
-  /** 默认视图：聚焦式「案头概览（Atelier Desk）」+ 0 项目叠石品牌空态 */
-  const renderAtelierBody = (locale) => {
-    const en = isEnglish(locale);
-    const s = overview.summary;
-    const hasProjects = s.projectsTotal > 0 || overview.projects.length > 0;
-
-    if (!hasProjects) {
-      const emptyCard = h('section', {
-        class: 'c-card c-atelier-empty-card',
-        dataset: { homeEmpty: 'no-projects' },
-      }, [
-        h('div', { class: 'c-atelier-empty-art' }, [renderAtelierStoneSketch()]),
-        h('h2', { text: en ? 'Open your first local prototype' : '从本地 HTML 原型开始' }),
-        h('p', {
-          class: 'c-muted',
-          text: en
-            ? 'Choose any local HTML prototype folder to annotate feedback, hand off to AI, and compare visual revisions — or explore with the sample project.'
-            : '选择任意本地 HTML 原型目录即可定位标注、交接 AI 修复并就地对比验收，也可以先体验内置示例项目。',
-        }),
-        h('div', { class: 'c-atelier-empty-actions' }, [
-          h('button', {
-            class: 'c-btn c-primary',
-            type: 'button',
-            dataset: { homeEmptyOpen: '' },
-            onclick: openLocalProject,
-          }, [iconEl('folder'), h('span', { text: en ? 'Open Local Folder' : '打开本地目录' })]),
-          h('button', {
-            class: 'c-btn',
-            type: 'button',
-            dataset: { homeDemoLaunch: '' },
-            disabled: launchingDemo,
-            onclick: (event) => void openBuiltInDemo(event.currentTarget),
-          }, [iconEl('sparkles'), h('span', { text: en ? 'Try Demo Project' : '体验示例项目' })]),
-        ]),
-        h('div', { class: 'c-atelier-empty-foot' }, [renderServiceBadge(serviceStatus, locale)]),
-      ]);
-
-      return h('div', { class: 'c-home-stack c-atelier-empty-stage', dataset: { homePanel: 'overview' } }, [emptyCard]);
-    }
-
-    // 1. 纤细横向 3 项等宽数字脉动条
-    const activeCount = Math.max(s.projectsActive7d, overview.projects.length > 0 ? Math.min(s.projectsTotal, s.projectsActive7d) : 0);
-    const pulseBar = h('div', { class: 'c-atelier-pulse', dataset: { homePulse: '' } }, [
-      h('button', {
-        type: 'button',
-        class: 'c-atelier-pulse-item',
-        onclick: () => navigate('/projects'),
-      }, [
-        h('span', { class: 'c-atelier-pulse-label', text: en ? 'Active Projects' : '活跃项目' }),
-        h('strong', { class: 'c-tabular-nums', text: String(activeCount) }),
-      ]),
-      h('span', { class: 'c-atelier-pulse-sep', 'aria-hidden': 'true', text: '·' }),
-      h('button', {
-        type: 'button',
-        class: 'c-atelier-pulse-item',
-        dataset: { homeReviewKpi: '' },
-        onclick: () => {
-          const first = overview.reviewQueue[0];
-          if (first) void openIssueItem(first, { compare: true });
-          else navigate('/board');
-        },
-      }, [
-        h('span', { class: 'c-atelier-pulse-label', text: en ? 'Awaiting Review' : '待你验收' }),
-        h('strong', { class: `c-tabular-nums${s.readyForReview > 0 ? ' c-kpi-clay' : ''}`, text: String(s.readyForReview) }),
-      ]),
-      h('span', { class: 'c-atelier-pulse-sep', 'aria-hidden': 'true', text: '·' }),
-      h('button', {
-        type: 'button',
-        class: 'c-atelier-pulse-item',
-        onclick: () => navigate('/handoff'),
-      }, [
-        h('span', { class: 'c-atelier-pulse-label', text: en ? 'AI Fixing' : 'AI 修复中' }),
-        h('strong', { class: 'c-tabular-nums', text: String(s.aiProcessing) }),
-      ]),
-    ]);
-
-    // 2. 左栏 62%：「最近项目」视觉封面大卡网格
-    const recentProjects = sortRecentProjects(overview.projects).slice(0, 6);
-    const projectCards = recentProjects.map((project, index) => {
-      const total = project.draft + project.ai + project.review + project.passed;
-      const pct = total > 0 ? Math.round((project.passed / total) * 100) : 0;
-      const displayName = formatProjectDisplayName(project.name, locale);
-      const revId = project.baselineRevisionId || project.latestRevisionId;
-      const revBadgeText = revId
-        ? formatRevisionLabel(revId, { isBaseline: Boolean(project.baselineRevisionId), short: true, locale })
-        : (project.flowsTotal > 0
-          ? (en ? `${project.flowsPass}/${project.flowsTotal} flows` : `流程 ${project.flowsPass}/${project.flowsTotal}`)
-          : (en ? 'Local' : '本机原型'));
-      const openCount = project.draft + project.ai + project.review;
-
-      return h('button', {
-        type: 'button',
-        class: 'c-atelier-project-card',
-        dataset: { openProject: project.workspaceId },
-        onclick: () => void openProjectAndGo(project.workspaceId, '/workbench'),
-      }, [
-        h('div', { class: 'c-atelier-card-cover' }, [
-          renderProjectCoverArt(project, index),
-          h('span', { class: 'c-atelier-rev-badge c-tabular-nums', text: revBadgeText }),
-          project.review > 0
-            ? h('span', {
-              class: 'c-atelier-review-pill c-tabular-nums',
-              text: en ? `${project.review} to verify` : `${project.review} 待验收`,
-            })
-            : null,
-        ]),
-        h('div', { class: 'c-atelier-card-body' }, [
-          h('div', { class: 'c-atelier-card-head' }, [
-            h('strong', { text: displayName }),
-            h('span', { class: 'c-muted c-tabular-nums', text: formatRelativeTime(project.lastOpenedAt || project.updatedAt, locale) }),
-          ]),
-          h('div', { class: 'c-atelier-progress', role: 'progressbar', 'aria-valuenow': String(pct), 'aria-valuemin': '0', 'aria-valuemax': '100' }, [
-            h('div', { class: 'c-atelier-progress-fill', style: { width: `${pct}%` } }),
-          ]),
-          h('div', { class: 'c-atelier-card-meta c-tabular-nums' }, [
-            h('span', {
-              text: en
-                ? `Passed ${project.passed}/${total}`
-                : `已通过 ${project.passed}/${total}`,
-            }),
-            h('span', {
-              class: project.highOpen > 0 ? 'c-kpi-high' : 'c-muted',
-              text: project.highOpen > 0
-                ? (en ? `${project.highOpen} high` : `高优 ${project.highOpen}`)
-                : (en ? `${openCount} open` : `待处理 ${openCount}`),
-            }),
-          ]),
-        ]),
-      ]);
-    });
-
-    const projectsPane = h('section', { class: 'c-atelier-projects', dataset: { homeRecentProjects: '' } }, [
-      h('div', { class: 'c-atelier-section-head' }, [
-        h('div', {}, [
-          h('h2', { text: en ? 'Recent Projects' : '最近项目' }),
-          h('p', { class: 'c-sub', text: en ? 'Click a cover card to jump directly into its workbench' : '点击封面卡片直接进入该项目工作台' }),
-        ]),
-        h('button', {
-          class: 'c-btn c-link c-sm',
-          type: 'button',
-          onclick: () => navigate('/projects'),
-        }, [h('span', { text: en ? 'All Projects' : '全部项目' }), iconEl('arrow-right')]),
-      ]),
-      h('div', { class: 'c-atelier-card-grid' }, projectCards),
-    ]);
-
-    // 3. 右栏 38%：「待你人工验收」焦点行动队列
-    const queueItems = overview.reviewQueue.slice(0, 6);
-    const queuePane = h('section', { class: 'c-card c-atelier-queue', dataset: { homeReviewQueue: '' } }, [
-      h('div', { class: 'c-home-card-head' }, [
-        h('div', {}, [
-          h('h2', {
-            text: en
-              ? `Awaiting Your Verification (${s.readyForReview})`
-              : `待你人工验收（${s.readyForReview}）`,
-          }),
-          h('p', { class: 'c-sub', text: en ? 'Verify AI fixes side-by-side or with swipe compare' : 'AI 已回报修复，点击直达对比验收' }),
-        ]),
-        h('button', {
-          class: 'c-btn c-link c-sm',
-          type: 'button',
-          onclick: () => navigate('/board'),
-        }, [h('span', { text: en ? 'Board' : '看板' }), iconEl('arrow-right')]),
-      ]),
-      queueItems.length
-        ? h('div', { class: 'c-atelier-queue-list' }, queueItems.map((item) => {
-          const meta = priorityMeta(item.priority, locale);
-          return h('div', {
-            class: 'c-atelier-queue-item',
-            dataset: { reviewId: item.reviewId, workspaceId: item.workspaceId },
-          }, [
-            h('span', { class: 'c-atelier-queue-dot', 'aria-hidden': 'true' }),
-            h('div', { class: 'c-atelier-queue-copy' }, [
-              h('div', { class: 'c-home-queue-title-line' }, [
-                h('span', { class: `c-pri c-${meta.tone[0]}`, text: meta.short }),
-                h('strong', { text: item.title }),
-              ]),
-              h('small', {
-                class: 'c-muted c-tabular-nums',
-                text: `${formatProjectDisplayName(item.projectName, locale)} · ${formatRelativeTime(item.updatedAt, locale)}`,
-              }),
-            ]),
-            h('button', {
-              class: 'c-btn c-sm',
-              type: 'button',
-              dataset: { openIssue: item.reviewId },
-              onclick: () => void openIssueItem(item, { compare: true }),
-            }, [iconEl('compare'), h('span', { text: en ? 'Compare & Verify' : '对比验收' })]),
-          ]);
-        }))
-        : h('div', { class: 'c-atelier-queue-empty' }, [
-          iconEl('check'),
-          h('strong', { text: en ? 'All caught up' : '当前无待验收问题' }),
-          h('p', {
-            class: 'c-muted',
-            text: en
-              ? 'Issues reported back by AI will surface here for quick visual sign-off.'
-              : 'AI 回报修复后，待你确认的问题会集中出现在这里。',
-          }),
-        ]),
-      h('div', { class: 'c-home-recent-foot' }, [renderServiceBadge(serviceStatus, locale)]),
-    ]);
-
-    const mainGrid = h('div', { class: 'c-atelier-grid' }, [projectsPane, queuePane]);
-
-    return h('div', { class: 'c-home-stack', dataset: { homePanel: 'overview' } }, [
-      pulseBar,
-      mainGrid,
-    ]);
-  };
-
-  /** 「数据洞察」Tab：完整保留原 4-KPI + 环形图 + 7/14 天趋势 + 项目进度条 + 流程健康度 + 28 天热力图 + 耗时直方图 + 优先级收敛 */
-  const renderInsightsBody = (locale, { showZeroBanner = false } = {}) => {
+  /** 首页默认视图：完整保留原全量数据统计看板 + 待验收快捷下钻队列 + 快捷项目入口 */
+  const renderDashboardBody = (locale) => {
     const en = isEnglish(locale);
     const s = overview.summary;
     const hasProjects = s.projectsTotal > 0 || overview.projects.length > 0;
@@ -1362,22 +1529,40 @@ export async function mountHome(root, _params = {}, ctx = {}) {
     const reviewProjectCount = overview.projects.filter((p) => p.review > 0).length;
     const streak = computeActiveStreak(overview.heatmap28d);
     const maxProjTotal = overview.projects.reduce((acc, p) => Math.max(acc, p.draft + p.ai + p.review + p.passed), 1);
-    const trendSlice = (Array.isArray(overview.trend14d) ? overview.trend14d : []).slice(-currentRange);
+    const trendSlice = resolveTrendSeries(overview, currentRange, customRange);
     const trendHasData = trendSlice.some((item) => toNonNegInt(item.created) > 0 || toNonNegInt(item.passed) > 0);
     const heatmapHasData = overview.heatmap28d.some((item) => toNonNegInt(item.count) > 0);
 
-    // 4 张 KPI 卡片
+    // 4 张极简可点击 KPI 卡片（去第 3 行废话，hover 右上角浮现 ↗ 下钻）
     const kpiGrid = h('div', { class: 'c-home-kpi-grid', dataset: { homeKpis: '' } }, [
-      h('section', { class: 'c-card c-home-kpi-card' }, [
-        h('div', { class: 'c-home-kpi-label', text: en ? 'All Projects / Active' : '全部项目 / 活跃' }),
+      h('button', {
+        class: 'c-card c-home-kpi-card c-home-kpi-interactive',
+        type: 'button',
+        dataset: { homeKpi: 'projects' },
+        onclick: () => navigate('/projects'),
+      }, [
+        h('div', { class: 'c-home-kpi-head' }, [
+          h('div', { class: 'c-home-kpi-label', text: en ? 'Active Projects' : '全部项目 / 活跃' }),
+          h('span', { class: 'c-home-kpi-arrow', 'aria-hidden': 'true', text: '↗' }),
+        ]),
         h('div', { class: 'c-home-kpi-valrow' }, [
           h('b', { text: String(s.projectsTotal) }),
           h('span', { class: 'c-kpi-sage', text: en ? `${s.projectsActive7d} active in 7d` : `${s.projectsActive7d} 个本周活跃` }),
         ]),
-        h('div', { class: 'c-home-kpi-note', text: en ? `${s.issuesTotal} total review issues` : `共 ${s.issuesTotal} 条累计评审记录` }),
+        hasIssues
+          ? h('div', { class: 'c-home-kpi-note', text: en ? `${s.issuesTotal} review issues` : `累计 ${s.issuesTotal} 条问题` })
+          : null,
       ]),
-      h('section', { class: 'c-card c-home-kpi-card' }, [
-        h('div', { class: 'c-home-kpi-label', text: en ? 'Open / In AI' : '全局待处理 / AI 处理中' }),
+      h('button', {
+        class: 'c-card c-home-kpi-card c-home-kpi-interactive',
+        type: 'button',
+        dataset: { homeKpi: 'open' },
+        onclick: () => navigate('/board'),
+      }, [
+        h('div', { class: 'c-home-kpi-head' }, [
+          h('div', { class: 'c-home-kpi-label', text: en ? 'Open / In AI' : '待处理 / AI 中' }),
+          h('span', { class: 'c-home-kpi-arrow', 'aria-hidden': 'true', text: '↗' }),
+        ]),
         h('div', { class: 'c-home-kpi-valrow' }, [
           h('b', { text: String(s.draftOrReturned + s.aiProcessing) }),
           h('span', {
@@ -1387,15 +1572,12 @@ export async function mountHome(root, _params = {}, ctx = {}) {
               : `待提 ${s.draftOrReturned} · AI中 ${s.aiProcessing}`,
           }),
         ]),
-        h('div', {
-          class: highOpen > 0 ? 'c-home-kpi-note c-kpi-high' : 'c-home-kpi-note',
-          text: highOpen > 0
-            ? (en ? `${highOpen} high-priority open` : `含 ${highOpen} 条高优先级问题`)
-            : (en ? 'No high-priority backlog' : '无高优先级积压'),
-        }),
+        highOpen > 0
+          ? h('div', { class: 'c-home-kpi-note c-kpi-high', text: en ? `${highOpen} high-priority` : `高优 ${highOpen} 条` })
+          : null,
       ]),
       h('button', {
-        class: 'c-card c-home-kpi-card c-home-kpi-accent',
+        class: 'c-card c-home-kpi-card c-home-kpi-interactive c-home-kpi-accent',
         type: 'button',
         dataset: { homeReviewKpi: '' },
         onclick: () => {
@@ -1404,23 +1586,36 @@ export async function mountHome(root, _params = {}, ctx = {}) {
           else navigate('/board');
         },
       }, [
-        h('div', { class: 'c-home-kpi-label c-kpi-clay-deep', text: en ? 'Awaiting Verification' : '等你人工验收' }),
+        h('div', { class: 'c-home-kpi-head' }, [
+          h('div', { class: 'c-home-kpi-label c-kpi-clay-deep', text: en ? 'Awaiting Verification' : '等你人工验收' }),
+          h('span', { class: 'c-home-kpi-arrow c-kpi-clay-deep', 'aria-hidden': 'true', text: '↗' }),
+        ]),
         h('div', { class: 'c-home-kpi-valrow' }, [
           h('b', { class: 'c-kpi-clay', text: String(s.readyForReview) }),
           h('span', {
             class: 'c-muted',
             text: en
-              ? `Across ${reviewProjectCount} project${reviewProjectCount === 1 ? '' : 's'}`
-              : `分布在 ${reviewProjectCount} 个项目`,
+              ? `${reviewProjectCount} project${reviewProjectCount === 1 ? '' : 's'}`
+              : `${reviewProjectCount} 个项目`,
           }),
         ]),
-        h('div', { class: 'c-home-kpi-note c-kpi-clay-deep c-home-inline-cta' }, [
-          h('span', { text: s.readyForReview > 0 ? (en ? 'Open Issue Board' : '点击直达问题看板') : (en ? 'No items awaiting review' : '当前无待验收项') }),
-          s.readyForReview > 0 ? iconEl('arrow-right') : null,
-        ]),
+        s.readyForReview > 0
+          ? h('div', { class: 'c-home-kpi-note c-kpi-clay-deep c-home-inline-cta' }, [
+            h('span', { text: en ? 'Verify now' : '立即验收' }),
+            iconEl('arrow-right'),
+          ])
+          : null,
       ]),
-      h('section', { class: 'c-card c-home-kpi-card' }, [
-        h('div', { class: 'c-home-kpi-label', text: en ? 'Close Rate / Avg. Time' : '整体闭环率 / 平均耗时' }),
+      h('button', {
+        class: 'c-card c-home-kpi-card c-home-kpi-interactive',
+        type: 'button',
+        dataset: { homeKpi: 'rate' },
+        onclick: () => navigate('/board'),
+      }, [
+        h('div', { class: 'c-home-kpi-head' }, [
+          h('div', { class: 'c-home-kpi-label', text: en ? 'Close Rate / Avg. Time' : '闭环率 / 平均耗时' }),
+          h('span', { class: 'c-home-kpi-arrow', 'aria-hidden': 'true', text: '↗' }),
+        ]),
         h('div', { class: 'c-home-kpi-valrow' }, [
           h('b', { text: `${passRate}%` }),
           h('span', {
@@ -1430,71 +1625,97 @@ export async function mountHome(root, _params = {}, ctx = {}) {
               : (en ? `${formatDurationMinutes(s.avgCloseMinutes, locale)}/issue` : `${formatDurationMinutes(s.avgCloseMinutes, locale)}/条`),
           }),
         ]),
-        h('div', { class: 'c-home-kpi-note', text: en ? `${s.passed} verified & passed` : `已验收通过 ${s.passed} 条` }),
+        s.passed > 0
+          ? h('div', { class: 'c-home-kpi-note', text: en ? `${s.passed} passed` : `已通过 ${s.passed} 条` })
+          : null,
       ]),
     ]);
 
-    // Hero 健康横幅
+    // 紧凑 Hero 健康总览（去大段说教文案，直接提供行动按钮）
     const heroHeadline = !hasIssues
       ? (!hasProjects
-        ? (en ? 'Global close rate 0% · No project or review data yet' : '整体评审闭环率 0% · 暂无项目与评审数据')
+        ? (en ? '0% Close Rate · No Projects Yet' : '整体闭环率 0% · 尚未关联项目')
         : (en
-          ? `Global close rate 0% · ${s.projectsTotal} project${s.projectsTotal === 1 ? '' : 's'} registered`
-          : `整体评审闭环率 0% · 已登记 ${s.projectsTotal} 个项目`))
+          ? `0% Close Rate · ${s.projectsTotal} Project${s.projectsTotal === 1 ? '' : 's'}`
+          : `整体闭环率 0% · ${s.projectsTotal} 个项目`))
       : en
-        ? `Global close rate ${passRate}%${s.firstPassRate != null ? `, AI first-pass rate ${s.firstPassRate}%` : ''}`
-        : `整体评审闭环率 ${passRate}%${s.firstPassRate != null ? `，AI 一次通过率 ${s.firstPassRate}%` : ''}`;
+        ? `${passRate}% Close Rate${s.firstPassRate != null ? ` · ${s.firstPassRate}% AI First-Pass` : ''}`
+        : `整体闭环率 ${passRate}%${s.firstPassRate != null ? ` · AI 一次通过率 ${s.firstPassRate}%` : ''}`;
 
-    const heroSummary = !hasIssues
-      ? (!hasProjects
-        ? (en
-          ? 'No local projects are registered yet; all charts display a 0 baseline. Open a project to start collecting metrics.'
-          : '当前尚未登记本地项目，所有图表均以 0 基线完整展示；点击「打开项目」开始评审后会自动汇聚指标。')
-        : (en
-          ? 'All projects currently have 0 recorded review issues. Open a workbench to annotate UI changes or record replay flows.'
-          : '当前所有项目尚未记录评审问题，进入工作台标注界面问题或录制交互流程即可在这里跟踪交付效率。'))
-      : en
-        ? `${s.issuesTotal} issues recorded (${s.passed} passed)${s.avgCloseMinutes != null ? `, avg. close time ${formatDurationMinutes(s.avgCloseMinutes, locale)}` : ''}${flowRate != null ? `; replay pass rate ${flowRate}%` : ''}.`
-        : `累计记录 ${s.issuesTotal} 条界面与交互问题（已通过 ${s.passed} 条）${s.avgCloseMinutes != null ? `，平均闭环耗时 ${formatDurationMinutes(s.avgCloseMinutes, locale)}` : ''}${flowRate != null ? `；核心交互流程回放通过率 ${flowRate}%` : ''}。`;
+    const heroMetaText = hasIssues
+      ? (en
+        ? `${s.passed}/${s.issuesTotal} passed${s.avgCloseMinutes != null ? ` · Avg ${formatDurationMinutes(s.avgCloseMinutes, locale)}` : ''}${flowRate != null ? ` · Flows ${flowRate}%` : ''}`
+        : `已闭环 ${s.passed}/${s.issuesTotal} 条${s.avgCloseMinutes != null ? ` · 均耗时 ${formatDurationMinutes(s.avgCloseMinutes, locale)}` : ''}${flowRate != null ? ` · 流程通过 ${flowRate}%` : ''}`)
+      : '';
 
-    const heroBanner = h('section', { class: 'c-card c-home-hero', dataset: { homeInsightsHero: '' } }, [
+    const heroActions = hasProjects
+      ? h('div', { class: 'c-home-hero-actions' }, [
+        h('button', {
+          class: 'c-btn c-sm',
+          type: 'button',
+          dataset: { homeHeroRecord: '' },
+          onclick: () => void resumeLastReview('/workbench/record'),
+        }, [iconEl('record'), h('span', { text: en ? 'Record Flow' : '录制流程' })]),
+        s.readyForReview > 0
+          ? h('button', {
+            class: 'c-btn c-primary c-sm',
+            type: 'button',
+            dataset: { homeHeroVerify: '' },
+            onclick: () => {
+              const first = overview.reviewQueue[0];
+              if (first) void openIssueItem(first, { compare: true });
+              else navigate('/board');
+            },
+          }, [iconEl('compare'), h('span', { text: en ? 'Compare & Verify' : '对比验收' })])
+          : h('button', {
+            class: 'c-btn c-primary c-sm',
+            type: 'button',
+            dataset: { homeHeroAnnotate: '' },
+            onclick: () => void resumeLastReview('/workbench/annotate'),
+          }, [iconEl('annotate'), h('span', { text: en ? 'Start Annotating' : '开始标注' })]),
+      ])
+      : null;
+
+    const heroBanner = h('section', { class: 'c-card c-home-hero c-home-hero-compact', dataset: { homeInsightsHero: '' } }, [
       h('div', { class: 'c-home-hero-left' }, [
-        renderDonutChart(s, locale, tooltip, 124),
+        renderDonutChart(s, locale, tooltip, 96),
         h('div', { class: 'c-home-hero-copy' }, [
           h('div', { class: 'c-home-hero-pills' }, [
-            h('span', { class: 'c-chip c-sage', text: en ? `Global · ${s.projectsTotal} projects` : `全项目汇总 · ${s.projectsTotal} 个项目` }),
-            h('span', { class: 'c-chip c-clay', text: en ? `${s.readyForReview} awaiting review` : `${s.readyForReview} 条待你验收` }),
-            !hasIssues ? renderNoDataTag(locale) : null,
+            h('span', { class: 'c-chip c-sage', text: en ? `${s.projectsTotal} projects` : `${s.projectsTotal} 个项目` }),
+            h('span', { class: 'c-chip c-clay', text: en ? `${s.readyForReview} to verify` : `${s.readyForReview} 条待验收` }),
           ]),
           h('h2', { text: heroHeadline }),
-          h('p', { class: 'c-muted', text: heroSummary }),
+          heroMetaText ? h('p', { class: 'c-muted c-tabular-nums', text: heroMetaText }) : null,
         ]),
       ]),
+      heroActions,
     ]);
 
-    // 图 1：状态分布环形图
+    // 图 1：状态分布环形图（单行标题 + ⓘ 悬停口径 + 可点图例）
     const statusLegendItems = [
       { key: 'passed', label: en ? 'Verified & Passed' : '已通过验收', val: s.passed, color: STATUS_COLORS.passed },
       { key: 'review', label: en ? 'Awaiting Review' : '待人工验收', val: s.readyForReview, color: STATUS_COLORS.review },
       { key: 'ai', label: en ? 'AI Processing' : 'AI 修复处理中', val: s.aiProcessing, color: STATUS_COLORS.ai },
       { key: 'draft', label: en ? 'Draft / Returned' : '待提交 / 退回', val: s.draftOrReturned, color: STATUS_COLORS.draft },
     ];
+    const donutSvg = renderDonutChart(s, locale, tooltip, 148);
     const donutCard = h('section', { class: 'c-card c-home-chart-card', dataset: { chart: 'status-donut' } }, [
       h('div', { class: 'c-home-card-head' }, [
-        h('div', {}, [
-          h('h3', { text: en ? 'Issue Status Distribution' : '全项目问题状态分布' }),
-          h('p', { class: 'c-sub', text: en ? 'Live cross-project status breakdown' : '跨项目实时状态构成，悬停查看明细' }),
-        ]),
+        h('h3', { text: en ? 'Issue Status' : '问题状态分布' }),
         h('div', { class: 'c-home-head-badges' }, [
-          !hasIssues ? renderNoDataTag(locale) : null,
           h('span', { class: 'c-chip c-sage', text: en ? `Total ${s.issuesTotal}` : `总计 ${s.issuesTotal}` }),
         ]),
       ]),
       h('div', { class: 'c-home-donut-layout' }, [
-        renderDonutChart(s, locale, tooltip, 148),
+        donutSvg,
         h('div', { class: 'c-home-legend-list' }, statusLegendItems.map((item) => {
           const pct = hasIssues ? Math.round((item.val / s.issuesTotal) * 100) : 0;
-          return h('div', { class: 'c-home-legend-row' }, [
+          return h('button', {
+            type: 'button',
+            class: 'c-home-legend-row c-home-legend-btn',
+            dataset: { statusLegend: item.key },
+            onclick: () => navigate('/board'),
+          }, [
             h('span', { class: 'c-home-legend-name' }, [
               h('i', { class: 'c-home-dot', style: { background: item.color } }),
               item.label,
@@ -1508,42 +1729,87 @@ export async function mountHome(root, _params = {}, ctx = {}) {
       ]),
     ]);
 
-    // 图 2：近 7/14 天趋势图
+    // 图 2：吞吐趋势图（单行标题 + 可点击图例过滤新增/通过）
+    const toggleTrendSeries = (seriesKey) => {
+      if (seriesKey === 'created') {
+        if (trendShowCreated && !trendShowPassed) return;
+        trendShowCreated = !trendShowCreated;
+      } else {
+        if (trendShowPassed && !trendShowCreated) return;
+        trendShowPassed = !trendShowPassed;
+      }
+      render();
+    };
     const trendPanel = h('section', { class: 'c-card c-home-chart-card', dataset: { chart: 'trend' } }, [
       h('div', { class: 'c-home-card-head' }, [
-        h('div', {}, [
-          h('h3', { text: en ? `Global Review Throughput (Last ${currentRange}d)` : `全项目评审吞吐趋势（近 ${currentRange} 天）` }),
-          h('p', { class: 'c-sub', text: en ? 'Convergence of newly created issues vs. passed reviews' : '新增问题（柱）与验收通过（线）的收敛关系' }),
-        ]),
+        h('h3', { text: formatTrendChartTitle(currentRange, customRange, locale) }),
         h('div', { class: 'c-home-head-badges' }, [
-          !trendHasData ? renderNoDataTag(locale) : null,
-          h('div', { class: 'c-home-inline-legend' }, [
-            h('span', {}, [h('i', { class: 'c-swatch-bar' }), en ? 'Created' : '新增']),
-            h('span', {}, [h('i', { class: 'c-swatch-line' }), en ? 'Passed' : '通过']),
+          h('div', { class: 'c-home-inline-legend', role: 'group', 'aria-label': en ? 'Toggle series' : '切换趋势序列' }, [
+            h('button', {
+              type: 'button',
+              class: `c-home-legend-toggle${trendShowCreated ? ' c-on' : ''}`,
+              'aria-pressed': String(trendShowCreated),
+              dataset: { trendToggle: 'created' },
+              onclick: () => toggleTrendSeries('created'),
+            }, [h('i', { class: 'c-swatch-bar' }), en ? 'Created' : '新增']),
+            h('button', {
+              type: 'button',
+              class: `c-home-legend-toggle${trendShowPassed ? ' c-on' : ''}`,
+              'aria-pressed': String(trendShowPassed),
+              dataset: { trendToggle: 'passed' },
+              onclick: () => toggleTrendSeries('passed'),
+            }, [h('i', { class: 'c-swatch-line' }), en ? 'Passed' : '通过']),
           ]),
         ]),
       ]),
-      renderTrendChart(overview.trend14d, currentRange, locale, tooltip, 174),
+      renderTrendChart(trendSlice, currentRange, customRange, locale, tooltip, 174, {
+        showCreated: trendShowCreated,
+        showPassed: trendShowPassed,
+      }),
     ]);
 
-    // 图 3：各项目评审进度对比
+    // 图 3：各项目评审进度对比（单行标题 + 实时排序分段控件 + hover 箭头）
+    const sortedProjects = projectSortMode === 'recent'
+      ? sortRecentProjects(overview.projects)
+      : [...overview.projects].sort((a, b) => {
+        const openA = a.draft + a.ai + a.review;
+        const openB = b.draft + b.ai + b.review;
+        if (openB !== openA) return openB - openA;
+        return Date.parse(b.lastOpenedAt || '') - Date.parse(a.lastOpenedAt || '');
+      });
     const progressCard = h('section', { class: 'c-card c-home-chart-card', dataset: { chart: 'project-progress' } }, [
       h('div', { class: 'c-home-card-head' }, [
-        h('div', {}, [
-          h('h3', { text: en ? 'Project Review Progress' : '各项目评审进度对比' }),
-          h('p', { class: 'c-sub', text: en ? 'Sorted by open issues; click to open workbench' : '按未闭环量排序，点击可直接进入项目工作台' }),
-        ]),
+        h('h3', { text: en ? 'Project Progress' : '各项目评审进度' }),
         h('div', { class: 'c-home-head-badges' }, [
-          (!overview.projects.length || !hasIssues) ? renderNoDataTag(locale) : null,
+          overview.projects.length > 1
+            ? h('div', { class: 'c-viewseg c-home-sort-seg', role: 'group', 'aria-label': en ? 'Sort projects' : '项目排序' }, [
+              h('button', {
+                type: 'button',
+                class: projectSortMode === 'open' ? 'c-on' : '',
+                'aria-pressed': String(projectSortMode === 'open'),
+                dataset: { projectSort: 'open' },
+                text: en ? 'Open ↓' : '未闭环 ↓',
+                onclick: () => { if (projectSortMode !== 'open') { projectSortMode = 'open'; render(); } },
+              }),
+              h('button', {
+                type: 'button',
+                class: projectSortMode === 'recent' ? 'c-on' : '',
+                'aria-pressed': String(projectSortMode === 'recent'),
+                dataset: { projectSort: 'recent' },
+                text: en ? 'Recent' : '最近',
+                onclick: () => { if (projectSortMode !== 'recent') { projectSortMode = 'recent'; render(); } },
+              }),
+            ])
+            : null,
           h('button', {
             class: 'c-btn c-link c-sm',
             type: 'button',
             onclick: () => navigate('/projects'),
-          }, [h('span', { text: en ? 'View All Projects' : '查看全部项目' }), iconEl('arrow-right')]),
+          }, [h('span', { text: en ? 'All Projects' : '全部项目' }), iconEl('arrow-right')]),
         ]),
       ]),
-      overview.projects.length
-        ? h('div', { class: 'c-home-proj-bars' }, overview.projects.slice(0, 5).map((project) => {
+      sortedProjects.length
+        ? h('div', { class: 'c-home-proj-bars' }, sortedProjects.slice(0, 5).map((project) => {
           const tot = project.draft + project.ai + project.review + project.passed;
           return h('button', {
             type: 'button',
@@ -1558,27 +1824,25 @@ export async function mountHome(root, _params = {}, ctx = {}) {
                   ? h('span', { class: 'c-pri c-h', text: en ? `High ${project.highOpen}` : `高优 ${project.highOpen}` })
                   : null,
               ]),
-              h('span', {
-                class: 'c-muted',
-                text: en
-                  ? `Passed ${project.passed}/${tot} · Review ${project.review}`
-                  : `已通过 ${project.passed}/${tot} · 待验 ${project.review}`,
-              }),
+              h('span', { class: 'c-home-proj-meta-wrap' }, [
+                h('span', {
+                  class: 'c-muted',
+                  text: en
+                    ? `Passed ${project.passed}/${tot} · Review ${project.review}`
+                    : `已通过 ${project.passed}/${tot} · 待验 ${project.review}`,
+                }),
+                h('span', { class: 'c-home-proj-arrow', 'aria-hidden': 'true', text: '→' }),
+              ]),
             ]),
             renderStackedBar(project, maxProjTotal, locale, tooltip),
           ]);
         }))
         : h('div', { class: 'c-home-inline-empty c-home-inline-empty-sm' }, [
-          h('span', { text: en ? 'No project data yet' : '暂无项目数据' }),
-          h('button', {
-            class: 'c-btn c-sm',
-            type: 'button',
-            onclick: () => navigate('/import'),
-          }, [iconEl('folder'), h('span', { text: en ? 'Open Project' : '打开项目' })]),
+          h('span', { text: en ? 'No projects yet' : '暂无已登记项目' }),
         ]),
     ]);
 
-    // 图 4：全局流程回放健康度 + 优先级构成
+    // 图 4：流程回放健康度 + 优先级构成（去掉长副标题和冗余药丸）
     const flowSegs = s.flowsTotal > 0
       ? h('div', { class: 'c-home-flow-bar' }, [
         s.flowsPass > 0 ? tooltip.bind(
@@ -1600,23 +1864,14 @@ export async function mountHome(root, _params = {}, ctx = {}) {
           role: 'img',
           'aria-label': en ? 'No recorded flows yet' : '暂无已录制流程',
         }),
-        [en ? 'Global Flow Replay Health' : '全局流程回放健康度', en ? 'No data (0 flows)' : '暂无数据（0 条流程）'],
+        [en ? 'Flow Replay Health' : '流程回放健康度', en ? '0 recorded flows' : '0 条已录制流程'],
       );
 
     const flowPriorityCard = h('section', { class: 'c-card c-home-chart-card c-home-flow-card', dataset: { chart: 'flow-health' } }, [
       h('div', {}, [
         h('div', { class: 'c-home-card-head' }, [
-          h('div', {}, [
-            h('h3', { text: en ? 'Global Flow Replay Health' : '全局流程回放健康度' }),
-            h('p', {
-              class: 'c-sub',
-              text: en
-                ? `Latest standalone replay across ${s.flowsTotal} recorded flow${s.flowsTotal === 1 ? '' : 's'}`
-                : `全项目 ${s.flowsTotal} 条核心录制流程最近一次独立回放`,
-            }),
-          ]),
+          h('h3', { text: en ? 'Flow Replay Health' : '流程回放健康度' }),
           h('div', { class: 'c-home-head-badges' }, [
-            s.flowsTotal === 0 ? renderNoDataTag(locale) : null,
             h('button', {
               class: 'c-btn c-link c-sm',
               type: 'button',
@@ -1636,8 +1891,7 @@ export async function mountHome(root, _params = {}, ctx = {}) {
       ]),
       h('div', { class: 'c-home-priority-block' }, [
         h('div', { class: 'c-home-sublabel-row' }, [
-          h('div', { class: 'c-home-sublabel', text: en ? 'Global Priority Breakdown' : '全局问题优先级构成' }),
-          !hasIssues ? renderNoDataTag(locale) : null,
+          h('div', { class: 'c-home-sublabel', text: en ? 'Priority Breakdown' : '问题优先级构成' }),
         ]),
         h('div', { class: 'c-home-priority-grid' }, overview.priorities.map((pr) => {
           const meta = priorityMeta(pr.key, locale);
@@ -1657,15 +1911,11 @@ export async function mountHome(root, _params = {}, ctx = {}) {
       flowPriorityCard,
     ]);
 
-    // 28 天热力图 + 耗时直方图 + 优先级收敛
+    // 28 天热力图 + 耗时直方图 + 优先级收敛（全部单行标题 + ⓘ 悬停口径）
     const heatmapPanel = h('section', { class: 'c-card c-home-chart-card c-home-heat-card', dataset: { chart: 'heatmap' } }, [
       h('div', { class: 'c-home-card-head' }, [
-        h('div', {}, [
-          h('h3', { text: en ? '28-Day Review Activity Heatmap' : '近 28 天评审活跃热力' }),
-          h('p', { class: 'c-sub', text: en ? 'Total annotations, fixes, and verifications across projects' : '所有项目的标注、修复与验收总频次' }),
-        ]),
+        h('h3', { text: en ? '28-Day Review Activity Heatmap' : '近 28 天评审活跃热力' }),
         h('div', { class: 'c-home-head-badges' }, [
-          !heatmapHasData ? renderNoDataTag(locale) : null,
           h('span', { class: 'c-home-streak', text: en ? `${streak}d streak` : `连续活跃 ${streak} 天` }),
         ]),
       ]),
@@ -1680,11 +1930,7 @@ export async function mountHome(root, _params = {}, ctx = {}) {
 
     const histogramCard = h('section', { class: 'c-card c-home-chart-card', dataset: { chart: 'histogram' } }, [
       h('div', { class: 'c-home-card-head' }, [
-        h('div', {}, [
-          h('h3', { text: en ? 'AI Collaboration Close-Time Distribution' : 'AI 协同闭环耗时分布' }),
-          h('p', { class: 'c-sub', text: en ? 'Time from draft submission to manual approval' : '从提交标注到人工验收通过的耗时区间' }),
-        ]),
-        totalHist === 0 ? renderNoDataTag(locale) : null,
+        h('h3', { text: en ? 'Close-Time Distribution' : '闭环耗时分布' }),
       ]),
       renderHistogramChart(overview.closeHistogram, locale, tooltip),
       totalHist > 0
@@ -1692,7 +1938,7 @@ export async function mountHome(root, _params = {}, ctx = {}) {
           en ? 'Median ' : '中位数 ',
           h('strong', { text: formatDurationMinutes(s.medianCloseMinutes, locale) }),
           under30Pct != null
-            ? (en ? ` · ${under30Pct}% closed within 30m` : ` · ${under30Pct}% 在 30 分钟内闭环`)
+            ? (en ? ` · ${under30Pct}% within 30m` : ` · ${under30Pct}% 在 30 分钟内闭环`)
             : '',
         ])
         : h('div', { class: 'c-home-hist-foot', text: en ? 'Median — · No data' : '中位数 — · 暂无数据' }),
@@ -1701,11 +1947,7 @@ export async function mountHome(root, _params = {}, ctx = {}) {
     const qualityCard = h('section', { class: 'c-card c-home-chart-card c-home-quality-card', dataset: { chart: 'priority-convergence' } }, [
       h('div', {}, [
         h('div', { class: 'c-home-card-head' }, [
-          h('div', {}, [
-            h('h3', { text: en ? 'Flow Regression & Quality Metrics' : '流程回归与质量指标' }),
-            h('p', { class: 'c-sub', text: en ? 'Core replay flows & priority closure progress' : '全项目核心交互流程与优先级收敛进度' }),
-          ]),
-          !hasIssues ? renderNoDataTag(locale) : null,
+          h('h3', { text: en ? 'Priority Closure' : '优先级收敛进度' }),
         ]),
         h('div', { class: 'c-home-pri-progress-list' }, overview.priorities.map((pr) => {
           const meta = priorityMeta(pr.key, locale);
@@ -1736,18 +1978,66 @@ export async function mountHome(root, _params = {}, ctx = {}) {
           class: 'c-btn c-link c-sm',
           type: 'button',
           onclick: () => navigate('/flows'),
-        }, [h('span', { text: en ? 'View All Flows' : '查看全部流程' }), iconEl('arrow-right')]),
+        }, [h('span', { text: en ? 'All Flows' : '全部流程' }), iconEl('arrow-right')]),
       ]),
     ]);
 
     const midRow = h('div', { class: 'c-home-insights-mid' }, [heatmapPanel, histogramCard, qualityCard]);
 
-    // 底部快捷项目切换条 + 本机服务就绪状态
+    // 待验收快捷下钻队列
+    const queueItems = overview.reviewQueue.slice(0, 6);
+    const reviewQueueCard = h('section', { class: 'c-card c-atelier-queue', dataset: { homeReviewQueue: '' } }, [
+      h('div', { class: 'c-home-card-head' }, [
+        h('h3', {
+          text: en
+            ? `Awaiting Verification (${s.readyForReview})`
+            : `待你人工验收（${s.readyForReview}）`,
+        }),
+        h('button', {
+          class: 'c-btn c-link c-sm',
+          type: 'button',
+          onclick: () => navigate('/board'),
+        }, [h('span', { text: en ? 'Issue Board' : '问题看板' }), iconEl('arrow-right')]),
+      ]),
+      queueItems.length
+        ? h('div', { class: 'c-atelier-queue-list' }, queueItems.map((item) => {
+          const meta = priorityMeta(item.priority, locale);
+          return h('div', {
+            class: 'c-atelier-queue-item',
+            dataset: { reviewId: item.reviewId, workspaceId: item.workspaceId },
+          }, [
+            h('span', { class: 'c-atelier-queue-dot', 'aria-hidden': 'true' }),
+            h('div', { class: 'c-atelier-queue-copy' }, [
+              h('div', { class: 'c-home-queue-title-line' }, [
+                h('span', { class: `c-pri c-${meta.tone[0]}`, text: meta.short }),
+                h('strong', { text: item.title }),
+              ]),
+              h('small', {
+                class: 'c-muted c-tabular-nums',
+                text: `${formatProjectDisplayName(item.projectName, locale)} · ${formatRelativeTime(item.updatedAt, locale)}`,
+              }),
+            ]),
+            h('button', {
+              class: 'c-btn c-sm',
+              type: 'button',
+              dataset: { openIssue: item.reviewId },
+              onclick: () => void openIssueItem(item, { compare: true }),
+            }, [iconEl('compare'), h('span', { text: en ? 'Compare & Verify' : '对比验收' })]),
+          ]);
+        }))
+        : h('div', { class: 'c-atelier-queue-empty' }, [
+          iconEl('check'),
+          h('strong', { text: en ? 'All caught up' : '当前无待验收问题' }),
+        ]),
+    ]);
+
+    // 底部快捷项目入口条 + 本机服务就绪状态
+    const recentQuickProjects = sortRecentProjects(overview.projects).slice(0, 6);
     const quickBar = h('section', { class: 'c-card c-home-quick-bar', dataset: { homeQuickSwitch: '' } }, [
       h('div', { class: 'c-home-quick-projects' }, [
-        h('span', { class: 'c-home-quick-label', text: en ? 'Quick Switch:' : '快速切换项目：' }),
-        ...(overview.projects.length
-          ? overview.projects.slice(0, 4).map((project) => h('button', {
+        h('span', { class: 'c-home-quick-label', text: en ? 'Open Workbench:' : '快捷进入工作台：' }),
+        ...(recentQuickProjects.length
+          ? recentQuickProjects.map((project) => h('button', {
             class: 'c-btn c-sm',
             type: 'button',
             dataset: { quickSwitchProject: project.workspaceId },
@@ -1755,27 +2045,23 @@ export async function mountHome(root, _params = {}, ctx = {}) {
           }, [
             formatProjectDisplayName(project.name, locale),
             project.review > 0
-              ? h('span', { class: 'c-muted', text: en ? ` (${project.review} rev)` : ` (${project.review}待验)` })
+              ? h('span', { class: 'c-muted', text: en ? ` (${project.review} to verify)` : ` (${project.review}待验)` })
               : null,
           ]))
           : [
-            renderNoDataTag(locale),
-            h('button', {
-              class: 'c-btn c-sm',
-              type: 'button',
-              onclick: () => navigate('/import'),
-            }, [iconEl('folder'), h('span', { text: en ? 'Open Project' : '打开项目' })]),
+            h('span', { class: 'c-muted', text: en ? 'No projects yet' : '暂无已登记项目' }),
           ]),
       ]),
       renderServiceBadge(serviceStatus, locale),
     ]);
 
-    return h('div', { class: 'c-home-stack', dataset: { homePanel: 'insights' } }, [
-      showZeroBanner ? renderZeroProjectsBanner(locale, openBuiltInDemo) : null,
+    return h('div', { class: 'c-home-stack', dataset: { homePanel: 'dashboard' } }, [
+      overviewError && hasProjects ? renderOverviewWarningBanner(locale) : null,
       heroBanner,
       kpiGrid,
       coreChartsGrid,
       midRow,
+      reviewQueueCard,
       quickBar,
     ]);
   };
@@ -1787,7 +2073,6 @@ export async function mountHome(root, _params = {}, ctx = {}) {
     page.dataset.homeRange = String(currentRange);
 
     const hasProjects = overview.summary.projectsTotal > 0 || overview.projects.length > 0;
-    const showZeroBanner = loaded && !hasProjects;
     const body = h('div', { class: 'c-home-content' });
 
     if (!loaded && !hasProjects) {
@@ -1798,45 +2083,138 @@ export async function mountHome(root, _params = {}, ctx = {}) {
           h('div', { class: 'c-sk c-sk-card' }),
         ]),
       ]));
-    } else if (currentView === 'insights') {
-      body.append(renderInsightsBody(locale, { showZeroBanner }));
+    } else if (hasFatalServiceError()) {
+      body.append(renderServiceErrorCard(locale));
     } else {
-      body.append(renderAtelierBody(locale));
+      body.append(renderDashboardBody(locale));
     }
 
     page.replaceChildren(renderControlsBar(locale), body, tooltip.node);
   };
 
+  const retryServiceAndReload = async () => {
+    if (retryingService) return;
+    retryingService = true;
+    render();
+    try {
+      const retryFn = window.stonemarkDesktop?.retryConnection || window.stonemarkDesktop?.retry;
+      if (typeof retryFn === 'function') {
+        await retryFn().catch(() => null);
+      }
+    } finally {
+      retryingService = false;
+    }
+    await loadData();
+  };
+
+  const refreshOverviewForRange = async () => {
+    if (typeof window.stonemarkDesktop?.getGlobalOverview !== 'function') return;
+    const ovSeq = ++overviewSeq;
+    const isStale = () => ovSeq !== overviewSeq || (ctx.isCurrent && !ctx.isCurrent()) || ctx.signal?.aborted;
+    try {
+      const res = await window.stonemarkDesktop.getGlobalOverview(buildRangeRequestOptions());
+      if (isStale()) return;
+      if (res && typeof res.serviceError === 'string' && res.serviceError.trim()) {
+        overviewError = res.serviceError.trim();
+        render();
+        return;
+      }
+      overviewError = '';
+      overview = normalizeGlobalOverview(res, overview.projects);
+      loaded = true;
+      render();
+    } catch (err) {
+      if (isStale()) return;
+      overviewError = String(err?.message || err || '全局统计暂不可用');
+      render();
+    }
+  };
+
   const loadData = async () => {
     const seq = ++requestSeq;
-    const [overviewResult, fallbackProjectsResult, serviceResult] = await Promise.all([
-      (async () => {
-        try {
-          return await window.stonemarkDesktop?.getGlobalOverview?.();
-        } catch {
-          return null;
+    const ovSeq = ++overviewSeq;
+    let latestOverviewRaw = null;
+    let latestFallbackProjects = [];
+    let nextProjectsError = '';
+    let nextOverviewError = '';
+    const isStale = () => seq !== requestSeq || (ctx.isCurrent && !ctx.isCurrent()) || ctx.signal?.aborted;
+
+    const applyState = ({ markLoaded = false } = {}) => {
+      if (isStale()) return;
+      projectsError = nextProjectsError;
+      overviewError = nextOverviewError;
+      overview = normalizeGlobalOverview(latestOverviewRaw, latestFallbackProjects);
+      if (markLoaded) loaded = true;
+      render();
+    };
+
+    // 1) 快通道：项目列表返回即立刻渐进渲染，不被慢 getGlobalOverview() 死卡
+    const projectsTask = (async () => {
+      if (typeof window.stonemarkDesktop?.listProjects !== 'function') return;
+      try {
+        const list = await window.stonemarkDesktop.listProjects();
+        if (isStale()) return;
+        latestFallbackProjects = Array.isArray(list) ? list : [];
+        nextProjectsError = '';
+        if (latestFallbackProjects.length > 0) {
+          applyState({ markLoaded: true });
         }
-      })(),
-      (async () => {
-        try {
-          return await window.stonemarkDesktop?.listProjects?.();
-        } catch {
-          return [];
+      } catch (err) {
+        if (isStale()) return;
+        nextProjectsError = String(err?.message || err || '读取项目列表失败');
+        applyState({ markLoaded: true });
+      }
+    })();
+
+    // 2) 快通道：本机服务状态返回即刻刷新徽章；若服务明确未就绪且无项目，立刻显示错误态
+    const serviceTask = (async () => {
+      if (typeof window.stonemarkDesktop?.getServiceStatus !== 'function') {
+        serviceStatus = { ready: true };
+        return;
+      }
+      try {
+        const res = await window.stonemarkDesktop.getServiceStatus();
+        if (isStale()) return;
+        serviceStatus = res || { ready: false };
+        if (serviceStatus.ready === false && latestFallbackProjects.length === 0 && !latestOverviewRaw) {
+          applyState({ markLoaded: true });
+        } else if (loaded) {
+          render();
         }
-      })(),
-      (async () => {
-        try {
-          return await window.stonemarkDesktop?.getServiceStatus?.();
-        } catch {
-          return { ready: false };
+      } catch (err) {
+        if (isStale()) return;
+        serviceStatus = { ready: false };
+        if (!nextProjectsError) nextProjectsError = String(err?.message || err || '无法连接本机工作区服务');
+        applyState({ markLoaded: true });
+      }
+    })();
+
+    // 3) 聚合通道：getGlobalOverview 返回后无缝补充统计/图表，兼容 serviceError 字段与 reject
+    const overviewTask = (async () => {
+      if (typeof window.stonemarkDesktop?.getGlobalOverview !== 'function') return;
+      try {
+        const res = await window.stonemarkDesktop.getGlobalOverview(buildRangeRequestOptions());
+        if (isStale() || ovSeq !== overviewSeq) return;
+        if (res && typeof res.serviceError === 'string' && res.serviceError.trim()) {
+          nextOverviewError = res.serviceError.trim();
+          latestOverviewRaw = null;
+        } else {
+          nextOverviewError = '';
+          latestOverviewRaw = res;
         }
-      })(),
-    ]);
-    if (seq !== requestSeq || (ctx.isCurrent && !ctx.isCurrent()) || ctx.signal?.aborted) return;
-    overview = normalizeGlobalOverview(overviewResult, Array.isArray(fallbackProjectsResult) ? fallbackProjectsResult : []);
-    serviceStatus = serviceResult || { ready: false };
-    loaded = true;
-    render();
+        applyState({ markLoaded: true });
+      } catch (err) {
+        if (isStale() || ovSeq !== overviewSeq) return;
+        nextOverviewError = String(err?.message || err || '全局统计暂不可用');
+        latestOverviewRaw = null;
+        applyState({ markLoaded: true });
+      }
+    })();
+
+    await Promise.allSettled([projectsTask, serviceTask, overviewTask]);
+    if (isStale() || ovSeq !== overviewSeq) return;
+    serviceStatus = serviceStatus || { ready: false };
+    applyState({ markLoaded: true });
   };
 
   render();
@@ -1844,14 +2222,34 @@ export async function mountHome(root, _params = {}, ctx = {}) {
   const onIssuesUpdated = () => {
     void loadData();
   };
+  const onDocumentPointerDown = (event) => {
+    if (!popoverOpen) return;
+    if (isInsideNode(event?.target, activeRangeAnchor)) return;
+    closePopover();
+  };
+  const onWindowKeyDown = (event) => {
+    if (!popoverOpen) return;
+    if (event?.key === 'Escape') {
+      event.preventDefault?.();
+      closePopover();
+    }
+  };
   window.addEventListener('stonemark:issues-updated', onIssuesUpdated);
+  window.addEventListener('keydown', onWindowKeyDown);
+  document?.addEventListener?.('mousedown', onDocumentPointerDown);
   const unsubLocale = onLocaleChange(() => {
     if (ctx.isCurrent && !ctx.isCurrent()) return;
+    if (popoverError) {
+      const check = validateHomeCustomRange(draftStartDate, draftEndDate, getLocale());
+      popoverError = check.valid ? '' : check.error;
+    }
     render();
   });
 
   ctx.cleanup?.(() => {
     window.removeEventListener('stonemark:issues-updated', onIssuesUpdated);
+    window.removeEventListener('keydown', onWindowKeyDown);
+    document?.removeEventListener?.('mousedown', onDocumentPointerDown);
     unsubLocale?.();
     tooltip.destroy();
   });
