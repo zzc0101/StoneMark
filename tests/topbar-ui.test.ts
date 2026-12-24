@@ -6,28 +6,35 @@ import test from 'node:test';
 
 type SidebarModule = {
   SIDEBAR_STORAGE_KEY: string;
-  computeMorePopoverPosition: (input: {
-    btnRect: { left: number; top: number; right: number; bottom: number };
-    sidebarRect: { left: number; top: number; right: number; bottom: number };
-    popWidth: number;
-    popHeight: number;
-    viewportWidth: number;
-    viewportHeight: number;
-    collapsed: boolean;
-    margin?: number;
-  }) => { left: number; top: number };
+  THEME_PREFERENCE_CYCLE: readonly string[];
+  normalizeThemePreference: (pref: unknown) => string;
+  nextThemePreference: (pref: unknown) => string;
+  getThemeToggleMeta: (pref: unknown, isEn?: boolean) => {
+    preference: string;
+    icon: string;
+    nextPreference: string;
+    label: string;
+  };
+  getLocaleToggleMeta: (locale?: string) => {
+    locale: string;
+    icon: string;
+    nextLocale: string;
+    label: string;
+  };
   createSidebarController: (input: Record<string, unknown>) => {
     isCollapsed: () => boolean;
     toggle: () => void;
-    openMorePopover: () => Promise<void>;
-    closeMorePopover: (opts?: { restoreFocus?: boolean }) => boolean;
+    refreshLabels: () => void;
     destroy: () => void;
   };
 };
 
 const {
   SIDEBAR_STORAGE_KEY,
-  computeMorePopoverPosition,
+  THEME_PREFERENCE_CYCLE,
+  nextThemePreference,
+  getThemeToggleMeta,
+  getLocaleToggleMeta,
   createSidebarController,
 } = (await import(pathToFileURL(path.resolve('src/desktop/ui/sidebar.js')).href)) as SidebarModule;
 
@@ -39,47 +46,44 @@ const workbenchCss = readFileSync('src/desktop/styles/workbench.css', 'utf8');
 const viewerCss = readFileSync('src/desktop/styles/viewer.css', 'utf8');
 const qualityCss = readFileSync('src/desktop/styles/quality.css', 'utf8');
 
-test('壳层使用可折叠左侧栏替代全局顶栏，保留分享图标、一键主题切换按钮与更多入口，并移除假账号占位', () => {
+test('壳层侧边栏采用方案 1 极简合并单行底栏：左设置 + 右语言与三态主题无框小图标，彻底移除旧灰块与更多弹层', () => {
   assert.doesNotMatch(appSource, /<div class="c-topbar">/u, '壳层不应再渲染旧全局顶栏 .c-topbar');
   const sidebarMatch = appSource.match(/<aside class="c-sidebar" aria-label="主侧栏">[\s\S]*?<\/aside>/u);
   assert.ok(sidebarMatch, '应在 src/desktop/ui/app.js 中找到 <aside class="c-sidebar" aria-label="主侧栏">');
   const sidebarHtml = sidebarMatch[0];
 
-  // 头部 Logo 槽位与折叠切换按钮（使用统一 16px SVG 图标库）
-  assert.match(sidebarHtml, /<div class="c-sidebar-head">[\s\S]*?<span data-brand-slot><\/span>[\s\S]*?<button class="c-sidebar-toggle" data-sidebar-toggle type="button" aria-expanded="true" aria-label="收起侧边栏" title="收起侧边栏">\$\{svgIcon\('sidebar-toggle',\s*'c-sidebar-toggle-icon'\)\}<\/button>/u);
+  // 头部 Logo 槽位与折叠切换按钮（使用统一 16px SVG 图标库与现代 Tooltip）
+  assert.match(sidebarHtml, /<div class="c-sidebar-head">[\s\S]*?<span data-brand-slot><\/span>[\s\S]*?<button class="c-sidebar-toggle" data-sidebar-toggle type="button" aria-expanded="true" aria-label="收起侧边栏" data-tooltip="收起侧边栏"[\s\S]*?>\$\{svgIcon\('sidebar-toggle',\s*'c-sidebar-toggle-icon'\)\}<\/button>/u);
 
   // 上部搜索按钮
   assert.match(sidebarHtml, /<div class="c-sidebar-search">[\s\S]*?<button class="c-cmdk-btn c-sidebar-search-btn" data-search type="button"[\s\S]*?<span class="c-sidebar-search-label">搜索<\/span><kbd>\$\{modKey\}K<\/kbd><\/button>/u);
 
-  // 中部主导航（6 项，含置顶「首页」）与底部辅助导航（设置）
-  assert.match(sidebarHtml, /<nav class="c-mainnav c-sidebar-nav" aria-label="主导航"><\/nav>/u);
-  assert.match(sidebarHtml, /<nav class="c-mainnav c-sidebar-nav c-sidebar-nav-secondary" aria-label="辅助导航"><\/nav>/u);
-  assert.match(appSource, /primaryNavKeys\s*=\s*\['home',\s*'projects',\s*'workbench',\s*'board',\s*'flows',\s*'delivery'\]/u);
+  // 全局主导航（首页/项目/问题看板/流程/交付）
+  assert.match(sidebarHtml, /<nav class="c-mainnav c-sidebar-nav c-sidebar-nav-global" aria-label="主导航" data-nav-group="global"><\/nav>/u);
+  assert.doesNotMatch(sidebarHtml, /c-project-pill|data-project|c-sidebar-nav-project|c-sidebar-section-sep/u, '侧栏不应再包含选择项目下拉或当前项目分组');
+  assert.match(appSource, /primaryNavKeys\s*=\s*\['home',\s*'projects',\s*'board',\s*'flows',\s*'delivery'\]/u);
   assert.match(appSource, /link\.dataset\.nav\s*=\s*page\.nav/u);
   assert.match(appSource, /if\s*\(page\.key === 'settings'\)\s*secondaryNav\?\.append\(link\)/u);
 
-  // 底部工具行：分享图标 + 一键深浅主题切换按钮 + 更多按钮（不再保留假账号占位）
-  const utilsMatch = sidebarHtml.match(/<div class="c-sidebar-utils">[\s\S]*?<\/div>/u);
-  assert.ok(utilsMatch, '应在侧栏底部找到 .c-sidebar-utils 工具行');
-  const utilsHtml = utilsMatch[0];
+  // 方案 1 极简合并单行底栏：左设置 + 右语言切换(globe) + 三态主题切换(monitor/sun/moon)
+  const footMatch = sidebarHtml.match(/<div class="c-sidebar-foot">[\s\S]*?<\/div>\s*<\/aside>/u);
+  assert.ok(footMatch, '应在侧栏底部找到 .c-sidebar-foot');
+  const footHtml = footMatch[0];
 
-  assert.doesNotMatch(utilsHtml, /class="c-textlink"/u, '分享按钮不应再使用旧 .c-textlink 文本样式');
-  assert.doesNotMatch(utilsHtml, /class="c-avatar"/u, '侧栏不应再使用旧 .c-avatar 样式');
-  assert.doesNotMatch(utilsHtml, />你<\/button>/u, '侧栏不应再渲染“你”头像文字');
-  assert.doesNotMatch(utilsHtml, /c-topbar-account-slot|data-user|aria-disabled="true"/u, '假“账号”占位按钮应已彻底移除');
+  assert.match(footHtml, /<nav class="c-mainnav c-sidebar-nav c-sidebar-nav-secondary" aria-label="辅助导航"><\/nav>/u);
+  assert.match(footHtml, /<div class="c-sidebar-foot-tools" role="group" aria-label="外观与语言">/u);
+  assert.match(
+    footHtml,
+    /<button class="c-sidebar-tool-btn" data-locale-toggle type="button" aria-label="切换语言：English" data-tooltip="切换语言：English" data-tooltip-pos="top" data-locale-current="zh-CN">\$\{svgIcon\('globe',\s*'c-sidebar-tool-icon'\)\}<\/button>/u,
+  );
+  assert.match(
+    footHtml,
+    /<button class="c-sidebar-tool-btn c-theme-toggle-btn" data-theme-toggle type="button" aria-label="外观：跟随系统（点击切换浅色）" data-tooltip="外观：跟随系统（点击切换浅色）" data-tooltip-pos="top" data-theme-pref="system">\$\{svgIcon\('monitor',\s*'c-sidebar-tool-icon'\)\}<\/button>/u,
+  );
 
-  assert.match(
-    utilsHtml,
-    /<button class="c-topbar-icon-btn" data-share type="button" aria-label="分享" title="分享">\$\{svgIcon\('share',\s*'c-topbar-icon'\)\}<\/button>/u,
-  );
-  assert.match(
-    utilsHtml,
-    /<button class="c-topbar-icon-btn c-theme-toggle-btn" data-theme-toggle type="button" aria-label="切换为深色主题" title="切换为深色主题" aria-pressed="false">\$\{svgIcon\('moon',\s*'c-topbar-icon'\)\}<\/button>/u,
-  );
-  assert.match(
-    utilsHtml,
-    /<button class="c-iconbtn c-sidebar-more-btn" data-more type="button" aria-label="更多" aria-haspopup="menu" aria-expanded="false" title="更多操作">\$\{svgIcon\('more',\s*'c-topbar-icon'\)\}<\/button>/u,
-  );
+  // 彻底移除旧版两行灰块、分享入口、更多按钮、更多弹层与假账号占位
+  assert.doesNotMatch(sidebarHtml, /c-sidebar-utils|data-share|data-more|c-sidebar-more-btn|c-topbar-account-slot|data-user|c-avatar|c-textlink/u);
+  assert.doesNotMatch(appSource, /c-more-popover|openMorePopover|data-share|data-more/u, 'app.js 不应残留旧底栏分享/更多弹层逻辑');
   assert.match(
     appSource,
     /<kbd>\$\{modKey\}\\\\<\/kbd><span data-shortcut-toggle-sidebar>收起或展开侧边栏<\/span>/u,
@@ -87,22 +91,55 @@ test('壳层使用可折叠左侧栏替代全局顶栏，保留分享图标、�
   );
 });
 
-test('一键主题切换按钮同步状态与持久化，分享入口保持弹窗行为，画布桥暴露 syncCanvasBounds', () => {
+test('三态主题切换与语言切换逻辑、持久化、双向同步事件与画布桥保持一致', () => {
   assert.doesNotMatch(appSource, /\[data-user\]|暂未开放用户管理/u, '不应残留假账号占位及其“暂未开放”提示');
-  assert.match(
-    appSource,
-    /\['\[data-theme-toggle\]',\s*\(\)\s*=>\s*\{[\s\S]*?const next = host\.dataset\.theme === 'dark' \? 'light' : 'dark';[\s\S]*?window\.stonemarkTheme\?\.set\?\.\(next\);[\s\S]*?\}\]/u,
-  );
+  assert.match(appSource, /\['\[data-locale-toggle\]',\s*\(\)\s*=>\s*\{[\s\S]*?window\.stonemarkLocale\?\.toggle\?\.\(\);[\s\S]*?\}\]/u);
+  assert.match(appSource, /\['\[data-theme-toggle\]',\s*\(\)\s*=>\s*\{[\s\S]*?window\.stonemarkTheme\?\.cycle[\s\S]*?\}\]/u);
   assert.match(appSource, /localStorage\.setItem\('stonemark-theme',\s*value\)/u);
   assert.match(appSource, /window\.stonemarkDesktop\?\.setThemePreference\?\.\(value\)/u);
-  assert.match(appSource, /new CustomEvent\('stonemark:theme-changed'/u);
-  assert.match(appSource, /syncThemeToggleBtn\(actual\)/u);
-  assert.match(appSource, /themeToggleBtn\.setAttribute\('aria-pressed',\s*String\(isDark\)\)/u);
-  assert.match(appSource, /themeToggleBtn\.innerHTML\s*=\s*isDark\s*\?\s*THEME_ICON_SUN\s*:\s*THEME_ICON_MOON/u);
+  assert.match(appSource, /new CustomEvent\('stonemark:theme-changed',\s*\{\s*detail:\s*\{\s*theme:\s*actual,\s*preference:\s*mode\s*\}\s*\}\)/u);
+  assert.match(appSource, /syncThemeToggleBtn\(preference\)/u);
+  assert.match(appSource, /themeToggleBtn\.dataset\.themePref\s*=\s*meta\.preference/u);
+  assert.match(appSource, /themeToggleBtn\.innerHTML\s*=\s*THEME_ICONS\[meta\.icon\]/u);
   assert.match(appSource, /installShortcuts\(\{\s*onToggleSidebar:\s*\(\)\s*=>\s*sidebarCtrl\.toggle\(\)\s*\}\)/u);
-  assert.match(appSource, /\['\[data-share\]',\s*async\s*\(\)\s*=>\s*\{/u);
-  assert.match(appSource, /modal\('本机只读评审分享'/u);
   assert.match(rendererSource, /syncCanvasBounds\(force = false\)/u);
+});
+
+test('三态主题循环顺序、图标与中英文 Tooltip 精确匹配（system → light → dark → system）', () => {
+  assert.deepEqual([...THEME_PREFERENCE_CYCLE], ['system', 'light', 'dark']);
+  assert.equal(nextThemePreference('system'), 'light');
+  assert.equal(nextThemePreference('light'), 'dark');
+  assert.equal(nextThemePreference('dark'), 'system');
+  assert.equal(nextThemePreference('invalid'), 'light');
+
+  const sysZh = getThemeToggleMeta('system', false);
+  assert.equal(sysZh.preference, 'system');
+  assert.equal(sysZh.icon, 'monitor');
+  assert.equal(sysZh.label, '外观：跟随系统（点击切换浅色）');
+
+  const lightZh = getThemeToggleMeta('light', false);
+  assert.equal(lightZh.preference, 'light');
+  assert.equal(lightZh.icon, 'sun');
+  assert.equal(lightZh.label, '外观：浅色模式（点击切换深色）');
+
+  const darkZh = getThemeToggleMeta('dark', false);
+  assert.equal(darkZh.preference, 'dark');
+  assert.equal(darkZh.icon, 'moon');
+  assert.equal(darkZh.label, '外观：深色模式（点击跟随系统）');
+
+  assert.equal(getThemeToggleMeta('system', true).label, 'Theme: Follow System (Click for Light)');
+  assert.equal(getThemeToggleMeta('light', true).label, 'Theme: Light (Click for Dark)');
+  assert.equal(getThemeToggleMeta('dark', true).label, 'Theme: Dark (Click for System)');
+
+  const locZh = getLocaleToggleMeta('zh-CN');
+  assert.equal(locZh.icon, 'globe');
+  assert.equal(locZh.nextLocale, 'en-US');
+  assert.equal(locZh.label, '切换语言：English');
+
+  const locEn = getLocaleToggleMeta('en-US');
+  assert.equal(locEn.icon, 'globe');
+  assert.equal(locEn.nextLocale, 'zh-CN');
+  assert.equal(locEn.label, 'Switch Language: 简体中文');
 });
 
 test('Cmd+\\ / Ctrl+\\ 快捷键支持折叠与展开侧边栏，并在输入框聚焦或模态弹窗打开时不误触', async () => {
@@ -193,7 +230,7 @@ test('Cmd+\\ / Ctrl+\\ 快捷键支持折叠与展开侧边栏，并在输入框
   }
 });
 
-test('侧栏与全高工作区样式满足浅色、深色、演示隐藏、独立只读视图与无 54px 顶栏偏移约束', () => {
+test('侧栏方案 1 单行底栏与全高工作区样式满足浅色、深色、折叠态、演示隐藏与无 54px 顶栏偏移约束', () => {
   assert.match(appCss, /--sidebar-w:204px;/u);
   assert.match(appCss, /--sidebar-collapsed-w:60px;/u);
   assert.match(appCss, /\.c-ui \.c-app\{[^}]*height:100vh;width:100%;display:flex;flex-direction:row;[^}]*overflow:hidden/u);
@@ -201,23 +238,25 @@ test('侧栏与全高工作区样式满足浅色、深色、演示隐藏、独�
   assert.match(appCss, /\.c-ui \.c-sidebar\{[^}]*transition:width 180ms cubic-bezier\(\.22,1,\.36,1\);/u);
   assert.match(shellCss, /\.c-ui \.c-app\{height:100vh;width:100%;display:flex;flex-direction:row;overflow:hidden\}/u);
 
-  assert.match(appCss, /\.c-ui \.c-topbar-icon-btn,\.c-ui \.c-topbar-account-slot\{[^}]*width:32px;height:32px;/u);
-  assert.match(appCss, /\.c-ui \.c-topbar-icon\{width:15px;height:15px;/u);
-  assert.match(appCss, /\.c-ui \.c-topbar-account-slot\{[^}]*border:1px dashed var\(--line-2\);/u);
-  assert.match(
-    appCss,
-    /\.c-ui \.c-topbar-icon-btn:focus-visible,\.c-ui \.c-topbar-account-slot:focus-visible\{[^}]*outline:2px solid var\(--clay\);outline-offset:2px;/u,
-  );
+  // 方案 1 极简合并单行底栏样式
+  assert.match(appCss, /\.c-ui \.c-sidebar-foot\{[^}]*border-top:1px solid var\(--line\);[^}]*flex-direction:row;align-items:center;/u);
+  assert.match(appCss, /\.c-ui \.c-mainnav\.c-sidebar-nav\.c-sidebar-nav-secondary\{flex:1;min-width:0;padding:0;overflow:visible\}/u);
+  assert.match(appCss, /\.c-ui \.c-sidebar-foot-tools\{[^}]*flex:none;display:inline-flex;align-items:center;gap:2px;/u);
+  assert.match(appCss, /\.c-ui \.c-sidebar-tool-btn\{[^}]*width:28px;height:28px;[^}]*border:0;background:transparent;/u);
+  assert.match(appCss, /\.c-ui \.c-sidebar-tool-btn:hover\{background:var\(--sidebar-fill\);color:var\(--ink\)\}/u);
+  assert.match(appCss, /\.c-ui \.c-app\.c-sidebar-collapsed \.c-sidebar-foot\{[^}]*flex-direction:column;align-items:center;/u);
+  assert.match(appCss, /\.c-ui \.c-app\.c-sidebar-collapsed \.c-sidebar-tool-btn\{[^}]*width:36px;height:36px;min-height:36px;/u);
+  assert.doesNotMatch(appCss, /\.c-sidebar-utils|\.c-more-popover|\.c-sidebar-more-btn/u, 'app.css 不应残留旧底栏灰块与更多弹层样式');
 
   assert.match(qualityCss, /\.c-ui\[data-theme="dark"\] \.c-sidebar\s*\{/u);
   assert.match(qualityCss, /\.c-ui\[data-theme="dark"\] \.c-mainnav\.c-sidebar-nav a\.c-on\s*\{/u);
-  assert.match(qualityCss, /\.c-ui\[data-theme="dark"\] \.c-more-popover\s*\{/u);
-  assert.match(qualityCss, /\.c-ui\[data-theme="dark"\] \.c-topbar-icon-btn\s*\{/u);
-  assert.match(qualityCss, /\.c-ui\[data-theme="dark"\] \.c-topbar-icon-btn:hover\s*\{/u);
-  assert.match(qualityCss, /\.c-ui\[data-theme="dark"\] \.c-topbar-account-slot\s*\{/u);
-  assert.match(qualityCss, /\.c-ui\[data-theme="dark"\] \.c-topbar-account-slot:hover\s*\{/u);
+  assert.match(qualityCss, /\.c-ui\[data-theme="dark"\] \.c-sidebar-tool-btn\s*\{[^}]*border:0;\s*background:transparent;/u);
+  assert.match(qualityCss, /\.c-ui\[data-theme="dark"\] \.c-sidebar-tool-btn:hover\s*\{[^}]*background:var\(--sidebar-fill\);/u);
+  assert.doesNotMatch(qualityCss, /\.c-sidebar-utils|\.c-more-popover|\.c-sidebar-more-btn/u, 'quality.css 不应残留旧底栏与更多弹层暗色覆盖');
   assert.match(qualityCss, /\.c-ui \.c-workbench-view\.narrow-problems \.c-wb-right\s*\{[^}]*inset:0 0 0 auto;/u);
 
+  assert.match(workbenchCss, /\.c-ui\.c-annotate-focus \.c-sidebar-foot\{[^}]*flex-direction:column;align-items:center;/u);
+  assert.match(workbenchCss, /\.c-ui\.c-annotate-focus \.c-sidebar-tool-btn\{width:36px;height:36px;min-height:36px;/u);
   assert.match(workbenchCss, /\.c-ui\.c-present \.c-sidebar,/u);
   assert.match(viewerCss, /\.c-standalone-viewer \.c-sidebar,/u);
   assert.match(viewerCss, /\.c-ui \.c-viewer-topbar\{height:50px;/u);
@@ -229,47 +268,6 @@ test('侧栏与全高工作区样式满足浅色、深色、演示隐藏、独�
     assert.doesNotMatch(css, /calc\(\s*100vh\s*-\s*54px\s*\)/u, `${file} 不应保留 calc(100vh - 54px)`);
     assert.doesNotMatch(css, /(?:^|[;{]\s*)(?:top|inset)\s*:\s*54px/u, `${file} 不应保留 top/inset: 54px 顶栏偏移`);
   }
-});
-
-test('更多菜单浮层定位在展开、折叠和 740x520 窄窗下均向上/向右弹出且永不裁切', () => {
-  // 展开态（204px 侧栏，1440x900 视口）：在按钮上方弹出并停留在侧栏列内
-  const expandedPos = computeMorePopoverPosition({
-    btnRect: { left: 162, top: 856, right: 194, bottom: 888 },
-    sidebarRect: { left: 0, top: 0, right: 204, bottom: 900 },
-    popWidth: 184,
-    popHeight: 196,
-    viewportWidth: 1440,
-    viewportHeight: 900,
-    collapsed: false,
-  });
-  assert.ok(expandedPos.left >= 8 && expandedPos.left + 184 <= 204, `展开态应落在侧栏内: ${JSON.stringify(expandedPos)}`);
-  assert.ok(expandedPos.top >= 8 && expandedPos.top + 196 <= 856, `展开态应在按钮上方且不裁切: ${JSON.stringify(expandedPos)}`);
-
-  // 折叠态（60px 图标轨，1440x900 视口）：向右侧弹出并向上对齐按钮底部
-  const collapsedPos = computeMorePopoverPosition({
-    btnRect: { left: 14, top: 856, right: 46, bottom: 888 },
-    sidebarRect: { left: 0, top: 0, right: 60, bottom: 900 },
-    popWidth: 184,
-    popHeight: 196,
-    viewportWidth: 1440,
-    viewportHeight: 900,
-    collapsed: true,
-  });
-  assert.equal(collapsedPos.left, 68);
-  assert.ok(collapsedPos.top >= 8 && collapsedPos.top + 196 <= 892, `折叠态不应裁切底边: ${JSON.stringify(collapsedPos)}`);
-
-  // 窄窗（740x520，折叠态 60px）
-  const narrowPos = computeMorePopoverPosition({
-    btnRect: { left: 14, top: 476, right: 46, bottom: 508 },
-    sidebarRect: { left: 0, top: 0, right: 60, bottom: 520 },
-    popWidth: 184,
-    popHeight: 196,
-    viewportWidth: 740,
-    viewportHeight: 520,
-    collapsed: true,
-  });
-  assert.ok(narrowPos.left >= 8 && narrowPos.left + 184 <= 732);
-  assert.ok(narrowPos.top >= 8 && narrowPos.top + 196 <= 512);
 });
 
 test('侧栏控制器支持折叠持久化、transitionend 画布边界同步与窄窗自动收起恢复', () => {
@@ -290,6 +288,7 @@ test('侧栏控制器支持折叠持久化、transitionend 画布边界同步与
       },
       setAttribute(k: string, v: string) { attrs.set(k, String(v)); },
       getAttribute(k: string) { return attrs.get(k) ?? null; },
+      removeAttribute(k: string) { attrs.delete(k); },
       addEventListener(type: string, fn: (e: unknown) => void) {
         const list = listeners.get(type) || [];
         list.push(fn);
@@ -334,20 +333,14 @@ test('侧栏控制器支持折叠持久化、transitionend 画布边界同步与
   };
   const doc = { addEventListener() {}, removeEventListener() {} };
 
-  const host = makeEl();
   const appRoot = makeEl();
   const sidebar = makeEl();
   const toggleBtn = makeEl();
-  const moreBtn = makeEl();
 
   const ctrl = createSidebarController({
-    host,
     appRoot,
     sidebar,
     toggleBtn,
-    moreBtn,
-    onNavigate: () => {},
-    onOpenKeyboardHelp: () => {},
     win,
     doc,
     storage,
@@ -357,14 +350,15 @@ test('侧栏控制器支持折叠持久化、transitionend 画布边界同步与
   assert.equal(ctrl.isCollapsed(), false);
   assert.equal(appRoot.classList.contains('c-sidebar-collapsed'), false);
   assert.equal(toggleBtn.getAttribute('aria-expanded'), 'true');
-  assert.equal(toggleBtn.getAttribute('title'), '收起侧边栏');
+  assert.equal(toggleBtn.getAttribute('data-tooltip'), '收起侧边栏');
+  assert.equal(toggleBtn.getAttribute('title'), null);
 
   // 点击折叠 -> 写入 localStorage 并立即同步画布边界
   toggleBtn.dispatch('click');
   assert.equal(ctrl.isCollapsed(), true);
   assert.equal(appRoot.classList.contains('c-sidebar-collapsed'), true);
   assert.equal(toggleBtn.getAttribute('aria-expanded'), 'false');
-  assert.equal(toggleBtn.getAttribute('title'), '展开侧边栏');
+  assert.equal(toggleBtn.getAttribute('data-tooltip'), '展开侧边栏');
   assert.equal(store.get(SIDEBAR_STORAGE_KEY), 'true');
   assert.ok(syncCalls.includes(true));
 

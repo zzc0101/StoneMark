@@ -66,6 +66,7 @@ test('i18n.js 支持核心 UI 词条与动态模板中英翻译，并保持中�
 test('主进程、preload、侧栏、设置页与打包脚本均已完整接入中英文切换同步', () => {
   const mainSource = readFileSync('src/desktop/main.ts', 'utf8');
   const preloadSource = readFileSync('src/desktop/preload.cjs', 'utf8');
+  const appSource = readFileSync('src/desktop/ui/app.js', 'utf8');
   const sidebarSource = readFileSync('src/desktop/ui/sidebar.js', 'utf8');
   const settingsSource = readFileSync('src/desktop/views/settings.js', 'utf8');
   const prepareSource = readFileSync('scripts/prepare-app-directory.mjs', 'utf8');
@@ -77,7 +78,8 @@ test('主进程、preload、侧栏、设置页与打包脚本均已完整接入�
   assert.match(preloadSource, /getLocalePreference/u);
   assert.match(preloadSource, /setLocalePreference/u);
   assert.match(preloadSource, /onLocaleChanged/u);
-  assert.match(sidebarSource, /stonemarkLocale/u);
+  assert.match(appSource, /data-locale-toggle[\s\S]*?stonemarkLocale/u);
+  assert.match(sidebarSource, /getLocaleToggleMeta/u);
   assert.match(settingsSource, /data-settings-language/u);
   assert.match(prepareSource, /'locales'/u);
 });

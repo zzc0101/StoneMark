@@ -1,11 +1,11 @@
 export const BOOT_SPLASH_ID = 'stonemark-boot-splash';
 export const BOOT_STATUS_ID = 'stonemark-boot-status';
-export const BOOT_MIN_HOLD_MS = 750;
-export const BOOT_REDUCED_HOLD_MS = 180;
-export const BOOT_MAX_WAIT_MS = 3000;
-export const BOOT_EXIT_FALLBACK_MS = 500;
-export const BOOT_READY_BEAT_MS = 180;
-export const BOOT_VISIBLE_FALLBACK_MS = 350;
+export const BOOT_MIN_HOLD_MS = 400;
+export const BOOT_REDUCED_HOLD_MS = 120;
+export const BOOT_MAX_WAIT_MS = 2000;
+export const BOOT_EXIT_FALLBACK_MS = 420;
+export const BOOT_READY_BEAT_MS = 120;
+export const BOOT_VISIBLE_FALLBACK_MS = 250;
 
 export function createBootSplashController(options = {}) {
   const doc = options.doc ?? document;

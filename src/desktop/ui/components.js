@@ -14,6 +14,123 @@ export const status = (text, state = 'draft', props = {}) => h('span', { ...prop
 export const priority = (text, level = 'medium', props = {}) => h('span', { ...props, class: classes('c-pri', `c-${({ high: 'h', medium: 'm', low: 'l' })[level] || level} ${props.class || ''}`) }, text);
 export const card = (children, props = {}) => h('section', { ...props, class: classes('c-card', props.class) }, children);
 export const empty = (text, action) => h('div', { class: 'c-empty' }, [h('p', { text }), action]);
+export function searchInput({
+  value = '',
+  placeholder = '搜索…',
+  ariaLabel = '',
+  className = '',
+  inputClassName = '',
+  dataset = null,
+  onInput = () => {},
+  onClear = null,
+  onKeydown = null,
+} = {}) {
+  const initialValue = String(value ?? '');
+  const iconWrap = h('span', { class: 'c-search-box-icon', 'aria-hidden': 'true' }, [
+    iconEl('search', { size: 14 }),
+  ]);
+  const input = h('input', {
+    class: classes('c-search-box-input', inputClassName),
+    type: 'search',
+    value: initialValue,
+    placeholder,
+    'aria-label': ariaLabel || placeholder,
+    autocomplete: 'off',
+    spellcheck: false,
+  });
+  const clearBtn = h('button', {
+    type: 'button',
+    class: 'c-search-box-clear',
+    'aria-label': '清空搜索',
+    title: '清空搜索',
+    hidden: !initialValue,
+    dataset: { searchClear: '' },
+  }, [iconEl('close', { size: 11 })]);
+  const wrap = h('div', {
+    class: classes('c-search-box', [initialValue && 'c-has-value', className].filter(Boolean).join(' ')),
+    dataset: { searchBox: '', ...(dataset || {}) },
+  }, [iconWrap, input, clearBtn]);
+
+  const syncClear = () => {
+    const hasValue = Boolean(input.value);
+    clearBtn.hidden = !hasValue;
+    wrap.classList?.toggle?.('c-has-value', hasValue);
+  };
+
+  input.addEventListener('input', (event) => {
+    syncClear();
+    onInput(input.value, event);
+  });
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && input.value) {
+      event.preventDefault();
+      event.stopPropagation();
+      input.value = '';
+      syncClear();
+      onClear?.(event);
+      onInput('', event);
+      return;
+    }
+    onKeydown?.(event);
+  });
+  clearBtn.addEventListener('click', (event) => {
+    event.preventDefault();
+    input.value = '';
+    syncClear();
+    onClear?.(event);
+    onInput('', event);
+    input.focus?.();
+  });
+
+  wrap.input = input;
+  wrap.clearButton = clearBtn;
+  wrap.getValue = () => input.value;
+  wrap.setValue = (nextValue, { emit = false } = {}) => {
+    input.value = String(nextValue ?? '');
+    syncClear();
+    if (emit) onInput(input.value, null);
+  };
+  return wrap;
+}
+export function quietEmpty({
+  icon = 'folder',
+  title = '',
+  description = '',
+  actions = null,
+  link = null,
+  compact = false,
+  className = '',
+  dataset = null,
+} = {}) {
+  const cls = ['c-quiet-empty', compact ? 'c-quiet-empty-compact' : '', className].filter(Boolean).join(' ');
+  const children = [];
+  if (icon) {
+    children.push(h('div', { class: 'c-quiet-empty-icon', 'aria-hidden': 'true' }, [
+      typeof icon === 'string' ? iconEl(icon, { size: compact ? 18 : 20 }) : icon,
+    ]));
+  }
+  if (title) {
+    children.push(h('h2', { class: 'c-quiet-empty-title', text: title }));
+  }
+  if (description) {
+    children.push(h('p', { class: 'c-quiet-empty-desc', text: description }));
+  }
+  const actionList = Array.isArray(actions) ? actions.filter(Boolean) : (actions ? [actions] : []);
+  if (link) {
+    const linkBtn = h('button', {
+      type: 'button',
+      class: 'c-quiet-empty-link',
+      ...(link.dataset ? { dataset: link.dataset } : {}),
+      ...(link.title ? { title: link.title } : {}),
+      onclick: link.onClick,
+    }, [h('span', { text: link.label })]);
+    actionList.push(linkBtn);
+  }
+  if (actionList.length) {
+    children.push(h('div', { class: 'c-quiet-empty-actions' }, actionList));
+  }
+  return h('div', { class: cls, ...(dataset ? { dataset } : {}) }, children);
+}
 export const skeleton = (rows = 3) => h('div', { class: 'c-skeleton', 'aria-label': '正在加载' }, Array.from({ length: rows }, (_, i) => h('i', { class: 'c-sk c-sk-row', 'aria-hidden': 'true', style: { width: `${92 - i * 8}%` } })));
 export function modal(title, children, { onClose, labelId = `c-modal-${Math.random().toString(36).slice(2)}` } = {}) {
   const close = button(iconEl('close'), { class: 'c-iconbtn', 'aria-label': '关闭', onClick: onClose });
@@ -24,6 +141,12 @@ export function modal(title, children, { onClose, labelId = `c-modal-${Math.rand
     ]));
 }
 const MAX_VISIBLE_TOASTS = 3;
+const TOAST_TONE_ICON = Object.freeze({
+  success: 'check',
+  info: 'info',
+  warning: 'warning',
+  error: 'close',
+});
 function normalizeToastOptions(opts) {
   if (typeof opts === 'string') {
     const lower = opts.trim().toLowerCase();
@@ -91,7 +214,10 @@ export function toast(text, opts = {}) {
         ? ' c-toast-warning'
         : '';
   const translated = translateText(text);
-  const children = [h('span', { class: 'c-toast-msg', text: translated })];
+  const iconBadge = h('span', { class: 'c-toast-icon', 'aria-hidden': 'true' }, [
+    iconEl(TOAST_TONE_ICON[tone] || 'info', { size: 12, strokeWidth: 2 }),
+  ]);
+  const children = [iconBadge, h('span', { class: 'c-toast-msg', text: translated })];
 
   let dismissTimer = null;
   let removeTimer = null;

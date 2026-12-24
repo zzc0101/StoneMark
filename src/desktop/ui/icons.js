@@ -99,6 +99,39 @@ const ICON_SHAPES = Object.freeze({
   check: [
     ['path', { d: 'M3.2 8.4 6.5 11.7 13 4.8' }],
   ],
+  info: [
+    ['circle', { cx: '8', cy: '4.8', r: '0.95', fill: 'currentColor', stroke: 'none' }],
+    ['path', { d: 'M8 7.6v4.4' }],
+  ],
+  warning: [
+    ['path', { d: 'M8 4.2v4.6' }],
+    ['circle', { cx: '8', cy: '11.6', r: '0.95', fill: 'currentColor', stroke: 'none' }],
+  ],
+  list: [
+    ['path', { d: 'M5.6 4.2h7.6M5.6 8h7.6M5.6 11.8h7.6' }],
+    ['circle', { cx: '2.9', cy: '4.2', r: '0.85', fill: 'currentColor', stroke: 'none' }],
+    ['circle', { cx: '2.9', cy: '8', r: '0.85', fill: 'currentColor', stroke: 'none' }],
+    ['circle', { cx: '2.9', cy: '11.8', r: '0.85', fill: 'currentColor', stroke: 'none' }],
+  ],
+  'list-checks': [
+    ['path', { d: 'M2.3 4.8 3.6 6.1 6.1 3.4' }],
+    ['path', { d: 'M8 4.8h5.5' }],
+    ['path', { d: 'M2.3 10.9 3.6 12.2 6.1 9.5' }],
+    ['path', { d: 'M8 10.9h5.5' }],
+  ],
+  fit: [
+    ['path', { d: 'M2.5 5.4V3.5a1 1 0 0 1 1-1h1.9' }],
+    ['path', { d: 'M10.6 2.5h1.9a1 1 0 0 1 1 1v1.9' }],
+    ['path', { d: 'M13.5 10.6v1.9a1 1 0 0 1-1 1h-1.9' }],
+    ['path', { d: 'M5.4 13.5H3.5a1 1 0 0 1-1-1v-1.9' }],
+    ['rect', { x: '6', y: '6', width: '4', height: '4', rx: '0.8' }],
+  ],
+  maximize: [
+    ['path', { d: 'M9.8 2.5h3.7v3.7' }],
+    ['path', { d: 'M13.3 2.7 9.2 6.8' }],
+    ['path', { d: 'M6.2 13.5H2.5V9.8' }],
+    ['path', { d: 'M2.7 13.3 6.8 9.2' }],
+  ],
 
   // 主题、分享、设置与侧栏
   sun: [
@@ -107,6 +140,11 @@ const ICON_SHAPES = Object.freeze({
   ],
   moon: [
     ['path', { d: 'M13.2 9.6A5.4 5.4 0 0 1 6.4 2.8a5.4 5.4 0 1 0 6.8 6.8Z' }],
+  ],
+  globe: [
+    ['circle', { cx: '8', cy: '8', r: '5.8' }],
+    ['path', { d: 'M2.2 8h11.6' }],
+    ['path', { d: 'M8 2.2a8.4 8.4 0 0 1 2.4 5.8A8.4 8.4 0 0 1 8 13.8a8.4 8.4 0 0 1-2.4-5.8A8.4 8.4 0 0 1 8 2.2Z' }],
   ],
   share: [
     ['path', { d: 'M8 2.4v7' }],
@@ -246,6 +284,59 @@ const ICON_SHAPES = Object.freeze({
     ['path', { d: 'M12.8 7H6.5a3.3 3.3 0 0 0 0 6.6h2.3' }],
   ],
 
+  // 标注目标与矢量批注工具图标（统一 16×16, stroke-width=1.5）
+  'target-element': [
+    ['path', { d: 'M7 12.2H3.8a1.3 1.3 0 0 1-1.3-1.3V3.8a1.3 1.3 0 0 1 1.3-1.3h7.1a1.3 1.3 0 0 1 1.3 1.3V7' }],
+    ['path', { d: 'M8.5 8.5 13.6 10.4l-2.3.9-.9 2.3L8.5 8.5Z' }],
+  ],
+  'text-select': [
+    ['path', { d: 'M2.4 4.2h6.8M2.4 8h5.2M2.4 11.8h6.4' }],
+    ['path', { d: 'M11 3h2.6M11 13h2.6M12.3 3v10' }],
+  ],
+  'region-select': [
+    ['path', { d: 'M2.5 5.6V3.5a1 1 0 0 1 1-1h2.1' }],
+    ['path', { d: 'M10.4 2.5h2.1a1 1 0 0 1 1 1v2.1' }],
+    ['path', { d: 'M13.5 10.4v2.1a1 1 0 0 1-1 1h-2.1' }],
+    ['path', { d: 'M5.6 13.5H3.5a1 1 0 0 1-1-1v-2.1' }],
+    ['path', { d: 'M8 5.8v4.4M5.8 8h4.4' }],
+  ],
+  'page-full': [
+    ['rect', { x: '2.8', y: '2', width: '10.4', height: '12', rx: '1.5' }],
+    ['path', { d: 'M2.8 5.4h10.4' }],
+    ['path', { d: 'M5.4 8.4h5.2M5.4 11h3.6' }],
+  ],
+  cursor: [
+    ['path', { d: 'M3.6 2.4 12.8 8l-4.1.9-1.8 4.2L3.6 2.4Z' }],
+  ],
+  'rect-select': [
+    ['rect', { x: '2.4', y: '3.2', width: '11.2', height: '9.6', rx: '1.4' }],
+  ],
+  ellipse: [
+    ['ellipse', { cx: '8', cy: '8', rx: '5.8', ry: '4.4' }],
+  ],
+  'arrow-up-right': [
+    ['path', { d: 'M3.5 12.5 12.5 3.5' }],
+    ['path', { d: 'M6.2 3.5h6.3v6.3' }],
+  ],
+  highlighter: [
+    ['path', { d: 'M9.8 2.6 13.4 6.2 8.4 11.2 4.8 7.6 9.8 2.6Z' }],
+    ['path', { d: 'M4.8 7.6 3.4 10.6 5.4 12.6 8.4 11.2' }],
+    ['path', { d: 'M2.4 13.8h11.2' }],
+  ],
+  type: [
+    ['path', { d: 'M3.2 4.2V3h9.6v1.2' }],
+    ['path', { d: 'M8 3v10' }],
+    ['path', { d: 'M5.8 13h4.4' }],
+  ],
+  redact: [
+    ['rect', { x: '2.2', y: '3.2', width: '11.6', height: '9.6', rx: '1.5' }],
+    ['path', { d: 'M6.2 3.2 2.4 7M10.4 3.2 3.2 10.4M13.6 4.2 5.2 12.6M13.6 8.4 9.4 12.6' }],
+  ],
+  pen: [
+    ['path', { d: 'M10.8 2.6a1.6 1.6 0 0 1 2.3 2.3l-6 6-3 .7.7-3 6-6Z' }],
+    ['path', { d: 'M2.4 13.4c2.2 0 2.6-1.4 4.8-1.4 1.6 0 2.4 1.4 6.4 1.4' }],
+  ],
+
   // 壳层主导航图标（同样统一 16×16, stroke-width=1.5）
   home: [
     ['path', { d: 'M2.5 7.2 8 2.5l5.5 4.7' }],
@@ -305,6 +396,8 @@ const ICON_ALIASES = Object.freeze({
   sliders: 'settings',
   desktop: 'monitor',
   mobile: 'smartphone',
+  language: 'globe',
+  listChecks: 'list-checks',
 });
 
 function resolveName(name) {

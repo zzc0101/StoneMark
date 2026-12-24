@@ -2,6 +2,7 @@ import { back, navigate } from './router.js';
 import { closePalette, openPalette } from './palette.js';
 
 const destinations = { h: '/', w: '/workbench', b: '/board', f: '/flows', p: '/projects', s: '/settings' };
+const primaryNavDestinations = { '1': '/', '2': '/projects', '3': '/board', '4': '/flows', '5': '/delivery' };
 let pendingG = false;
 let pendingGTimer = null;
 const keysCanvasOwner = Symbol('keyboard-help');
@@ -79,11 +80,28 @@ export function installShortcuts(options = {}) {
       }
       return;
     }
-    if (modifier && !event.altKey && !event.shiftKey && !editing && !document.querySelector('dialog[open]') && (event.key === '\\' || event.code === 'Backslash')) {
+    if (modifier && !event.altKey && !event.shiftKey && !editing && !isModalOrOverlayOpen() && (event.key === '\\' || event.code === 'Backslash' || String(event.key || '').toLowerCase() === 'b' || event.code === 'KeyB')) {
       event.preventDefault();
       event.stopPropagation();
       toggleSidebar();
       return;
+    }
+    if (modifier && !event.altKey && !event.shiftKey && !editing && !isModalOrOverlayOpen() && (event.key === ',' || event.code === 'Comma')) {
+      event.preventDefault();
+      event.stopPropagation();
+      navigate('/settings');
+      return;
+    }
+    if (modifier && !event.altKey && !event.shiftKey && !editing && !isModalOrOverlayOpen()) {
+      const digit = primaryNavDestinations[event.key]
+        ? event.key
+        : (typeof event.code === 'string' && /^Digit[1-5]$/.test(event.code) ? event.code.slice(5) : null);
+      if (digit && primaryNavDestinations[digit]) {
+        event.preventDefault();
+        event.stopPropagation();
+        navigate(primaryNavDestinations[digit]);
+        return;
+      }
     }
     if (modifier && event.shiftKey && event.key.toLowerCase() === 'k') return;
     if (modifier && event.key.toLowerCase() === 'k') {
