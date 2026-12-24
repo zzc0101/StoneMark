@@ -152,8 +152,8 @@ test('shell.html 包含品牌叠石启动页、与 components.js 一致的 3 块
   assert.match(shellHtml, /#stonemark-boot-splash\.is-leaving\{[^}]*pointer-events:none/u);
   assert.match(shellHtml, /html\[data-stonemark-legacy="true"\] #stonemark-boot-splash\{display:none!important\}/u);
   assert.match(shellHtml, /@media \(prefers-reduced-motion:reduce\)/u);
-  assert.match(shellHtml, /#F5EFE2/u);
-  assert.match(shellHtml, /#0E1813/u);
+  assert.match(shellHtml, /#EAEEF4/u);
+  assert.match(shellHtml, /#0E1015/u);
 });
 
 test('shell.html 内联首帧预涂脚本按持久化主题、系统深色及 #legacy 正确初始化', () => {
@@ -367,15 +367,15 @@ test('boot-splash 控制器支持 prefers-reduced-motion 与预触发 __stonemar
 });
 
 test('startup-window 按持久化主题与系统深色解析精确底色，并通过 ready-to-show 与兜底超时显示窗口', () => {
-  assert.equal(STARTUP_BG_LIGHT, '#F5EFE2');
-  assert.equal(STARTUP_BG_DARK, '#0E1813');
+  assert.equal(STARTUP_BG_LIGHT, '#EAEEF4');
+  assert.equal(STARTUP_BG_DARK, '#0E1015');
   assert.equal(resolveStartupTheme('light', true), 'light');
   assert.equal(resolveStartupTheme('dark', false), 'dark');
   assert.equal(resolveStartupTheme('system', false), 'light');
   assert.equal(resolveStartupTheme('system', true), 'dark');
-  assert.equal(resolveStartupBackgroundColor('light', true), '#F5EFE2');
-  assert.equal(resolveStartupBackgroundColor('dark', false), '#0E1813');
-  assert.equal(resolveStartupBackgroundColor('system', true), '#0E1813');
+  assert.equal(resolveStartupBackgroundColor('light', true), '#EAEEF4');
+  assert.equal(resolveStartupBackgroundColor('dark', false), '#0E1015');
+  assert.equal(resolveStartupBackgroundColor('system', true), '#0E1015');
 
   // ready-to-show 先到时立即显示并清理兜底定时器
   const timersA = makeFakeTimers();

@@ -4,6 +4,7 @@ import { attachWindowReadyShow, resolveStartupBackgroundColor, resolveStartupThe
 import { buildApplicationMenuTemplate, normalizeAppLocale, type AppLocale } from './app-menu.js';
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
 import path from 'node:path';
 import { createReadStream } from 'node:fs';
 import { randomUUID, createHash } from 'node:crypto';
@@ -11,14 +12,15 @@ import { z } from 'zod';
 import { readFile, mkdir, writeFile, open as openFile, realpath, lstat, readdir, stat, appendFile, truncate, unlink, rmdir, rename, cp } from 'node:fs/promises';
 import { requestWorkspaceContext, requestWorkspaceContract, saveWorkspaceEvidenceObject, getWorkspaceEvidenceObject, listReviewDrafts, getReviewDraft, saveReviewDraft, deleteReviewDrafts, listReviewIssues, getReviewIssue, listFeedbackBatches, getFeedbackBatch, createFeedbackBatch, resumeFeedbackBatch, addFeedbackComment, resolveFeedbackRevision, decideFeedbackIssue, finishFeedbackAttempt, listRecordedFlows, getRecordedFlow, saveRecordedFlow, listReplayRuns, getReplayRun, saveReplayRun, listPublishedReviews, getPublishedBatch, getPublishedFlow, getReviewVerification, setRevisionBaseline, inspectProjectDirectory, openProjectDirectory, initializeProjectDirectory, listProjectWorkspaces, listProjectTrash, listArchivedProjectWorkspaces, archiveProjectWorkspace, unarchiveProjectWorkspace, deleteProjectWorkspace, restoreProjectWorkspace, purgeProjectWorkspace, saveProjectTemplate, listProjectTemplates, initializeProjectTemplate, requestProjectIndex, registerProjectPage, relocateProjectWorkspace, requestRevisionHistory, requestRevisionInfo, requestRevisionChanges, requestRevisionRefresh, openRevisionPreview, closeRevisionPreview, materializeRevisionForExport, getMaterializationStatus, ackMaterializationCleanup, exportWorkspacePackage, inspectWorkspacePackage, importWorkspacePackage, requestServiceStatus, getWorkspaceSettings as fetchWorkspaceSettings, saveWorkspaceSettings as persistWorkspaceSettings, getWorkspaceDiagnostics, getGlobalOverview, type WorkspaceContext } from '../workspace-service/client.js';
 import { workspaceEndpoint } from '../workspace-service/transport.js';
-import type { ProjectImportInput, ProjectRegisterInput } from '../contracts/project-index.js';
+import { workspaceDataRoot } from '../workspace-service/management-key.js';
+import type { ProjectImportInput, ProjectIndex, ProjectRegisterInput, RegisteredWorkspace } from '../contracts/project-index.js';
 import { createPreviewSession, isPreviewRequestAllowed, type PreviewRevision } from './preview-server.js';
 import { idSchema, pathSchema, projectPagePath, validateProject, type Project, type GlobalOverview } from '../contracts/index.js';
-import { compareGlobalOverviewProjects, createEmptyGlobalOverview, isProjectActiveWithin7d } from '../contracts/global-overview.js';
+import { compareGlobalOverviewProjects, createEmptyGlobalOverview, isProjectActiveWithin7d, parseGlobalOverviewRangeInput, type GlobalOverviewRangeInput } from '../contracts/global-overview.js';
 import { readRecentProject, writeRecentProject } from './recent-projects.js';
 import { validateViewport, type ViewportPreference, type ViewportState } from './viewport.js';
 import { clampCanvasScale, computeCanvasLayout, computeFitScale, computeWheelZoomScale, computeZoomPanOffset, parseWheelZoomPayload, stepCanvasZoom, type CanvasLayout } from './canvas-zoom.js';
-import { ensureWorkspaceService } from './service-bootstrap.js';
+import { ensureWorkspaceService, recoverStaleWorkspaceServiceEndpoint, type StartedServiceHandle } from './service-bootstrap.js';
 import { OwnedMaterializationJournal, normalizeLocalPath, resolveSafeLocalDirectory, sameLocalPath } from './owned-materialization.js';
 import { encodeCapturePng } from './capture-png.js';
 import { capturePreviewRecoveryFromCandidates, describePreviewRendererFailure, makePreviewRecoveryNotice, parsePreviewRecoveryLocation, previewRecoveryBelongsToSession, resolveOrdinaryPreviewDefaults, restorePreviewEntry, restorePreviewLocation, selectPreviewRecoveryForRetry, shouldClearPreviewRecoveryAfterNavigation, type PreviewRecoverySessionIdentity } from './preview-recovery.js';
@@ -28,14 +30,14 @@ import type { WorkspaceSettings, WorkspaceServiceStatus } from '../contracts/wor
 import { limitReviewCandidates, reviewCandidateScript, type ReviewCandidate } from './review-dom.js';
 import { deleteReviewDraftsInputSchema, reviewDraftFieldsSchema, type ReviewDraftPayload } from '../contracts/review-drafts.js';
 import { advanceReviewCaptureAfterSave, locatorScript, parseReviewSelection, pngDimensions, shouldContinueReviewCapture, targetFromSelection } from './review-runtime.js';
-import { createFeedbackBatchInputSchema, feedbackCommentSchema, feedbackDecisionSchema, feedbackReasonSchema, reviewStatusSchema } from '../contracts/review-feedback.js';
+import { createFeedbackBatchInputSchema, feedbackCommentSchema, feedbackDecisionSchema, feedbackReasonSchema, reviewStatusSchema, type ReviewIssue, type ReviewIssuePage, type ReviewStatus } from '../contracts/review-feedback.js';
 import { publishedReviewListOptionsSchema } from '../contracts/review-handoff.js';
-import { recordedFlowPayloadSchema, type RecordedFlow, type RecordedFlowPayload } from '../contracts/recorded-flows.js';
+import { recordedFlowPayloadSchema, type RecordedFlow, type RecordedFlowPage, type RecordedFlowPayload } from '../contracts/recorded-flows.js';
 import { RecordingRuntime, createRecordingPayload, makeNavigationStep, makeRecordedStep, recordingEventSchema, safeNavigationValue, type RecordingState } from './recording-runtime.js';
-import { replayRunPayloadSchema, type ReplayRun, type ReplayRunPayload } from '../contracts/replay-runs.js';
+import { replayRunPayloadSchema, type ReplayRun, type ReplayRunPage, type ReplayRunPayload } from '../contracts/replay-runs.js';
 import { ReplayRuntime, validateReplayVariables, type ReplayRuntimeState } from './replay-runtime.js';
 import { ReplayDesktop } from './replay-desktop.js';
-import type { RevisionPreview } from '../contracts/revisions.js';
+import type { RevisionHistory, RevisionPreview } from '../contracts/revisions.js';
 import { feedbackHostSchema, type FeedbackHost } from '../contracts/review-feedback.js';
 import { handoffConfiguration, handoffInstructions, handoffServer } from './handoff-runtime.js';
 import { dshPluginBundle } from './handoff-runtime.js';
@@ -66,8 +68,18 @@ const serviceLogPath = () => path.join(app.getPath('userData'), 'workspace-servi
 const themePreferencePath = () => path.join(app.getPath('userData'), 'preferences.json');
 const appPreferencesPath = () => path.join(app.getPath('userData'), 'app-preferences.json');
 const shareSessionsPath = () => path.join(app.getPath('userData'), 'share-sessions.json');
+const recentDeliveriesPath = () => path.join(app.getPath('userData'), 'recent-deliveries.json');
 const themePreferenceSchema = z.enum(['system', 'light', 'dark']);
 const localePreferenceSchema = z.enum(['zh-CN', 'en-US']);
+const defaultExportDirSchema = z.union([
+  z.null(),
+  z.string()
+    .refine((value) => !value.includes('\u0000') && value.length <= 4096, { message: '默认导出目录路径无效' })
+    .transform((value) => {
+      const trimmed = value.trim();
+      return trimmed.length === 0 ? null : trimmed;
+    }),
+]).default(null);
 const appPreferencesSchema = z.object({
   defaultViewport: z.object({
     mode: z.enum(['responsive', 'desktop', 'mobile', 'custom']).default('responsive'),
@@ -76,9 +88,209 @@ const appPreferencesSchema = z.object({
     zoom: z.union([z.literal('fit'), z.literal(25), z.literal(50), z.literal(75), z.literal(100)]).default('fit'),
   }).default({ mode: 'responsive', zoom: 'fit' }),
   defaultAIHost: feedbackHostSchema.default('codex'),
+  startupPage: z.enum(['home', 'projects']).default('home'),
+  defaultExportDir: defaultExportDirSchema,
 });
-type AppPreferences = z.infer<typeof appPreferencesSchema>;
-const DEFAULT_APP_PREFERENCES: AppPreferences = { defaultViewport: { mode: 'responsive', zoom: 'fit' }, defaultAIHost: 'codex' };
+export type AppPreferences = z.infer<typeof appPreferencesSchema>;
+export const DEFAULT_APP_PREFERENCES: AppPreferences = {
+  defaultViewport: { mode: 'responsive', zoom: 'fit' },
+  defaultAIHost: 'codex',
+  startupPage: 'home',
+  defaultExportDir: null,
+};
+export type WorkspaceServiceStatusWithLatency = WorkspaceServiceStatus & { latencyMs: number };
+export type OpenDataDirectoryResult = { ok: boolean; path: string; error?: string };
+export type OpenServiceLogResult = { ok: boolean; path: string; existed: boolean; error?: string };
+export type RestartWorkspaceServiceResult = { ok: boolean; status: WorkspaceServiceStatusWithLatency | null; error?: string };
+
+export function parseAppPreferences(raw: unknown): AppPreferences {
+  return appPreferencesSchema.parse(raw ?? {});
+}
+export function mergeAppPreferences(current: AppPreferences, value: unknown): AppPreferences {
+  if (value !== undefined && (value === null || typeof value !== 'object' || Array.isArray(value))) {
+    throw new Error('应用偏好参数无效');
+  }
+  const input = (value ?? {}) as Record<string, unknown>;
+  return appPreferencesSchema.parse({
+    defaultViewport: input.defaultViewport !== undefined ? input.defaultViewport : current.defaultViewport,
+    defaultAIHost: input.defaultAIHost !== undefined ? input.defaultAIHost : current.defaultAIHost,
+    startupPage: input.startupPage !== undefined ? input.startupPage : current.startupPage,
+    defaultExportDir: Object.hasOwn(input, 'defaultExportDir') && input.defaultExportDir !== undefined
+      ? input.defaultExportDir
+      : current.defaultExportDir,
+  });
+}
+export type SuggestedParentProject = {
+  directory: string;
+  name: string;
+  selectionToken?: string;
+  inspection?: Awaited<ReturnType<typeof inspectProjectDirectory>>;
+};
+
+export async function findSuggestedParentProject(
+  selectedDir: string,
+  options: { maxLevels?: number; homeDir?: string } = {},
+): Promise<{ directory: string; name: string } | null> {
+  if (typeof selectedDir !== 'string' || !selectedDir.trim()) return null;
+  const normalizedSelected = path.resolve(selectedDir.trim());
+  const resolvedSelected = await realpath(normalizedSelected).catch(() => normalizedSelected);
+
+  // 所选目录自身已包含项目清单时，无需向上提示
+  const selfManifestStat = await lstat(path.join(resolvedSelected, 'stonemark.project.json')).catch(() => null);
+  if (selfManifestStat) return null;
+
+  const rawHome = options.homeDir !== undefined ? options.homeDir : homedir();
+  const normalizedHome = rawHome ? path.resolve(rawHome) : '';
+  const resolvedHome = normalizedHome ? await realpath(normalizedHome).catch(() => normalizedHome) : '';
+  const maxLevels = Math.max(1, Math.min(10, Math.floor(options.maxLevels ?? 3)));
+
+  let current = resolvedSelected;
+  for (let level = 1; level <= maxLevels; level += 1) {
+    const parent = path.dirname(current);
+    if (!parent || parent === current) break;
+    if (
+      (normalizedHome && sameLocalPath(parent, normalizedHome))
+      || (resolvedHome && sameLocalPath(parent, resolvedHome))
+    ) {
+      break;
+    }
+    const manifestPath = path.join(parent, 'stonemark.project.json');
+    const manifestStat = await lstat(manifestPath).catch(() => null);
+    if (manifestStat && manifestStat.isFile() && !manifestStat.isSymbolicLink()) {
+      try {
+        const raw = await readFile(manifestPath, 'utf8');
+        const parsed = JSON.parse(raw) as unknown;
+        const project = validateProject(parsed);
+        const name = project.name?.trim() || path.basename(parent);
+        return { directory: parent, name };
+      } catch {
+        // 损坏或非法的清单忽略并继续向上检查
+      }
+    }
+    current = parent;
+  }
+  return null;
+}
+
+export async function resolveExportDefaultPath(
+  defaultExportDir: string | null | undefined,
+  fallbackDir: string,
+  suggestedFileName: string,
+): Promise<string> {
+  if (typeof defaultExportDir === 'string' && defaultExportDir.trim().length > 0) {
+    const candidateDir = path.resolve(defaultExportDir.trim());
+    try {
+      const info = await stat(candidateDir);
+      if (info.isDirectory()) return path.join(candidateDir, suggestedFileName);
+    } catch {
+      // 目录不存在或不可访问时静默回退原有默认目录，不报错
+    }
+  }
+  return path.join(fallbackDir, suggestedFileName);
+}
+export async function measureServiceStatus(
+  fetchStatus: () => Promise<WorkspaceServiceStatus> = requestServiceStatus,
+): Promise<WorkspaceServiceStatusWithLatency> {
+  const startedAt = performance.now();
+  const status = await fetchStatus();
+  const latencyMs = Math.max(0, Math.round(performance.now() - startedAt));
+  return { ...status, latencyMs };
+}
+export async function openDataDirectoryWithDeps(deps: {
+  resolveDataRoot?: () => string;
+  ensureDir?: (dir: string) => Promise<void>;
+  validateDir?: (dir: string, message?: string) => Promise<string>;
+  openPath?: (dir: string) => Promise<string>;
+} = {}): Promise<OpenDataDirectoryResult> {
+  const resolveRoot = deps.resolveDataRoot ?? workspaceDataRoot;
+  const ensureDir = deps.ensureDir ?? (async (dir: string) => {
+    const info = await lstat(dir).catch((error) => (error as NodeJS.ErrnoException).code === 'ENOENT' ? null : Promise.reject(error));
+    if (!info) await mkdir(dir, { recursive: true, mode: 0o700 });
+  });
+  const validateDir = deps.validateDir ?? resolveSafeLocalDirectory;
+  const openPath = deps.openPath ?? ((dir: string) => shell.openPath(dir));
+  const rawDir = path.resolve(resolveRoot());
+  try {
+    await ensureDir(rawDir);
+    const safeDir = await validateDir(rawDir, '数据目录必须是普通本地目录');
+    const openError = await openPath(safeDir);
+    if (openError) return { ok: false, path: safeDir, error: openError };
+    return { ok: true, path: safeDir };
+  } catch (error) {
+    return { ok: false, path: rawDir, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+export async function openServiceLogWithDeps(deps: {
+  resolveUserDataDir?: () => string;
+  resolveLogPath?: () => string;
+  validateDir?: (dir: string, message?: string) => Promise<string>;
+  showItemInFolder?: (target: string) => void;
+  openPath?: (dir: string) => Promise<string>;
+} = {}): Promise<OpenServiceLogResult> {
+  const userDataDir = path.resolve((deps.resolveUserDataDir ?? (() => app.getPath('userData')))());
+  const logPath = path.resolve((deps.resolveLogPath ?? serviceLogPath)());
+  const validateDir = deps.validateDir ?? resolveSafeLocalDirectory;
+  const showItemInFolder = deps.showItemInFolder ?? ((target: string) => { shell.showItemInFolder(target); });
+  const openPath = deps.openPath ?? ((dir: string) => shell.openPath(dir));
+  try {
+    const info = await lstat(logPath).catch((error) => (error as NodeJS.ErrnoException).code === 'ENOENT' ? null : Promise.reject(error));
+    if (info) {
+      if (!info.isFile() || info.isSymbolicLink()) {
+        return { ok: false, path: logPath, existed: false, error: '服务日志文件不是普通文件' };
+      }
+      showItemInFolder(logPath);
+      return { ok: true, path: logPath, existed: true };
+    }
+    const dirInfo = await lstat(userDataDir).catch((error) => (error as NodeJS.ErrnoException).code === 'ENOENT' ? null : Promise.reject(error));
+    if (!dirInfo) await mkdir(userDataDir, { recursive: true, mode: 0o700 });
+    const safeDir = await validateDir(userDataDir, '应用数据目录必须是普通本地目录');
+    const openError = await openPath(safeDir);
+    if (openError) return { ok: false, path: safeDir, existed: false, error: openError };
+    return { ok: true, path: safeDir, existed: false };
+  } catch (error) {
+    return { ok: false, path: logPath, existed: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+export async function restartWorkspaceServiceWithDeps(deps: {
+  endpoint?: () => string;
+  requestStatus?: () => Promise<WorkspaceServiceStatus>;
+  recoverStaleEndpoint: (options: { endpoint: string; reason: 'timeout'; status: WorkspaceServiceStatus | null; log: (message: string) => void }) => Promise<boolean>;
+  ensureReady: () => Promise<WorkspaceServiceStatus>;
+  measureStatus?: () => Promise<WorkspaceServiceStatusWithLatency>;
+  refreshWorkspaceContext: () => Promise<{ workspaceId: string }>;
+  notifyServiceReady?: (workspaceId: string) => void;
+  log?: (message: string) => void;
+}): Promise<RestartWorkspaceServiceResult> {
+  const log = deps.log ?? logWorkspaceService;
+  const endpoint = (deps.endpoint ?? workspaceEndpoint)();
+  try {
+    log('收到手动重启本地工作区服务请求');
+    const priorStatus = await (deps.requestStatus ?? requestServiceStatus)().catch(() => null);
+    const cleaned = await deps.recoverStaleEndpoint({
+      endpoint,
+      reason: 'timeout',
+      status: priorStatus,
+      log,
+    });
+    if (!cleaned) {
+      const errorMessage = '未能安全停止当前工作区服务实例，请查看服务日志后重试';
+      log(errorMessage);
+      return { ok: false, status: null, error: errorMessage };
+    }
+    const readyStatus = await deps.ensureReady();
+    const status = deps.measureStatus
+      ? await deps.measureStatus()
+      : await measureServiceStatus(async () => readyStatus);
+    const context = await deps.refreshWorkspaceContext();
+    deps.notifyServiceReady?.(context.workspaceId);
+    log('本地工作区服务重启完成');
+    return { ok: true, status };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    log(`重启本地工作区服务失败：${message}`);
+    return { ok: false, status: null, error: message };
+  }
+}
 type LocalShareSession = {
   token: string;
   workspaceId: string | null;
@@ -92,6 +304,7 @@ type LocalShareSession = {
 let themePreferenceWrite: Promise<void> = Promise.resolve();
 let appPreferencesWrite: Promise<void> = Promise.resolve();
 let shareSessionsWrite: Promise<void> = Promise.resolve();
+let recentDeliveriesWrite: Promise<void> = Promise.resolve();
 const shareWindows = new Set<BrowserWindow>();
 async function atomicWriteJson(target: string, payload: unknown): Promise<void> {
   const temporary = `${target}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
@@ -106,17 +319,20 @@ async function readUiPreferenceFile(): Promise<{ theme?: unknown; locale?: unkno
     return raw && typeof raw === 'object' ? raw : {};
   } catch { return {}; }
 }
+async function readStartupUiPreferences(): Promise<{ theme: 'system' | 'light' | 'dark'; locale: AppLocale }> {
+  const raw = await readUiPreferenceFile();
+  const parsedTheme = themePreferenceSchema.safeParse(raw.theme);
+  const parsedLocale = localePreferenceSchema.safeParse(raw.locale);
+  return {
+    theme: parsedTheme.success ? parsedTheme.data : 'system',
+    locale: parsedLocale.success ? parsedLocale.data : 'zh-CN',
+  };
+}
 async function readThemePreference(): Promise<'system' | 'light' | 'dark'> {
-  try {
-    const raw = await readUiPreferenceFile();
-    return themePreferenceSchema.parse(raw.theme);
-  } catch { return 'system'; }
+  return (await readStartupUiPreferences()).theme;
 }
 async function readLocalePreference(): Promise<AppLocale> {
-  try {
-    const raw = await readUiPreferenceFile();
-    return localePreferenceSchema.parse(raw.locale);
-  } catch { return 'zh-CN'; }
+  return (await readStartupUiPreferences()).locale;
 }
 function broadcastLocaleChanged(locale: AppLocale): void {
   if (windowRef && !windowRef.isDestroyed()) windowRef.webContents.send('d15:locale-changed', locale);
@@ -182,16 +398,12 @@ async function saveLocalePreference(value: unknown): Promise<AppLocale> {
 }
 async function readAppPreferences(): Promise<AppPreferences> {
   try {
-    return appPreferencesSchema.parse(JSON.parse(await readFile(appPreferencesPath(), 'utf8')));
+    return parseAppPreferences(JSON.parse(await readFile(appPreferencesPath(), 'utf8')));
   } catch { return { ...DEFAULT_APP_PREFERENCES, defaultViewport: { ...DEFAULT_APP_PREFERENCES.defaultViewport } }; }
 }
 async function saveAppPreferences(value: unknown): Promise<AppPreferences> {
   const current = await readAppPreferences();
-  const input = (value && typeof value === 'object' ? value : {}) as Record<string, unknown>;
-  const merged = appPreferencesSchema.parse({
-    defaultViewport: input.defaultViewport ?? current.defaultViewport,
-    defaultAIHost: input.defaultAIHost ?? current.defaultAIHost,
-  });
+  const merged = mergeAppPreferences(current, value);
   appPreferencesWrite = appPreferencesWrite.catch(() => undefined).then(() => atomicWriteJson(appPreferencesPath(), merged));
   await appPreferencesWrite;
   return merged;
@@ -208,6 +420,489 @@ async function writeShareSessions(sessions: Record<string, LocalShareSession>): 
   shareSessionsWrite = shareSessionsWrite.catch(() => undefined).then(() => atomicWriteJson(shareSessionsPath(), pruned));
   await shareSessionsWrite;
 }
+
+export type GlobalProjectSummary = {
+  workspaceId: string;
+  projectId: string;
+  projectName: string;
+  name: string;
+  projectPath: string;
+  directory: string;
+  state: RegisteredWorkspace['state'];
+  lastOpenedAt: string | null;
+};
+
+export type GlobalIssueItem = ReviewIssue & {
+  workspaceId: string;
+  projectName: string;
+  projectPath: string;
+};
+
+export type GlobalIssuesResult = {
+  projects: GlobalProjectSummary[];
+  items: GlobalIssueItem[];
+  serviceError?: string;
+};
+
+export type GlobalFlowItem = RecordedFlow & {
+  workspaceId: string;
+  projectName: string;
+  projectPath: string;
+  lastRunStatus: ReplayRun['status'] | null;
+  lastRunAt: string | null;
+  lastRunId: string | null;
+  runCount: number;
+};
+
+export type GlobalReplayRunItem = ReplayRun & {
+  workspaceId: string;
+  projectName: string;
+  projectPath: string;
+};
+
+export type GlobalFlowsResult = {
+  projects: GlobalProjectSummary[];
+  flows: GlobalFlowItem[];
+  runs: GlobalReplayRunItem[];
+  serviceError?: string;
+};
+
+export type GlobalDeliveryLastExport = {
+  kind: 'prototype' | 'review' | 'backup';
+  fileName: string;
+  archivePath: string;
+  revisionId: string | null;
+  platform: string | null;
+  exportedAt: string;
+};
+
+export type GlobalDeliveryIssueStats = {
+  total: number;
+  draft: number;
+  ai: number;
+  readyForReview: number;
+  passed: number;
+  open: number;
+};
+
+export type GlobalDeliveryItem = {
+  workspaceId: string;
+  projectId: string;
+  projectName: string;
+  projectPath: string;
+  state: RegisteredWorkspace['state'];
+  lastOpenedAt: string | null;
+  pageCount: number;
+  latestRevisionId: string | null;
+  latestRevisionCreatedAt: string | null;
+  revisionCount: number;
+  baselineRevisionId: string | null;
+  issues: GlobalDeliveryIssueStats;
+  flowsTotal: number;
+  lastExport: GlobalDeliveryLastExport | null;
+  activeShareCount: number;
+  updatedAt: string | null;
+  readError?: string;
+};
+
+export type GlobalDeliveriesResult = {
+  projects: GlobalProjectSummary[];
+  items: GlobalDeliveryItem[];
+  serviceError?: string;
+};
+
+export type GlobalViewsAggregationDeps = {
+  listWorkspaces: () => Promise<RegisteredWorkspace[]>;
+  readRecentProject: (workspaceId: string) => Promise<{ name: string; lastOpenedAt: string } | null>;
+  listReviewIssues: (workspaceId: string, status: ReviewStatus | null, offset: number) => Promise<ReviewIssuePage>;
+  listRecordedFlows: (workspaceId: string, offset: number) => Promise<RecordedFlowPage>;
+  listReplayRuns: (workspaceId: string, flowId: string | null, offset: number) => Promise<ReplayRunPage>;
+  requestRevisionHistory: (workspaceId: string, offset: number) => Promise<RevisionHistory>;
+  requestProjectIndex: (workspaceId: string) => Promise<ProjectIndex>;
+  readRecentDeliveries: () => Promise<Record<string, GlobalDeliveryLastExport>>;
+  readShareSessions: () => Promise<Record<string, LocalShareSession>>;
+  log?: (message: string) => void;
+  now?: () => number;
+};
+
+const MAX_GLOBAL_AGGREGATION_PAGES = 100;
+const recentDeliverySchema = z.object({
+  kind: z.enum(['prototype', 'review', 'backup']),
+  fileName: z.string().min(1),
+  archivePath: z.string().min(1),
+  revisionId: z.string().nullable(),
+  platform: z.string().nullable(),
+  exportedAt: z.string().min(1),
+});
+
+async function readRecentDeliveries(): Promise<Record<string, GlobalDeliveryLastExport>> {
+  try {
+    const raw = JSON.parse(await readFile(recentDeliveriesPath(), 'utf8')) as Record<string, unknown>;
+    if (!raw || typeof raw !== 'object') return {};
+    const valid: Record<string, GlobalDeliveryLastExport> = {};
+    for (const [workspaceId, entry] of Object.entries(raw)) {
+      const parsed = recentDeliverySchema.safeParse(entry);
+      if (parsed.success) valid[workspaceId] = parsed.data;
+    }
+    return valid;
+  } catch {
+    return {};
+  }
+}
+
+async function recordRecentDelivery(workspaceId: string, entry: GlobalDeliveryLastExport): Promise<void> {
+  recentDeliveriesWrite = recentDeliveriesWrite.catch(() => undefined).then(async () => {
+    const existing = await readRecentDeliveries();
+    existing[workspaceId] = entry;
+    await atomicWriteJson(recentDeliveriesPath(), existing);
+  });
+  await recentDeliveriesWrite;
+}
+
+function parseOptionalWorkspaceFilter(rawOptions: unknown): string | null {
+  if (rawOptions === undefined || rawOptions === null) return null;
+  if (typeof rawOptions !== 'object' || Array.isArray(rawOptions)) throw new Error('全局查询筛选参数无效');
+  const rawWorkspaceId = (rawOptions as Record<string, unknown>).workspaceId;
+  if (rawWorkspaceId === undefined || rawWorkspaceId === null || rawWorkspaceId === '') return null;
+  if (typeof rawWorkspaceId !== 'string' || !idSchema.safeParse(rawWorkspaceId).success) {
+    throw new Error('工作区筛选标识无效');
+  }
+  return rawWorkspaceId;
+}
+
+function parseOptionalIssueStatusFilter(rawOptions: unknown): ReviewStatus | null {
+  if (rawOptions === undefined || rawOptions === null) return null;
+  if (typeof rawOptions !== 'object' || Array.isArray(rawOptions)) throw new Error('全局查询筛选参数无效');
+  const rawStatus = (rawOptions as Record<string, unknown>).status;
+  if (rawStatus === undefined || rawStatus === null || rawStatus === '') return null;
+  const parsed = reviewStatusSchema.safeParse(rawStatus);
+  if (!parsed.success) throw new Error('问题状态筛选无效');
+  return parsed.data;
+}
+
+function compareIsoDesc(left: string | null | undefined, right: string | null | undefined): number {
+  const leftMs = left ? Date.parse(left) : Number.NEGATIVE_INFINITY;
+  const rightMs = right ? Date.parse(right) : Number.NEGATIVE_INFINITY;
+  const normLeft = Number.isFinite(leftMs) ? leftMs : Number.NEGATIVE_INFINITY;
+  const normRight = Number.isFinite(rightMs) ? rightMs : Number.NEGATIVE_INFINITY;
+  if (normRight !== normLeft) return normRight - normLeft;
+  return (right ?? '').localeCompare(left ?? '');
+}
+
+function latestIsoTimestamp(values: Array<string | null | undefined>): string | null {
+  let best: string | null = null;
+  let bestMs = Number.NEGATIVE_INFINITY;
+  for (const value of values) {
+    if (!value) continue;
+    const ms = Date.parse(value);
+    if (Number.isFinite(ms) && ms > bestMs) {
+      bestMs = ms;
+      best = value;
+    }
+  }
+  return best;
+}
+
+async function collectAllPages<T>(
+  fetchPage: (offset: number) => Promise<{ items: T[]; nextOffset: number | null }>,
+): Promise<T[]> {
+  const collected: T[] = [];
+  let offset: number | null = 0;
+  for (let pageIndex = 0; pageIndex < MAX_GLOBAL_AGGREGATION_PAGES && offset !== null; pageIndex += 1) {
+    const page = await fetchPage(offset);
+    collected.push(...(page.items ?? []));
+    const next = page.nextOffset;
+    if (next === null || next === undefined || next <= offset) break;
+    offset = next;
+  }
+  return collected;
+}
+
+async function collectActiveGlobalProjects(
+  deps: Pick<GlobalViewsAggregationDeps, 'listWorkspaces' | 'readRecentProject'>,
+): Promise<GlobalProjectSummary[]> {
+  const entries = await deps.listWorkspaces();
+  const activeEntries = entries.filter((entry) => entry.lifecycle === undefined || entry.lifecycle === 'active');
+  const summaries = await Promise.all(activeEntries.map(async (entry): Promise<GlobalProjectSummary> => {
+    const recent = await deps.readRecentProject(entry.workspaceId).catch(() => null);
+    const projectName = entry.name?.trim() || recent?.name?.trim() || entry.projectId;
+    return {
+      workspaceId: entry.workspaceId,
+      projectId: entry.projectId,
+      projectName,
+      name: projectName,
+      projectPath: entry.directory,
+      directory: entry.directory,
+      state: entry.state,
+      lastOpenedAt: recent?.lastOpenedAt ?? null,
+    };
+  }));
+  return summaries.sort((left, right) => {
+    const openedCmp = compareIsoDesc(left.lastOpenedAt, right.lastOpenedAt);
+    if (openedCmp !== 0) return openedCmp;
+    return left.projectName.localeCompare(right.projectName) || left.workspaceId.localeCompare(right.workspaceId);
+  });
+}
+
+export async function aggregateGlobalIssues(
+  deps: Pick<GlobalViewsAggregationDeps, 'listWorkspaces' | 'readRecentProject' | 'listReviewIssues' | 'log'>,
+  rawOptions: unknown = {},
+): Promise<GlobalIssuesResult> {
+  const workspaceFilter = parseOptionalWorkspaceFilter(rawOptions);
+  const statusFilter = parseOptionalIssueStatusFilter(rawOptions);
+  let projects: GlobalProjectSummary[];
+  try {
+    projects = await collectActiveGlobalProjects(deps);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    deps.log?.(`读取全局问题看板失败：${message}`);
+    return { projects: [], items: [], serviceError: message || '工作区服务暂时不可用' };
+  }
+  const targets = workspaceFilter
+    ? projects.filter((project) => project.workspaceId === workspaceFilter)
+    : projects;
+  const perProject = await Promise.all(targets.map(async (project): Promise<GlobalIssueItem[]> => {
+    try {
+      const issues = await collectAllPages((offset) => deps.listReviewIssues(project.workspaceId, statusFilter, offset));
+      return issues.map((issue) => ({
+        ...issue,
+        workspaceId: project.workspaceId,
+        projectName: project.projectName,
+        projectPath: project.projectPath,
+      }));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      deps.log?.(`读取项目 ${project.workspaceId} 问题列表失败：${message}`);
+      return [];
+    }
+  }));
+  const items = perProject
+    .flat()
+    .sort((left, right) => compareIsoDesc(left.updatedAt, right.updatedAt) || left.reviewId.localeCompare(right.reviewId));
+  return { projects, items };
+}
+
+export async function aggregateGlobalFlows(
+  deps: Pick<GlobalViewsAggregationDeps, 'listWorkspaces' | 'readRecentProject' | 'listRecordedFlows' | 'listReplayRuns' | 'log'>,
+  rawOptions: unknown = {},
+): Promise<GlobalFlowsResult> {
+  const workspaceFilter = parseOptionalWorkspaceFilter(rawOptions);
+  let projects: GlobalProjectSummary[];
+  try {
+    projects = await collectActiveGlobalProjects(deps);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    deps.log?.(`读取全局流程汇总失败：${message}`);
+    return { projects: [], flows: [], runs: [], serviceError: message || '工作区服务暂时不可用' };
+  }
+  const targets = workspaceFilter
+    ? projects.filter((project) => project.workspaceId === workspaceFilter)
+    : projects;
+  const perProject = await Promise.all(targets.map(async (project): Promise<{ flows: GlobalFlowItem[]; runs: GlobalReplayRunItem[] }> => {
+    try {
+      const [rawFlows, rawRuns] = await Promise.all([
+        collectAllPages((offset) => deps.listRecordedFlows(project.workspaceId, offset)),
+        collectAllPages((offset) => deps.listReplayRuns(project.workspaceId, null, offset)).catch((error) => {
+          const message = error instanceof Error ? error.message : String(error);
+          deps.log?.(`读取项目 ${project.workspaceId} 回放历史失败：${message}`);
+          return [] as ReplayRun[];
+        }),
+      ]);
+      const runs: GlobalReplayRunItem[] = rawRuns
+        .map((run) => ({
+          ...run,
+          workspaceId: project.workspaceId,
+          projectName: project.projectName,
+          projectPath: project.projectPath,
+        }))
+        .sort((left, right) => compareIsoDesc(left.updatedAt || left.startedAt, right.updatedAt || right.startedAt));
+      const runsByFlowId = new Map<string, GlobalReplayRunItem[]>();
+      for (const run of runs) {
+        const flowId = run.flow?.flowId;
+        if (!flowId) continue;
+        const bucket = runsByFlowId.get(flowId);
+        if (bucket) bucket.push(run);
+        else runsByFlowId.set(flowId, [run]);
+      }
+      const flows: GlobalFlowItem[] = rawFlows.map((flow) => {
+        const flowRuns = runsByFlowId.get(flow.flowId) ?? [];
+        const latestRun = flowRuns[0] ?? null;
+        return {
+          ...flow,
+          workspaceId: project.workspaceId,
+          projectName: project.projectName,
+          projectPath: project.projectPath,
+          lastRunStatus: latestRun?.status ?? null,
+          lastRunAt: latestRun ? (latestRun.updatedAt || latestRun.startedAt) : null,
+          lastRunId: latestRun?.runId ?? null,
+          runCount: flowRuns.length,
+        };
+      });
+      return { flows, runs };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      deps.log?.(`读取项目 ${project.workspaceId} 流程列表失败：${message}`);
+      return { flows: [], runs: [] };
+    }
+  }));
+  const flows = perProject
+    .flatMap((entry) => entry.flows)
+    .sort((left, right) => compareIsoDesc(left.updatedAt, right.updatedAt) || left.flowId.localeCompare(right.flowId));
+  const runs = perProject
+    .flatMap((entry) => entry.runs)
+    .sort((left, right) => compareIsoDesc(left.updatedAt || left.startedAt, right.updatedAt || right.startedAt) || left.runId.localeCompare(right.runId));
+  return { projects, flows, runs };
+}
+
+export async function aggregateGlobalDeliveries(
+  deps: Pick<
+    GlobalViewsAggregationDeps,
+    'listWorkspaces' | 'readRecentProject' | 'listReviewIssues' | 'listRecordedFlows' | 'requestRevisionHistory' | 'requestProjectIndex' | 'readRecentDeliveries' | 'readShareSessions' | 'log' | 'now'
+  >,
+  rawOptions: unknown = {},
+): Promise<GlobalDeliveriesResult> {
+  const workspaceFilter = parseOptionalWorkspaceFilter(rawOptions);
+  let projects: GlobalProjectSummary[];
+  try {
+    projects = await collectActiveGlobalProjects(deps);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    deps.log?.(`读取全局交付总览失败：${message}`);
+    return { projects: [], items: [], serviceError: message || '工作区服务暂时不可用' };
+  }
+  const [recentDeliveries, shareSessions] = await Promise.all([
+    deps.readRecentDeliveries().catch(() => ({} as Record<string, GlobalDeliveryLastExport>)),
+    deps.readShareSessions().catch(() => ({} as Record<string, LocalShareSession>)),
+  ]);
+  const nowMs = deps.now ? deps.now() : Date.now();
+  const targets = workspaceFilter
+    ? projects.filter((project) => project.workspaceId === workspaceFilter)
+    : projects;
+  const items = await Promise.all(targets.map(async (project): Promise<GlobalDeliveryItem> => {
+    const errors: string[] = [];
+    const [revisionRes, issuesRes, flowsRes, indexRes] = await Promise.allSettled([
+      (async () => {
+        let offset: number | null = 0;
+        let latestRevisionId: string | null = null;
+        let latestRevisionCreatedAt: string | null = null;
+        let baselineRevisionId: string | null = null;
+        let revisionCount = 0;
+        for (let pageIndex = 0; pageIndex < MAX_GLOBAL_AGGREGATION_PAGES && offset !== null; pageIndex += 1) {
+          const history = await deps.requestRevisionHistory(project.workspaceId, offset);
+          if (pageIndex === 0) {
+            latestRevisionId = history.latestRevisionId ?? history.revisions[0]?.revisionId ?? null;
+            baselineRevisionId = history.baseline?.revisionId ?? null;
+          }
+          revisionCount += history.revisions.length;
+          if (latestRevisionId && !latestRevisionCreatedAt) {
+            const matched = history.revisions.find((rev) => rev.revisionId === latestRevisionId);
+            if (matched) latestRevisionCreatedAt = matched.createdAt;
+          }
+          if (!latestRevisionCreatedAt && pageIndex === 0 && history.revisions[0]) {
+            latestRevisionCreatedAt = history.revisions[0].createdAt;
+          }
+          const next = history.nextOffset;
+          if (next === null || next === undefined || next <= offset) break;
+          offset = next;
+        }
+        return { latestRevisionId, latestRevisionCreatedAt, revisionCount, baselineRevisionId };
+      })(),
+      collectAllPages((offset) => deps.listReviewIssues(project.workspaceId, null, offset)),
+      collectAllPages((offset) => deps.listRecordedFlows(project.workspaceId, offset)),
+      deps.requestProjectIndex(project.workspaceId),
+    ]);
+
+    const revisionSummary = revisionRes.status === 'fulfilled'
+      ? revisionRes.value
+      : (errors.push(`修订历史读取失败：${revisionRes.reason instanceof Error ? revisionRes.reason.message : String(revisionRes.reason)}`),
+        { latestRevisionId: null, latestRevisionCreatedAt: null, revisionCount: 0, baselineRevisionId: null });
+
+    const issueList = issuesRes.status === 'fulfilled'
+      ? issuesRes.value
+      : (errors.push(`问题统计读取失败：${issuesRes.reason instanceof Error ? issuesRes.reason.message : String(issuesRes.reason)}`),
+        [] as ReviewIssue[]);
+
+    const flowList = flowsRes.status === 'fulfilled'
+      ? flowsRes.value
+      : (errors.push(`流程统计读取失败：${flowsRes.reason instanceof Error ? flowsRes.reason.message : String(flowsRes.reason)}`),
+        [] as RecordedFlow[]);
+
+    const pageCount = indexRes.status === 'fulfilled'
+      ? (indexRes.value.pages?.filter((page) => page.status === 'present').length ?? indexRes.value.pages?.length ?? 0)
+      : 0;
+
+    let draft = 0;
+    let ai = 0;
+    let readyForReview = 0;
+    let passed = 0;
+    let latestIssueUpdatedAt: string | null = null;
+    for (const issue of issueList) {
+      if (['draft', 'returned', 'needsRelocation', 'continuable'].includes(issue.status)) draft += 1;
+      else if (['unclaimed', 'processing', 'waitingRevision'].includes(issue.status)) ai += 1;
+      else if (issue.status === 'readyForReview') readyForReview += 1;
+      else if (issue.status === 'passed') passed += 1;
+      latestIssueUpdatedAt = latestIsoTimestamp([latestIssueUpdatedAt, issue.updatedAt]);
+    }
+    const total = issueList.length;
+    const open = total - passed;
+
+    const lastExport = recentDeliveries[project.workspaceId] ?? null;
+    const activeShareCount = Object.values(shareSessions).filter(
+      (session) => session.workspaceId === project.workspaceId && !session.revoked && session.expiresAt > nowMs,
+    ).length;
+    const updatedAt = latestIsoTimestamp([
+      project.lastOpenedAt,
+      revisionSummary.latestRevisionCreatedAt,
+      latestIssueUpdatedAt,
+      lastExport?.exportedAt,
+    ]);
+    if (errors.length > 0) {
+      deps.log?.(`读取项目 ${project.workspaceId} 交付概览部分失败：${errors.join('；')}`);
+    }
+    return {
+      workspaceId: project.workspaceId,
+      projectId: project.projectId,
+      projectName: project.projectName,
+      projectPath: project.projectPath,
+      state: project.state,
+      lastOpenedAt: project.lastOpenedAt,
+      pageCount,
+      latestRevisionId: revisionSummary.latestRevisionId,
+      latestRevisionCreatedAt: revisionSummary.latestRevisionCreatedAt,
+      revisionCount: revisionSummary.revisionCount,
+      baselineRevisionId: revisionSummary.baselineRevisionId,
+      issues: { total, draft, ai, readyForReview, passed, open },
+      flowsTotal: flowList.length,
+      lastExport,
+      activeShareCount,
+      updatedAt,
+      ...(errors.length > 0 ? { readError: errors.join('；') } : {}),
+    };
+  }));
+  items.sort((left, right) => {
+    const updatedCmp = compareIsoDesc(left.updatedAt, right.updatedAt);
+    if (updatedCmp !== 0) return updatedCmp;
+    const openedCmp = compareIsoDesc(left.lastOpenedAt, right.lastOpenedAt);
+    if (openedCmp !== 0) return openedCmp;
+    return left.projectName.localeCompare(right.projectName) || left.workspaceId.localeCompare(right.workspaceId);
+  });
+  return { projects, items };
+}
+
+function buildGlobalViewsDeps(): GlobalViewsAggregationDeps {
+  return {
+    listWorkspaces: () => listProjectWorkspaces(),
+    readRecentProject: (workspaceId) => readRecentProject(recentDirectory(), workspaceId),
+    listReviewIssues: (workspaceId, status, offset) => listReviewIssues(workspaceId, status, offset),
+    listRecordedFlows: (workspaceId, offset) => listRecordedFlows(workspaceId, offset),
+    listReplayRuns: (workspaceId, flowId, offset) => listReplayRuns(workspaceId, flowId, offset),
+    requestRevisionHistory: (workspaceId, offset) => requestRevisionHistory(workspaceId, offset),
+    requestProjectIndex: (workspaceId) => requestProjectIndex(workspaceId),
+    readRecentDeliveries: () => readRecentDeliveries(),
+    readShareSessions: () => readShareSessions(),
+    log: logWorkspaceService,
+  };
+}
 let serviceLogQueue: Promise<void> = Promise.resolve();
 function logWorkspaceService(message: string): void {
   const line = `${new Date().toISOString()} ${message.replace(/[\r\n\u0000]/g, ' ').slice(0, 700)}\n`;
@@ -219,7 +914,7 @@ function logWorkspaceService(message: string): void {
     await appendFile(target, line, { encoding: 'utf8' });
   }).catch(() => undefined);
 }
-function startWorkspaceServiceProcess(): void {
+function startWorkspaceServiceProcess(): StartedServiceHandle {
   const entry = path.join(appRoot, 'dist', 'workspace-service', 'main.js');
   if (!existsSync(entry)) throw new Error('随应用提供的工作区服务入口缺失');
   const endpoint = workspaceEndpoint();
@@ -230,14 +925,47 @@ function startWorkspaceServiceProcess(): void {
     stdio: 'ignore',
     windowsHide: true,
   });
+  const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null; error?: Error }>((resolve) => {
+    let settled = false;
+    const finish = (payload: { code: number | null; signal: NodeJS.Signals | null; error?: Error }) => {
+      if (settled) return;
+      settled = true;
+      resolve(payload);
+    };
+    child.once('error', error => {
+      logWorkspaceService(`工作区服务进程启动失败：${error.message}`);
+      finish({ code: null, signal: null, error });
+    });
+    child.once('exit', (code, signal) => {
+      logWorkspaceService(`工作区服务进程已退出 code=${String(code)} signal=${String(signal)}`);
+      finish({ code, signal });
+    });
+  });
   child.once('spawn', () => logWorkspaceService('已启动独立工作区服务进程'));
-  child.once('error', error => logWorkspaceService(`工作区服务进程启动失败：${error.message}`));
-  child.once('exit', (code, signal) => logWorkspaceService(`工作区服务进程已退出 code=${String(code)} signal=${String(signal)}`));
   child.unref();
+  return { exited };
 }
 async function ensureWorkspaceServiceReady(): Promise<WorkspaceServiceStatus> {
-  const result = await ensureWorkspaceService({ requestStatus: requestServiceStatus, startService: startWorkspaceServiceProcess, timeoutMs: 10000, retryMs: 100 });
-  logWorkspaceService(result.startedByThisProcess ? '工作区服务握手成功（本进程启动）' : '工作区服务握手成功（复用已运行实例）');
+  const endpoint = workspaceEndpoint();
+  const result = await ensureWorkspaceService({
+    requestStatus: requestServiceStatus,
+    startService: startWorkspaceServiceProcess,
+    recoverStaleService: async (context) => await recoverStaleWorkspaceServiceEndpoint({
+      endpoint,
+      reason: context.reason,
+      status: context.status,
+      log: logWorkspaceService,
+    }),
+    timeoutMs: 10000,
+    retryMs: 100,
+  });
+  logWorkspaceService(
+    result.recoveredStale
+      ? '工作区服务握手成功（已接管重启无响应或过旧实例）'
+      : result.startedByThisProcess
+        ? '工作区服务握手成功（本进程启动）'
+        : '工作区服务握手成功（复用已运行实例）',
+  );
   return result.status;
 }
 const ownedSessions: Preview[] = [];
@@ -251,7 +979,7 @@ let workspace: OfflineWorkspaceContext;
 let startupConnectionError: string | null = null;
 const d03Check = process.argv.includes('--d03-check');
 const d03Directories = process.argv.filter((argument) => argument.startsWith('--d03-test-directory=')).map((argument) => path.resolve(argument.slice('--d03-test-directory='.length)));
-let pendingD03Selection: { token: string; directory: string } | null = null;
+let pendingD03Selection: { token: string; directory: string; suggestedParent?: { token: string; directory: string } | null } | null = null;
 let projectPanelVisible = false;
 let revisionPreviewSession: { workspaceId: string; sessionId: string } | null = null;
 let revisionPreviewGeneration = 0;
@@ -265,7 +993,12 @@ let workspaceGeneration = 0;
 let closingWindow = false;
 let ipcRegistered = false;
 let initialStartupComplete = false;
+let activeStartupBootstrap: Promise<void> | null = null;
+let restartServiceInFlight: Promise<RestartWorkspaceServiceResult> | null = null;
 let creatingWindow: Promise<void> | null = null;
+async function waitForStartupBootstrap(): Promise<void> {
+  if (activeStartupBootstrap) await activeStartupBootstrap.catch(() => undefined);
+}
 const transferExportRequests = new TransferRequestCache();
 const exportedArchivePaths = new Set<string>();
 const inspectedTransfers = new Map<string, { owner?: string; sourceWorkspaceId: string; generation: number; archivePath: string }>();
@@ -289,6 +1022,8 @@ let workbenchPanY = 0;
 let workbenchHandMode = false;
 let panDragAnchor: { cursorX: number; cursorY: number; panX: number; panY: number } | null = null;
 let currentEmulationScale = 1;
+let currentCropOffsetX = 0;
+let currentCropOffsetY = 0;
 let lastPublishedViewportKey = '';
 function publishViewportState(force = false): void {
   if (!windowRef || windowRef.isDestroyed()) return;
@@ -303,7 +1038,36 @@ function configureCanvasInputView(): void {
   mainView.webContents.send('d06:configure-canvas', {
     handMode: activeHandMode,
     presentMode: productSurface === 'present',
+    cropOffsetX: currentCropOffsetX,
+    cropOffsetY: currentCropOffsetY,
   });
+}
+function applyClampedMainViewBounds(
+  clip: View | null,
+  stageBounds: Electron.Rectangle,
+  visibleBounds: { x: number; y: number; width: number; height: number },
+  cropOffsetX: number,
+  cropOffsetY: number,
+): boolean {
+  currentCropOffsetX = cropOffsetX;
+  currentCropOffsetY = cropOffsetY;
+  const hasVisibleArea = visibleBounds.width > 0 && visibleBounds.height > 0;
+  if (!hasVisibleArea) {
+    mainView.setVisible(false);
+    configureCanvasInputView();
+    return false;
+  }
+  const physRect = clip
+    ? visibleBounds
+    : {
+      x: stageBounds.x + visibleBounds.x,
+      y: stageBounds.y + visibleBounds.y,
+      width: visibleBounds.width,
+      height: visibleBounds.height,
+    };
+  mainView.setBounds(physRect);
+  configureCanvasInputView();
+  return true;
 }
 function ensureCanvasClipView(): View | null {
   if (!windowRef || windowRef.isDestroyed()) return null;
@@ -331,11 +1095,13 @@ function resetCanvasTransform(clearHandMode = false): void {
   workbenchZoomScale = null;
   workbenchPanX = 0;
   workbenchPanY = 0;
+  currentCropOffsetX = 0;
+  currentCropOffsetY = 0;
   panDragAnchor = null;
   if (clearHandMode) {
     workbenchHandMode = false;
-    configureCanvasInputView();
   }
+  configureCanvasInputView();
 }
 function initializeWorkspaceViewport(settings: WorkspaceSettings, fallbackViewport?: ViewportPreference): void {
   resetCanvasTransform(true);
@@ -731,7 +1497,7 @@ function setBounds(): void {
     const scale = computeFitScale(bounds.width, bounds.height, targetW, targetH, 1.5);
     const layout = computeCanvasLayout(bounds, targetW, targetH, scale, 0, 0);
     currentEmulationScale = layout.emulationScale;
-    mainView.setBounds(clip ? layout.viewBounds : { x: bounds.x + layout.viewBounds.x, y: bounds.y + layout.viewBounds.y, width: layout.viewBounds.width, height: layout.viewBounds.height });
+    const visible = applyClampedMainViewBounds(clip, bounds, layout.visibleBounds, layout.cropOffsetX, layout.cropOffsetY);
     viewportState = {
       mode: 'desktop',
       width: targetW,
@@ -748,7 +1514,7 @@ function setBounds(): void {
     };
     void queueViewport(mainView, layout, false, viewportState).catch(reportViewportFailure);
     clip?.setVisible(true);
-    mainView.setVisible(true);
+    mainView.setVisible(visible);
     publishViewportState();
     return;
   }
@@ -765,7 +1531,7 @@ function setBounds(): void {
     workbenchPanX = layout.panX;
     workbenchPanY = layout.panY;
     currentEmulationScale = layout.emulationScale;
-    mainView.setBounds(clip ? layout.viewBounds : { x: bounds.x + layout.viewBounds.x, y: bounds.y + layout.viewBounds.y, width: layout.viewBounds.width, height: layout.viewBounds.height });
+    const visible = applyClampedMainViewBounds(clip, bounds, layout.visibleBounds, layout.cropOffsetX, layout.cropOffsetY);
     viewportState = {
       mode: effectiveMode,
       width: targetW,
@@ -782,10 +1548,11 @@ function setBounds(): void {
     };
     void queueViewport(mainView, layout, false, viewportState).catch(reportViewportFailure);
     clip?.setVisible(true);
-    mainView.setVisible(true);
+    mainView.setVisible(visible);
     publishViewportState();
     return;
   }
+  let viewVisible = true;
   if (viewportPreference.mode === 'responsive') {
     const customZoom = workbenchZoomScale !== null ? clampCanvasScale(workbenchZoomScale) : null;
     if (customZoom === null) {
@@ -796,6 +1563,9 @@ function setBounds(): void {
       const layout: CanvasLayout = {
         clipBounds: bounds,
         viewBounds: relRect,
+        visibleBounds: relRect,
+        cropOffsetX: 0,
+        cropOffsetY: 0,
         renderMode: 'emulation',
         viewportWidth: bounds.width,
         viewportHeight: bounds.height,
@@ -805,7 +1575,7 @@ function setBounds(): void {
         panX: 0,
         panY: 0,
       };
-      mainView.setBounds(clip ? relRect : bounds);
+      viewVisible = applyClampedMainViewBounds(clip, bounds, relRect, 0, 0);
       viewportState = {
         mode: 'responsive',
         width: bounds.width,
@@ -826,7 +1596,7 @@ function setBounds(): void {
       workbenchPanX = layout.panX;
       workbenchPanY = layout.panY;
       currentEmulationScale = layout.emulationScale;
-      mainView.setBounds(clip ? layout.viewBounds : { x: bounds.x + layout.viewBounds.x, y: bounds.y + layout.viewBounds.y, width: layout.viewBounds.width, height: layout.viewBounds.height });
+      viewVisible = applyClampedMainViewBounds(clip, bounds, layout.visibleBounds, layout.cropOffsetX, layout.cropOffsetY);
       viewportState = {
         mode: 'responsive',
         width: bounds.width,
@@ -852,7 +1622,7 @@ function setBounds(): void {
     workbenchPanX = layout.panX;
     workbenchPanY = layout.panY;
     currentEmulationScale = layout.emulationScale;
-    mainView.setBounds(clip ? layout.viewBounds : { x: bounds.x + layout.viewBounds.x, y: bounds.y + layout.viewBounds.y, width: layout.viewBounds.width, height: layout.viewBounds.height });
+    viewVisible = applyClampedMainViewBounds(clip, bounds, layout.visibleBounds, layout.cropOffsetX, layout.cropOffsetY);
     viewportState = {
       mode: viewportPreference.mode,
       width,
@@ -870,7 +1640,7 @@ function setBounds(): void {
     void queueViewport(mainView, layout, false, viewportState).catch((error) => reportViewportFailure(error));
   }
   clip?.setVisible(true);
-  mainView.setVisible(true);
+  mainView.setVisible(viewVisible);
   publishViewportState();
 }
 function queueViewport(view: WebContentsView, layout: CanvasLayout, responsiveNative: boolean, state: ViewportState): Promise<void> {
@@ -1117,6 +1887,9 @@ function installPreviewStateListeners(view: WebContentsView): void {
   view.webContents.on('did-stop-loading', () => { if (mainView === view) publishPreviewLoading(false); });
   view.webContents.on('did-navigate', (_event, url) => { if (mainView === view) { clearPreviewRecoveryForView(view); rememberPreviewLocation(view, url); syncPreviewState(); recordMainNavigation(view); } });
   view.webContents.on('did-navigate-in-page', (_event, url, isMainFrame) => { if (isMainFrame && mainView === view) { clearPreviewRecoveryForView(view); rememberPreviewLocation(view, url); syncPreviewState(); recordMainNavigation(view); } });
+  view.webContents.on('dom-ready', () => {
+    if (mainView === view) configureCanvasInputView();
+  });
   view.webContents.on('did-finish-load', () => {
     if (mainView === view) {
       publishPreviewLoading(false);
@@ -1160,9 +1933,11 @@ async function beginReviewCapture(mode:'annotate'|'quick'|'relocate', restoreFoc
   const state=stateForCurrentPage(); if (!state) throw new Error('当前页面不属于活动预览');
   const url=view.webContents.getURL(), frame=view.webContents.mainFrame, bounds=view.getBounds();
   if (bounds.width <= 0 || bounds.height <= 0) throw new Error('预览画布尺寸尚未准备好，请稍后重试');
-  const samplePromise=(view.webContents.executeJavaScriptInIsolatedWorld(999,[{code:reviewCandidateScript}],true) as Promise<{width:number;height:number;scale:number;scrollX:number;scrollY:number;candidates:ReviewCandidate[]}>).catch(() => ({ width: Math.max(1, viewportState.width || 1440), height: Math.max(1, viewportState.height || 900), scale: viewportState.displayScale || 1, scrollX: 0, scrollY: 0, candidates: [] }));
-  const imagePromise=captureVisiblePage(view);
-  const [sample,image]=await Promise.all([samplePromise,imagePromise]);
+  const [sample,image]=await withUncroppedCanvas(view, () => {
+    const samplePromise=(view.webContents.executeJavaScriptInIsolatedWorld(999,[{code:reviewCandidateScript}],true) as Promise<{width:number;height:number;scale:number;scrollX:number;scrollY:number;candidates:ReviewCandidate[]}>).catch(() => ({ width: Math.max(1, viewportState.width || 1440), height: Math.max(1, viewportState.height || 900), scale: viewportState.displayScale || 1, scrollX: 0, scrollY: 0, candidates: [] }));
+    const imagePromise=captureVisiblePage(view, true);
+    return Promise.all([samplePromise,imagePromise]);
+  });
   if (mainView!==view || view.webContents.isDestroyed() || !view.getVisible() || view.webContents.getURL()!==url || activePreview?.workspaceId!==workspaceId || workspace.kind!=='workspace'||workspace.workspaceId!==workspaceId || view.webContents.mainFrame!==frame) throw new Error('取证期间画布或页面发生变化，请重试');
   const encoded=encodeCapturePng(image,{overflowMessage:'截图超过 8 MiB'});
   const png=encoded.png,dimensions=pngDimensions(png),pixelWidth=dimensions.width,pixelHeight=dimensions.height,snapState=stateForCurrentPage(); if (!snapState || snapState.pagePath!==state.pagePath) throw new Error('取证期间页面已变化，请重试');
@@ -1195,7 +1970,26 @@ function disposeView(view: WebContentsView): void {
   if (view.webContents.debugger.isAttached()) { try { view.webContents.debugger.detach(); } catch { /* 视图关闭时忽略已断开的调试会话 */ } }
   if (!view.webContents.isDestroyed()) view.webContents.close();
 }
-async function captureVisiblePage(view: WebContentsView) {
+async function withUncroppedCanvas<T>(view: WebContentsView, fn: () => Promise<T>): Promise<T> {
+  if (!(currentCropOffsetX > 0 || currentCropOffsetY > 0) || view !== mainView || view.webContents.isDestroyed()) {
+    return fn();
+  }
+  try {
+    await view.webContents.executeJavaScript(
+      `(() => { document.getElementById('__stonemark_canvas_crop_style')?.remove(); return new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true)))); })()`,
+      true,
+    ).catch(() => undefined);
+    return await fn();
+  } finally {
+    if (view === mainView && !view.webContents.isDestroyed()) {
+      configureCanvasInputView();
+    }
+  }
+}
+async function captureVisiblePage(view: WebContentsView, alreadyUncropped = false): Promise<Electron.NativeImage> {
+  if (!alreadyUncropped) {
+    return withUncroppedCanvas(view, () => captureVisiblePage(view, true));
+  }
   let lastError: unknown;
   for (let attempt = 0; attempt < 4; attempt += 1) {
     await new Promise((resolve) => setTimeout(resolve, 120));
@@ -1868,12 +2662,21 @@ function registerIpc(): void {
     const owner = requireWorkspaceId(workspace.workspaceId);
     if (workspace.kind !== 'workspace') throw new Error('原型导出需要已登记的真实工作区');
     const generation = workspaceGeneration;
-    const settings = await loadWorkspaceSettingsForOwner(owner, generation);
+    const [settings, appPrefs] = await Promise.all([
+      loadWorkspaceSettingsForOwner(owner, generation),
+      readAppPreferences(),
+    ]);
     assertD14Owner(owner, generation, '读取原型网络策略');
+    const defaultPath = await resolveExportDefaultPath(
+      appPrefs.defaultExportDir,
+      app.getPath('documents'),
+      `StoneMark-${input.revisionId}-${input.platform}.zip`,
+    );
+    assertD14Owner(owner, generation, '解析原型导出默认目录');
     const output = await dialog.showSaveDialog(windowRef, {
       title: '导出独立原型',
       message: '导出独立原型',
-      defaultPath: path.join(app.getPath('documents'), `StoneMark-${input.revisionId}-${input.platform}.zip`),
+      defaultPath,
       filters: [{ name: 'ZIP 原型包', extensions: ['zip'] }],
     });
     assertD14Owner(owner, generation, '选择原型包保存位置');
@@ -1931,6 +2734,14 @@ function registerIpc(): void {
       }));
       assertD14Owner(owner, generation, '写入独立原型包');
       exportedArchivePaths.add(normalizeLocalPath(output.filePath));
+      await recordRecentDelivery(owner, {
+        kind: 'prototype',
+        fileName: path.basename(output.filePath),
+        archivePath: output.filePath,
+        revisionId: input.revisionId,
+        platform: input.platform,
+        exportedAt: new Date().toISOString(),
+      }).catch(() => undefined);
       return {
         archivePath: output.filePath,
         fileName: path.basename(output.filePath),
@@ -2007,13 +2818,21 @@ function registerIpc(): void {
     if (workspace.kind !== 'workspace') throw new Error('工作区导出需要已登记的真实工作区');
     const owner = requireWorkspaceId(workspace.workspaceId);
     const generation = workspaceGeneration;
+    const appPrefs = await readAppPreferences();
+    assertD14Owner(owner, generation, '读取工作区导出默认目录');
+    const defaultPath = await resolveExportDefaultPath(
+      appPrefs.defaultExportDir,
+      app.getPath('documents'),
+      `StoneMark-${owner}-${kind}.zip`,
+    );
+    assertD14Owner(owner, generation, '解析工作区导出默认目录');
     const dialogTitle = kind === 'backup' ? '导出工作区备份' : '导出评审资料';
     const selected = await dialog.showSaveDialog(windowRef, {
       title: dialogTitle,
       message: kind === 'backup'
         ? '导出工作区备份（请选择新文件名，不会覆盖已有备份）'
         : '导出评审资料（请选择新文件名，不会覆盖已有归档）',
-      defaultPath: path.join(app.getPath('documents'), `StoneMark-${owner}-${kind}.zip`),
+      defaultPath,
       filters: [{ name: 'ZIP 工作区包', extensions: ['zip'] }],
     });
     assertD14Owner(owner, generation, '选择工作区包保存位置');
@@ -2035,6 +2854,14 @@ function registerIpc(): void {
     assertD14Owner(owner, generation, '导出工作区包');
     if (!sameLocalPath(result.archivePath, destinationPath) || result.manifest.workspaceId !== owner || result.manifest.kind !== kind) throw new Error('工作区导出服务返回身份不匹配');
     exportedArchivePaths.add(normalizeLocalPath(result.archivePath));
+    await recordRecentDelivery(owner, {
+      kind,
+      fileName: path.basename(result.archivePath),
+      archivePath: result.archivePath,
+      revisionId: null,
+      platform: null,
+      exportedAt: new Date().toISOString(),
+    }).catch(() => undefined);
     return result;
   });
   ipcMain.handle('d14:open-export-folder', async (event, archivePath) => {
@@ -2761,7 +3588,10 @@ function registerIpc(): void {
       windowMinimized: Boolean(windowRef && !windowRef.isDestroyed() && windowRef.isMinimized()),
       requestedRect: requestedCanvasBounds ? { ...requestedCanvasBounds } : null,
       clipRect: clipBounds ? { x: clipBounds.x, y: clipBounds.y, width: clipBounds.width, height: clipBounds.height } : null,
-      artboardRect: relBounds ? { x: relBounds.x, y: relBounds.y, width: relBounds.width, height: relBounds.height } : null,
+      artboardRect: viewportState.artboardRect
+        ? { ...viewportState.artboardRect }
+        : (relBounds ? { x: relBounds.x, y: relBounds.y, width: relBounds.width, height: relBounds.height } : null),
+      cropOffset: { x: currentCropOffsetX, y: currentCropOffsetY },
       viewRect,
       viewVisible: Boolean(viewAlive && mainView.getVisible()),
       loading: Boolean(viewAlive && mainView.webContents.isLoading()),
@@ -2946,7 +3776,85 @@ function registerIpc(): void {
     senderIsShell(event);
     return { ...workspace, revisions: workspace.revisions.map((item) => item.revisionId), startupConnectionError };
   });
-  ipcMain.handle('d15:service-status', async (event) => { senderIsShell(event); return await requestServiceStatus(); });
+  ipcMain.handle('d15:service-status', async (event) => {
+    senderIsShell(event);
+    await waitForStartupBootstrap();
+    return await measureServiceStatus();
+  });
+  ipcMain.handle('d15:open-data-dir', async (event) => {
+    senderIsShell(event);
+    return await openDataDirectoryWithDeps();
+  });
+  ipcMain.handle('d15:open-service-log', async (event) => {
+    senderIsShell(event);
+    return await openServiceLogWithDeps();
+  });
+  ipcMain.handle('d15:restart-service', async (event): Promise<RestartWorkspaceServiceResult> => {
+    senderIsShell(event);
+    await waitForStartupBootstrap();
+    if (recordingIsActive() || recordingStartBusy) {
+      return { ok: false, status: null, error: '录制进行中，请先停止录制再重启本地服务' };
+    }
+    if (restartServiceInFlight) return await restartServiceInFlight;
+    const operation = restartWorkspaceServiceWithDeps({
+      endpoint: workspaceEndpoint,
+      requestStatus: requestServiceStatus,
+      recoverStaleEndpoint: (options) => recoverStaleWorkspaceServiceEndpoint(options),
+      ensureReady: ensureWorkspaceServiceReady,
+      measureStatus: () => measureServiceStatus(),
+      refreshWorkspaceContext: async () => {
+        const previous = workspace;
+        const previousGeneration = workspaceGeneration;
+        const requestedWorkspaceId = previous.kind === 'workspace' ? previous.workspaceId : process.env.STONEMARK_WORKSPACE_ID;
+        const fresh = await requestWorkspaceContext(requestedWorkspaceId);
+        if (workspaceGeneration === previousGeneration && workspace === previous) {
+          startupConnectionError = null;
+          if (previous.kind === 'demo' && fresh.kind === 'workspace') {
+            await replaceWorkspace(fresh);
+            await rememberWorkspace(fresh);
+          } else {
+            const serviceInstanceChanged = previous.kind === 'workspace' && fresh.kind === 'workspace' && previous.instanceId !== fresh.instanceId;
+            let recovery: NonNullable<typeof previewRecovery> | null = null;
+            let recoveryIdentity: PreviewRecoverySessionIdentity | null = null;
+            if (serviceInstanceChanged && mainView) {
+              recoveryIdentity = previewRecoveryIdentity(mainView);
+              const captured = previewRecoveryFromUrl(mainView, 'service-restarted');
+              recovery = recoveryIdentity ? selectPreviewRecoveryForRetry({
+                pending: previewRecovery,
+                owner: previewRecoveryOwner,
+                current: recoveryIdentity,
+                captured,
+              }) : captured;
+            }
+            workspace = fresh;
+            if (recovery) {
+              previewRecovery = recovery;
+              previewRecoveryOwner = recoveryIdentity;
+              publishPreviewRecovery(recovery);
+            }
+            if (fresh.kind === 'workspace') {
+              await loadWorkspaceSettingsForOwner(fresh.workspaceId, previousGeneration).catch(() => undefined);
+            }
+          }
+        }
+        return { workspaceId: workspace.workspaceId };
+      },
+      notifyServiceReady: (workspaceId) => {
+        if (windowRef && !windowRef.isDestroyed()) {
+          windowRef.webContents.send('d05:product-preview-signal', {
+            type: 'service-ready',
+            ready: true,
+            workspaceId,
+          });
+        }
+      },
+      log: logWorkspaceService,
+    }).finally(() => {
+      if (restartServiceInFlight === operation) restartServiceInFlight = null;
+    });
+    restartServiceInFlight = operation;
+    return await operation;
+  });
   ipcMain.handle('d15:theme-get', async (event) => { senderIsShellOrViewer(event); return await readThemePreference(); });
   ipcMain.handle('d15:theme-set', async (event, value) => { senderIsShell(event); return await saveThemePreference(value); });
   ipcMain.handle('d15:locale-get', async (event) => { senderIsShellOrViewer(event); return await readLocalePreference(); });
@@ -2974,13 +3882,38 @@ function registerIpc(): void {
     }
     return saved;
   });
-  ipcMain.handle('d15:settings-get', async (event) => {
+  const saveSettingsOptionsSchema = z.object({
+    allowInactive: z.boolean().optional(),
+  }).strict().optional();
+  ipcMain.handle('d15:settings-get', async (event, rawWorkspaceId?: unknown) => {
     senderIsShell(event);
-    const owner = requireWorkspaceId(workspace.workspaceId);
-    return await loadWorkspaceSettingsForOwner(owner);
+    if (rawWorkspaceId === undefined || rawWorkspaceId === null || rawWorkspaceId === '') {
+      const owner = requireWorkspaceId(workspace.workspaceId);
+      return await loadWorkspaceSettingsForOwner(owner);
+    }
+    const targetId = idSchema.parse(rawWorkspaceId);
+    if (workspace.kind === 'workspace' && workspace.workspaceId === targetId) {
+      return await loadWorkspaceSettingsForOwner(targetId);
+    }
+    const settings = await fetchWorkspaceSettings(targetId);
+    if (settings.workspaceId !== targetId) throw new Error('工作区设置归属不匹配');
+    return settings;
   });
-  ipcMain.handle('d15:settings-save', async (event, input, expectedWorkspaceId) => {
+  ipcMain.handle('d15:settings-save', async (event, input, expectedWorkspaceId, rawOptions) => {
     senderIsShell(event);
+    const options = rawOptions === undefined || rawOptions === null
+      ? undefined
+      : saveSettingsOptionsSchema.parse(rawOptions);
+    if (options?.allowInactive) {
+      const targetId = idSchema.parse(expectedWorkspaceId);
+      if (workspace.kind === 'workspace' && workspace.workspaceId === targetId) {
+        return await saveWorkspaceSettingsForOwner(targetId, input, workspaceGeneration);
+      }
+      const parsedInput = saveWorkspaceSettingsInputSchema.parse(input);
+      const saved = await persistWorkspaceSettings(targetId, parsedInput);
+      if (saved.workspaceId !== targetId) throw new Error('保存后的工作区设置归属不匹配');
+      return saved;
+    }
     const owner = resolveExpectedWorkspaceOwner(workspace, expectedWorkspaceId);
     if (!owner) throw new Error('工作区设置需要已登记的真实工作区');
     const generation = workspaceGeneration;
@@ -2995,10 +3928,17 @@ function registerIpc(): void {
     if (diagnostics.workspaceId !== owner) throw new Error('诊断信息归属不匹配');
     return diagnostics;
   });
-  ipcMain.handle('d15:global-overview', async (event): Promise<GlobalOverview> => {
+  ipcMain.handle('d15:global-overview', async (event, rawOptions?: unknown): Promise<GlobalOverview & { serviceError?: string }> => {
     senderIsShell(event);
+    await waitForStartupBootstrap();
+    let range: GlobalOverviewRangeInput | undefined;
     try {
-      const overview = await getGlobalOverview();
+      range = parseGlobalOverviewRangeInput(rawOptions);
+    } catch (error) {
+      throw new Error(error instanceof Error ? error.message : String(error));
+    }
+    try {
+      const overview = await getGlobalOverview(range);
       const enrichedProjects = await Promise.all(overview.projects.map(async (project) => {
         const recent = await readRecentProject(recentDirectory(), project.workspaceId);
         const fallbackName = (!project.name.trim() || (project.updatedAt === null && project.total === 0 && project.flowsTotal === 0))
@@ -3022,9 +3962,29 @@ function registerIpc(): void {
         },
         projects: enrichedProjects,
       };
-    } catch {
-      return createEmptyGlobalOverview();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      logWorkspaceService(`读取全局概览失败：${message}`);
+      return {
+        ...createEmptyGlobalOverview(),
+        serviceError: message || '工作区服务暂时不可用',
+      };
     }
+  });
+  ipcMain.handle('d15:global-issues', async (event, rawOptions = {}): Promise<GlobalIssuesResult> => {
+    senderIsShell(event);
+    await waitForStartupBootstrap();
+    return await aggregateGlobalIssues(buildGlobalViewsDeps(), rawOptions);
+  });
+  ipcMain.handle('d15:global-flows', async (event, rawOptions = {}): Promise<GlobalFlowsResult> => {
+    senderIsShell(event);
+    await waitForStartupBootstrap();
+    return await aggregateGlobalFlows(buildGlobalViewsDeps(), rawOptions);
+  });
+  ipcMain.handle('d15:global-deliveries', async (event, rawOptions = {}): Promise<GlobalDeliveriesResult> => {
+    senderIsShell(event);
+    await waitForStartupBootstrap();
+    return await aggregateGlobalDeliveries(buildGlobalViewsDeps(), rawOptions);
   });
   ipcMain.handle('d15:resolve-preview-defaults', async (event, rawInput) => {
     senderIsShell(event);
@@ -3224,8 +4184,40 @@ function registerIpc(): void {
     const directory = await chooseProjectDirectory();
     if (!directory) return null;
     const inspection = await inspectProjectDirectory(directory);
-    pendingD03Selection = { token: inspection.selectionToken, directory: inspection.directory };
-    return inspection;
+    let suggestedParentProject: SuggestedParentProject | null = null;
+    let suggestedParentEntry: { token: string; directory: string } | null = null;
+    if (inspection.kind !== 'project') {
+      const parentCandidate = await findSuggestedParentProject(inspection.directory);
+      if (parentCandidate) {
+        suggestedParentProject = {
+          directory: parentCandidate.directory,
+          name: parentCandidate.name,
+        };
+        try {
+          const parentInspection = await inspectProjectDirectory(parentCandidate.directory);
+          if (parentInspection.kind === 'project' && parentInspection.selectionToken) {
+            suggestedParentEntry = {
+              token: parentInspection.selectionToken,
+              directory: parentInspection.directory,
+            };
+            suggestedParentProject = {
+              directory: parentInspection.directory,
+              name: parentInspection.index?.project?.name?.trim() || parentCandidate.name,
+              selectionToken: parentInspection.selectionToken,
+              inspection: parentInspection,
+            };
+          }
+        } catch {
+          // 预检上级项目失败时保留基础目录与名称提示，不阻断主流程
+        }
+      }
+    }
+    pendingD03Selection = {
+      token: inspection.selectionToken,
+      directory: inspection.directory,
+      suggestedParent: suggestedParentEntry,
+    };
+    return suggestedParentProject ? { ...inspection, suggestedParentProject } : inspection;
   });
   ipcMain.handle('d03:panel', (event, visible) => { senderIsShell(event); projectPanelVisible = Boolean(visible); setBounds(); return true; });
   if (d03Check) {
@@ -3259,9 +4251,16 @@ function registerIpc(): void {
   ipcMain.handle('d03:open', async (event, token) => {
     senderIsShell(event);
     assertNoActiveRecording('切换工作区');
-    if (typeof token !== 'string' || pendingD03Selection?.token !== token) throw new Error('目录选择已失效，请重新选择');
-    const directory = pendingD03Selection.directory;
-    const nextWorkspace = await openProjectDirectory(token);
+    const matched = typeof token === 'string'
+      ? (pendingD03Selection?.token === token
+          ? { token: pendingD03Selection.token, directory: pendingD03Selection.directory }
+          : pendingD03Selection?.suggestedParent?.token === token
+            ? pendingD03Selection.suggestedParent
+            : null)
+      : null;
+    if (!matched) throw new Error('目录选择已失效，请重新选择');
+    const directory = matched.directory;
+    const nextWorkspace = await openProjectDirectory(matched.token);
     pendingD03Selection = null;
     const index = await requestProjectIndex(nextWorkspace.workspaceId);
     await replaceWorkspace(nextWorkspace); await rememberWorkspace(nextWorkspace);
@@ -3278,9 +4277,9 @@ function registerIpc(): void {
     await replaceWorkspace(nextWorkspace); await rememberWorkspace(nextWorkspace);
     return { context: { ...workspace, directory }, index, directory };
   });
-  ipcMain.handle('d03:list', async (event) => { senderIsShell(event); const entries = await listProjectWorkspaces(); const enriched = await Promise.all(entries.map(async (entry) => { const recent = await readRecentProject(recentDirectory(), entry.workspaceId); return { ...entry, name: recent?.name ?? entry.projectId, lastOpenedAt: recent?.lastOpenedAt ?? null }; })); return enriched.sort((a, b) => (b.lastOpenedAt ?? '').localeCompare(a.lastOpenedAt ?? '')); });
-  ipcMain.handle('d03:list-trash', async (event) => { senderIsShell(event); const entries = await listProjectTrash(); const enriched = await Promise.all(entries.map(async (entry) => { const recent = await readRecentProject(recentDirectory(), entry.workspaceId); return { ...entry, name: recent?.name ?? entry.name ?? entry.projectId }; })); return enriched; });
-  ipcMain.handle('d03:list-archived', async (event) => { senderIsShell(event); return listArchivedProjectWorkspaces(); });
+  ipcMain.handle('d03:list', async (event) => { senderIsShell(event); await waitForStartupBootstrap(); const entries = await listProjectWorkspaces(); const enriched = await Promise.all(entries.map(async (entry) => { const recent = await readRecentProject(recentDirectory(), entry.workspaceId); return { ...entry, name: recent?.name ?? entry.projectId, lastOpenedAt: recent?.lastOpenedAt ?? null }; })); return enriched.sort((a, b) => (b.lastOpenedAt ?? '').localeCompare(a.lastOpenedAt ?? '')); });
+  ipcMain.handle('d03:list-trash', async (event) => { senderIsShell(event); await waitForStartupBootstrap(); const entries = await listProjectTrash(); const enriched = await Promise.all(entries.map(async (entry) => { const recent = await readRecentProject(recentDirectory(), entry.workspaceId); return { ...entry, name: recent?.name ?? entry.name ?? entry.projectId }; })); return enriched; });
+  ipcMain.handle('d03:list-archived', async (event) => { senderIsShell(event); await waitForStartupBootstrap(); return listArchivedProjectWorkspaces(); });
   ipcMain.handle('d03:archive', async (event, workspaceId) => { senderIsShell(event); assertNoActiveRecording('归档项目'); return archiveProjectWorkspace(workspaceId); });
   ipcMain.handle('d03:unarchive', async (event, workspaceId) => { senderIsShell(event); return unarchiveProjectWorkspace(workspaceId); });
   ipcMain.handle('d03:delete', async (event, workspaceId) => { senderIsShell(event); assertNoActiveRecording('移入回收站'); return deleteProjectWorkspace(workspaceId); });
@@ -3305,6 +4304,7 @@ function registerIpc(): void {
   ipcMain.handle('d03:index', (event, workspaceId) => { senderIsShell(event); return requestProjectIndex(workspaceId); });
   ipcMain.handle('d03:open-id', async (event, workspaceId) => {
     senderIsShell(event);
+    await waitForStartupBootstrap();
     assertNoActiveRecording('切换工作区');
     const entries = await listProjectWorkspaces(); const entry = entries.find((item) => item.workspaceId === workspaceId);
     if (!entry || (entry.state !== 'available' && entry.state !== 'unavailable')) throw new Error('工作区未登记');
@@ -3514,8 +4514,7 @@ async function createWindow(): Promise<void> {
   productSurface = 'other';
   productEnteredFullscreen = false;
   lastPublishedViewportKey = '';
-  const startupTheme = await readThemePreference();
-  const startupLocale = await readLocalePreference();
+  const { theme: startupTheme, locale: startupLocale } = await readStartupUiPreferences();
   applyApplicationMenu(startupLocale);
   const resolvedTheme = resolveStartupTheme(startupTheme, nativeTheme.shouldUseDarkColors);
   const backgroundColor = resolveStartupBackgroundColor(startupTheme, nativeTheme.shouldUseDarkColors);
@@ -3644,6 +4643,56 @@ async function smoke(): Promise<void> {
 app.whenReady().then(async () => {
   registerIpc();
   applyMacDockIcon();
+  const requiresBlockingStartup = process.argv.includes('--d01-smoke')
+    || process.argv.includes('--d02-check')
+    || Boolean(process.env.STONEMARK_WORKSPACE_ID);
+
+  if (!requiresBlockingStartup) {
+    await loadOfflineFixture();
+    initialStartupComplete = true;
+    const startupGeneration = workspaceGeneration;
+    const bootstrapPromise = (async () => {
+      try {
+        await ensureWorkspaceServiceReady();
+      } catch (error) {
+        startupConnectionError = `工作区服务不可用：${error instanceof Error ? error.message : String(error)}`;
+        logWorkspaceService(startupConnectionError);
+        return;
+      }
+      try {
+        const fresh = await requestWorkspaceContext(process.env.STONEMARK_WORKSPACE_ID);
+        if (workspaceGeneration !== startupGeneration || closingWindow || quittingCleanly) return;
+        workspace = fresh;
+        startupConnectionError = null;
+        if (workspace.kind === 'workspace') {
+          try {
+            const settings = await loadWorkspaceSettingsForOwner(workspace.workspaceId, startupGeneration);
+            initializeWorkspaceViewport(settings);
+          } catch (error) {
+            startupConnectionError = `工作区设置暂时不可用：${error instanceof Error ? error.message : String(error)}`;
+          }
+          void recoverOwnedMaterializations(workspace.workspaceId).catch(() => undefined);
+          void rememberWorkspace(workspace).catch(() => undefined);
+        }
+        if (windowRef && !windowRef.isDestroyed()) {
+          windowRef.webContents.send('d05:product-preview-signal', {
+            type: 'service-ready',
+            ready: true,
+            workspaceId: workspace.workspaceId,
+          });
+        }
+      } catch (error) {
+        startupConnectionError = `工作区上下文暂时不可用：${error instanceof Error ? error.message : String(error)}`;
+        logWorkspaceService(startupConnectionError);
+      }
+    })().finally(() => {
+      if (activeStartupBootstrap === bootstrapPromise) activeStartupBootstrap = null;
+    });
+    activeStartupBootstrap = bootstrapPromise;
+    await ensureMainWindow();
+    return;
+  }
+
   try { await ensureWorkspaceServiceReady(); }
   catch (error) {
     startupConnectionError = `工作区服务不可用：${error instanceof Error ? error.message : String(error)}`;

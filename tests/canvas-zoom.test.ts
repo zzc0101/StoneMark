@@ -8,6 +8,7 @@ import {
   MIN_CANVAS_SCALE,
   clampCanvasPan,
   clampCanvasScale,
+  clipCanvasViewBounds,
   computeCanvasLayout,
   computeFitScale,
   computeWheelZoomScale,
@@ -107,12 +108,27 @@ test('统一画板布局在缩小与放大超过画布时均保持设备仿真�
   assert.equal(magnified.displayScale, 1.5);
   assert.deepEqual(magnified.clipBounds, bounds);
   assert.deepEqual(magnified.viewBounds, { x: -580, y: -325, width: 2160, height: 1350 });
+  assert.deepEqual(magnified.visibleBounds, { x: 0, y: 0, width: 1000, height: 700 }, '物理视图必须严格裁剪在画布边界内，绝不溢出遮挡周边 UI');
+  assert.equal(magnified.cropOffsetX, Math.round((580 / 1.5) * 100) / 100);
+  assert.equal(magnified.cropOffsetY, Math.round((325 / 1.5) * 100) / 100);
 
-  // 平移夹紧：放大后可平滑浏览四角（带留白边距），且不会拖丢出画布
+  // 平移夹紧：放大后可平滑浏览四角（带留白边距），且不会拖丢出画布，同时物理视图始终严格落在画布槽位内
   const panned = computeCanvasLayout(bounds, 1440, 900, 1.5, 9999, -9999);
   assert.equal(panned.panX, (2160 - 1000) / 2 + CANVAS_OVERFLOW_PAN_MARGIN);
   assert.equal(panned.panY, -((1350 - 700) / 2 + CANVAS_OVERFLOW_PAN_MARGIN));
   assert.equal(panned.viewBounds.x, CANVAS_OVERFLOW_PAN_MARGIN);
+  assert.deepEqual(panned.visibleBounds, { x: CANVAS_OVERFLOW_PAN_MARGIN, y: 0, width: 1000 - CANVAS_OVERFLOW_PAN_MARGIN, height: 700 - CANVAS_OVERFLOW_PAN_MARGIN });
+  assert.equal(panned.cropOffsetX, 0);
+  assert.ok(panned.cropOffsetY > 0);
+
+  // 缩小画板在画布内时，visibleBounds 与 viewBounds 一致且零裁切偏移
+  assert.deepEqual(shrunk.visibleBounds, shrunk.viewBounds);
+  assert.equal(shrunk.cropOffsetX, 0);
+  assert.equal(shrunk.cropOffsetY, 0);
+
+  // clipCanvasViewBounds 极端越界与完全出界防御
+  const fullyOutside = clipCanvasViewBounds(800, 600, { x: -900, y: -700, width: 200, height: 200 }, 1);
+  assert.deepEqual(fullyOutside.visibleBounds, { x: 0, y: 0, width: 0, height: 0 });
 
   // 缩小时也允许在画布区域内自由拖动
   const shrunkPanned = clampCanvasPan(1000, 700, 720, 450, 500, -500);
@@ -290,6 +306,74 @@ test('preview-input.cjs 支持 Ctrl/Meta/Alt+滚轮、抓手模式直接滚轮�
   onWheel({ isTrusted: true, ctrlKey: false, metaKey: false, altKey: false, deltaY: -120, deltaMode: 0, preventDefault() { handWheelPrevented = true; } });
   assert.equal(handWheelPrevented, true, '抓手模式下普通滚轮应直接缩放画布');
   assert.equal(sent.at(-1)?.channel, 'd06:preview-wheel-zoom');
+});
+
+test('preview-input.cjs 收到 cropOffsetX/Y 时正确注入与清理内部画布平移裁切样式', () => {
+  const source = readFileSync('src/desktop/preview-input.cjs', 'utf8');
+  const ipcHandlers = new Map<string, (event: any, payload: any) => void>();
+  const styles = new Map<string, { id: string; textContent: string; remove: () => void }>();
+
+  const fakeDoc = {
+    activeElement: null,
+    head: {
+      appendChild(node: any) {
+        styles.set(node.id, node);
+      },
+    },
+    getElementById(id: string) {
+      return styles.get(id) || null;
+    },
+    createElement(tag: string) {
+      const el: any = {
+        tagName: tag.toUpperCase(),
+        id: '',
+        textContent: '',
+        remove() { styles.delete(this.id); },
+      };
+      return el;
+    },
+  };
+
+  runInNewContext(source, {
+    require: (id: string) => {
+      if (id === 'electron') {
+        return {
+          ipcRenderer: {
+            on(channel: string, handler: (event: any, payload: any) => void) {
+              ipcHandlers.set(channel, handler);
+            },
+            send() {},
+          },
+        };
+      }
+      throw new Error(`Unexpected require: ${id}`);
+    },
+    window: { location: { pathname: '/' }, scrollX: 0, scrollY: 0, addEventListener() {} },
+    document: fakeDoc,
+    Element: class {},
+    HTMLInputElement: class {},
+    HTMLSelectElement: class {},
+    HTMLTextAreaElement: class {},
+    WeakMap,
+    Number,
+    Math,
+    Date,
+    Boolean,
+    Array,
+    decodeURIComponent,
+    setTimeout,
+    clearTimeout,
+  });
+
+  const cfg = ipcHandlers.get('d06:configure-canvas')!;
+  assert.ok(cfg);
+  cfg({}, { handMode: false, presentMode: false, cropOffsetX: 216.47, cropOffsetY: 17.65 });
+  const cropStyle = styles.get('__stonemark_canvas_crop_style');
+  assert.ok(cropStyle, '存在正裁切偏移时应注入画布平移样式');
+  assert.match(cropStyle.textContent, /translate3d\(-216\.47px,-17\.65px,0\)/u);
+
+  cfg({}, { handMode: false, presentMode: false, cropOffsetX: 0, cropOffsetY: 0 });
+  assert.equal(styles.get('__stonemark_canvas_crop_style'), undefined, '裁切偏移归零时应彻底移除注入样式');
 });
 
 class MiniNode {

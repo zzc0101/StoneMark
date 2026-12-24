@@ -8,6 +8,9 @@ export type CanvasBounds = { x: number; y: number; width: number; height: number
 export type CanvasLayout = {
   clipBounds: CanvasBounds;
   viewBounds: CanvasBounds;
+  visibleBounds: CanvasBounds;
+  cropOffsetX: number;
+  cropOffsetY: number;
   renderMode: 'emulation' | 'zoom-factor';
   viewportWidth: number;
   viewportHeight: number;
@@ -168,6 +171,28 @@ export function computeZoomPanOffset(options: {
   };
 }
 
+export function clipCanvasViewBounds(
+  stageWidth: number,
+  stageHeight: number,
+  viewBounds: CanvasBounds,
+  scale: number,
+): { visibleBounds: CanvasBounds; cropOffsetX: number; cropOffsetY: number } {
+  const safeStageW = Math.max(0, Math.round(stageWidth));
+  const safeStageH = Math.max(0, Math.round(stageHeight));
+  const safeScale = Number.isFinite(scale) && scale > 0 ? scale : 1;
+  const left = Math.max(0, Math.min(safeStageW, viewBounds.x));
+  const top = Math.max(0, Math.min(safeStageH, viewBounds.y));
+  const right = Math.max(left, Math.min(safeStageW, viewBounds.x + viewBounds.width));
+  const bottom = Math.max(top, Math.min(safeStageH, viewBounds.y + viewBounds.height));
+  const cropLeftPx = Math.max(0, left - viewBounds.x);
+  const cropTopPx = Math.max(0, top - viewBounds.y);
+  return {
+    visibleBounds: { x: left, y: top, width: right - left, height: bottom - top },
+    cropOffsetX: cropLeftPx > 0 ? Math.round((cropLeftPx / safeScale) * 100) / 100 : 0,
+    cropOffsetY: cropTopPx > 0 ? Math.round((cropTopPx / safeScale) * 100) / 100 : 0,
+  };
+}
+
 export function computeCanvasLayout(
   bounds: CanvasBounds,
   targetWidth: number,
@@ -184,15 +209,20 @@ export function computeCanvasLayout(
   const clampedPan = clampCanvasPan(bounds.width, bounds.height, displayWidth, displayHeight, panX, panY);
   const centeredX = Math.floor((bounds.width - displayWidth) / 2);
   const centeredY = Math.floor((bounds.height - displayHeight) / 2);
+  const viewBounds: CanvasBounds = {
+    x: centeredX + clampedPan.panX,
+    y: centeredY + clampedPan.panY,
+    width: displayWidth,
+    height: displayHeight,
+  };
+  const { visibleBounds, cropOffsetX, cropOffsetY } = clipCanvasViewBounds(bounds.width, bounds.height, viewBounds, scale);
 
   return {
     clipBounds: { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height },
-    viewBounds: {
-      x: centeredX + clampedPan.panX,
-      y: centeredY + clampedPan.panY,
-      width: displayWidth,
-      height: displayHeight,
-    },
+    viewBounds,
+    visibleBounds,
+    cropOffsetX,
+    cropOffsetY,
     renderMode: 'emulation',
     viewportWidth: safeTargetW,
     viewportHeight: safeTargetH,

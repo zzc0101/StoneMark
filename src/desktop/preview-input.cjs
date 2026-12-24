@@ -7,6 +7,8 @@ let recordingPaused = true;
 let previewInputNotified = false;
 let handMode = false;
 let presentMode = false;
+let cropOffsetX = 0;
+let cropOffsetY = 0;
 let spaceHeld = false;
 let panning = false;
 let panButton = -1;
@@ -22,6 +24,12 @@ ipcRenderer.on('d09:configure', (_event, state) => {
 ipcRenderer.on('d06:configure-canvas', (_event, state) => {
   handMode = Boolean(state && state.handMode);
   presentMode = Boolean(state && state.presentMode);
+  if (state && typeof state.cropOffsetX === 'number' && Number.isFinite(state.cropOffsetX)) {
+    cropOffsetX = Math.max(0, state.cropOffsetX);
+  }
+  if (state && typeof state.cropOffsetY === 'number' && Number.isFinite(state.cropOffsetY)) {
+    cropOffsetY = Math.max(0, state.cropOffsetY);
+  }
   if (presentMode) {
     spaceHeld = false;
     endPan();
@@ -29,6 +37,7 @@ ipcRenderer.on('d06:configure-canvas', (_event, state) => {
     endPan();
   }
   syncPanCursor();
+  syncCanvasCrop();
 });
 
 function normalizedText(value) {
@@ -44,6 +53,34 @@ function isEditableTarget(node) {
   if (node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement || node instanceof HTMLSelectElement) return true;
   if (node.isContentEditable) return true;
   return Boolean(node.closest('input,textarea,select,[contenteditable="true"],[contenteditable=""]'));
+}
+
+function syncCanvasCrop() {
+  if (typeof document === 'undefined' || !document || typeof document.getElementById !== 'function') return;
+  const styleId = '__stonemark_canvas_crop_style';
+  const existing = document.getElementById(styleId);
+  if (!(cropOffsetX > 0 || cropOffsetY > 0)) {
+    existing?.remove?.();
+    return;
+  }
+  const css = `html{transform:translate3d(${-cropOffsetX}px,${-cropOffsetY}px,0)!important;transform-origin:0 0!important;}`;
+  if (existing) {
+    if (existing.textContent !== css) existing.textContent = css;
+    return;
+  }
+  const parent = document.head || document.documentElement;
+  if (!parent || typeof document.createElement !== 'function') return;
+  const style = document.createElement('style');
+  style.id = styleId;
+  style.textContent = css;
+  parent.appendChild(style);
+}
+
+if (typeof document !== 'undefined' && document && typeof document.addEventListener === 'function') {
+  document.addEventListener('DOMContentLoaded', () => {
+    syncCanvasCrop();
+    syncPanCursor();
+  }, { once: true });
 }
 
 function syncPanCursor() {

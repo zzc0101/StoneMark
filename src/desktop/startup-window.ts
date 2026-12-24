@@ -1,8 +1,8 @@
 export type StartupThemePreference = 'system' | 'light' | 'dark';
 export type ResolvedStartupTheme = 'light' | 'dark';
 
-export const STARTUP_BG_LIGHT = '#F5EFE2';
-export const STARTUP_BG_DARK = '#0E1813';
+export const STARTUP_BG_LIGHT = '#EAEEF4';
+export const STARTUP_BG_DARK = '#0E1015';
 export const STARTUP_SHOW_FALLBACK_MS = 1200;
 
 export function resolveStartupTheme(

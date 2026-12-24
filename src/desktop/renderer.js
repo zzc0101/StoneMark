@@ -629,6 +629,11 @@ async function enterWorkspace(result, options = {}) {
   canvasSuspended = false; updateCanvasBounds(true);
   if (result.index === null) notice('实时索引暂不可用；当前页面树来自已保存项目快照，历史修订仍可选择。');
   updateCanvasBounds();
+  if (options.fromLegacyDialog && document.body.classList.contains('c-product-mode')) {
+    window.dispatchEvent(new CustomEvent('stonemark:workspace-opened', {
+      detail: { workspaceId: result.context.workspaceId || null },
+    }));
+  }
 }
 function registrationForm(candidate) {
   const parent = query('#project-details'); const form = node('form', undefined, { 'data-action': 'registration' });
@@ -660,7 +665,7 @@ query('#choose-project').addEventListener('click', () => busy(query('#choose-pro
     currentInspection = inspected; query('#project-title-dialog').textContent = inspected.kind === 'project' ? inspected.index.project.name : inspected.name; query('#project-location-dialog').textContent = inspected.directory;
     const details = query('#project-details'); details.replaceChildren(); query('#project-actions').replaceChildren();
     details.append(node('p', inspected.kind === 'project' ? `已识别项目清单：${inspected.index.project.name}，页面 ${inspected.index.pages.length} 个。` : `发现 ${inspected.pages.length} 个 HTML 页面，请选择入口并确认模块归属。`));
-    if (inspected.kind === 'project') makeButton('打开此项目', async () => enterWorkspace(await desktop.openProject(inspected.selectionToken))).dataset.action = 'open';
+    if (inspected.kind === 'project') makeButton('打开此项目', async () => enterWorkspace(await desktop.openProject(inspected.selectionToken), { fromLegacyDialog: true })).dataset.action = 'open';
     else {
       const entry = node('select', undefined, { id: 'import-entry' }); for (const p of inspected.pages) entry.append(node('option', p.path, { value: p.path })); if (inspected.suggestedEntryPath) entry.value = inspected.suggestedEntryPath;
       details.append(node('label', '默认入口', { for: entry.id }), entry);
@@ -672,14 +677,14 @@ query('#choose-project').addEventListener('click', () => busy(query('#choose-pro
       form.append(candidates);
       const submit = node('button', '确认初始化', { type: 'submit', 'data-action': 'init' }); const cancel = node('button', '取消', { type: 'button', 'data-action': 'cancel' });
       cancel.addEventListener('click', () => { void restorePanelState(); }); submit.disabled = inspected.pages.length === 0; form.append(submit, cancel);
-      form.addEventListener('submit', (event) => { event.preventDefault(); busy(submit, async () => { const pages = inspected.pages.map((p) => ({ path: p.path, moduleDirectory: moduleSelects.get(p.path).value })); await enterWorkspace(await desktop.initializeProject(inspected.selectionToken, { name: name.value.trim(), entryPath: entry.value, pages })); }); }); details.append(form);
+      form.addEventListener('submit', (event) => { event.preventDefault(); busy(submit, async () => { const pages = inspected.pages.map((p) => ({ path: p.path, moduleDirectory: moduleSelects.get(p.path).value })); await enterWorkspace(await desktop.initializeProject(inspected.selectionToken, { name: name.value.trim(), entryPath: entry.value, pages }), { fromLegacyDialog: true }); }); }); details.append(form);
     }
   } catch (error) {
     notice(`目录检查失败：${error?.message ?? error}`, true);
     showMessage(`目录检查失败：${error?.message ?? error}`);
   }
 }));
-query('#show-workspaces').addEventListener('click', () => busy(query('#show-workspaces'), async () => { previousPanelState = capturePanelState(); await showPanel(); query('#project-title-dialog').textContent = '已登记工作区'; const list = await desktop.listProjects(); const details = query('#project-details'); details.replaceChildren(); query('#project-actions').replaceChildren(); for (const item of list) { const row = node('div', `${item.name || item.projectId} · ${item.workspaceId} · ${item.directory} · ${statusText(item.state)}${item.lastOpenedAt ? ` · ${new Date(item.lastOpenedAt).toLocaleString('zh-CN')}` : ''}`, { class: 'pathrow', 'data-workspace-id': item.workspaceId }); details.append(row); if (item.state === 'available' || item.state === 'unavailable') { const action = makeButton(item.state === 'available' ? '打开工作区' : '打开历史修订', async () => enterWorkspace(await desktop.openRegistered(item.workspaceId)), details); action.dataset.action = 'open-workspace'; action.dataset.workspaceId = item.workspaceId; } if (item.state !== 'available') { const relocate = makeButton('重新定位', async () => { const moved = await desktop.relocate(item.workspaceId); if (moved) await enterWorkspace(moved); }, details); relocate.dataset.action = 'relocate'; relocate.dataset.workspaceId = item.workspaceId; } } if (!list.length) details.append(node('p', '尚无已登记工作区，请使用“打开项目”。')); }));
+query('#show-workspaces').addEventListener('click', () => busy(query('#show-workspaces'), async () => { previousPanelState = capturePanelState(); await showPanel(); query('#project-title-dialog').textContent = '已登记工作区'; const list = await desktop.listProjects(); const details = query('#project-details'); details.replaceChildren(); query('#project-actions').replaceChildren(); for (const item of list) { const row = node('div', `${item.name || item.projectId} · ${item.workspaceId} · ${item.directory} · ${statusText(item.state)}${item.lastOpenedAt ? ` · ${new Date(item.lastOpenedAt).toLocaleString('zh-CN')}` : ''}`, { class: 'pathrow', 'data-workspace-id': item.workspaceId }); details.append(row); if (item.state === 'available' || item.state === 'unavailable') { const action = makeButton(item.state === 'available' ? '打开工作区' : '打开历史修订', async () => enterWorkspace(await desktop.openRegistered(item.workspaceId), { fromLegacyDialog: true }), details); action.dataset.action = 'open-workspace'; action.dataset.workspaceId = item.workspaceId; } if (item.state !== 'available') { const relocate = makeButton('重新定位', async () => { const moved = await desktop.relocate(item.workspaceId); if (moved) await enterWorkspace(moved, { fromLegacyDialog: true }); }, details); relocate.dataset.action = 'relocate'; relocate.dataset.workspaceId = item.workspaceId; } } if (!list.length) details.append(node('p', '尚无已登记工作区，请使用“打开项目”。')); }));
 query('#show-demo').addEventListener('click', () => busy(query('#show-demo'), async () => {
   const result = await desktop.demo('R18', 'review-failure'); context = await desktop.context(); query('#legacy-home').hidden = true; query('#legacy-preview').hidden = false; if (panel.open) panel.close();
   activeWorkspaceId = result.workspaceId; activeWorkspaceKey = result.workspaceId; workspaceGeneration += 1; previewState = null; syncPreview(null); initialOpenedKey = null; initialOpenInFlightKey = null; initialOpenSuppressedKey = null; initialOpenRetryAfter = 0; revisionHistory = null; revisionInfoCache = new Map(); if (historyPollTimer) clearInterval(historyPollTimer);
@@ -923,9 +928,9 @@ function renderRecentProjects(items) {
   }
   if (!recent.length) list.append(node('p', '暂无最近项目。可打开目录，或查看已登记工作区。'));
 }
-async function openRegisteredInDialog(item) { try { await enterWorkspace(await desktop.openRegistered(item.workspaceId)); } catch (error) { notice(`无法打开历史修订：${error.message}`, true); } }
-async function relocateInDialog(item) { const result = await desktop.relocate(item.workspaceId); if (result) await enterWorkspace(result); else await restorePanelState(); }
-void refreshRecentProjects();
+async function openRegisteredInDialog(item) { try { await enterWorkspace(await desktop.openRegistered(item.workspaceId), { fromLegacyDialog: true }); } catch (error) { notice(`无法打开历史修订：${error.message}`, true); } }
+async function relocateInDialog(item) { const result = await desktop.relocate(item.workspaceId); if (result) await enterWorkspace(result, { fromLegacyDialog: true }); else await restorePanelState(); }
+if (location.hash === '#legacy') void refreshRecentProjects();
 if (typeof desktop.onWorkbenchShortcut === 'function') desktop.onWorkbenchShortcut((action) => {
   if (action === 'open-project') query('#choose-project').click();
   if (action === 'focus-workbench') focusWorkbench();
