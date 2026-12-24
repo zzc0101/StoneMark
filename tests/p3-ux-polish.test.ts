@@ -345,119 +345,73 @@ test('P3 左上角品牌 Logo 去除「石标」印章副标，且扩充图标�
   }
 });
 
-test('P3 侧栏项目胶囊与下拉弹层：0 项目不误报已打开项目，展开态与胶囊等宽不越界、折叠态向右弹出，且提供示例入口与待验收角标', async () => {
+test('P3 新信息架构：侧栏彻底移除项目下拉与工作台入口，工作台提供顶部项目面包屑与无项目返回引导', async () => {
+  const sidebarSrc = readFileSync('src/desktop/ui/sidebar.js', 'utf8');
+  const appSrc = readFileSync('src/desktop/ui/app.js', 'utf8');
+  assert.doesNotMatch(sidebarSrc, /c-project-popover|openProjectPopover|computeProjectPopoverPosition/u, 'sidebar.js 不应保留旧项目切换弹层');
+  assert.doesNotMatch(appSrc, /c-project-pill|c-sidebar-nav-project|data-project-context-group/u, 'app.js 不应保留侧栏项目选择下拉与工作台分组');
+  assert.match(appSrc, /primaryNavKeys\s*=\s*\['home',\s*'projects',\s*'board',\s*'flows',\s*'delivery'\]/u, '左侧主导航应只保留 5 个全局入口');
+  assert.match(appSrc, /listGlobalIssues\?\.\(\{\s*status:\s*'readyForReview'\s*\}\)|listGlobalIssues\(\{\s*status:\s*'readyForReview'\s*\}\)/u, '侧栏待验收角标应优先从全局汇总接口获取');
+
   const env = installMiniDom();
   try {
-    const sidebarMod = await import(pathToFileURL(path.resolve('src/desktop/ui/sidebar.js')).href) as {
-      computeProjectPopoverPosition: (input: Record<string, unknown>) => { left: number; top: number; width: number | null };
-      createSidebarController: (input: Record<string, unknown>) => any;
+    const wbMod = await import(pathToFileURL(path.resolve('src/desktop/views/workbench.js')).href) as {
+      mountWorkbench: (root: MiniEl, params?: Record<string, unknown>, ctx?: Record<string, unknown>) => void;
     };
+    const root = new MiniEl('section');
+    env.body.append(root);
+    const cleanups: Array<() => void> = [];
 
-    // 1. 展开态（204px 侧栏，胶囊 left=10, width=184）：弹层严格与胶囊等宽（184px），右边缘 194 <= 204 绝不越界压住主画面
-    const expanded = sidebarMod.computeProjectPopoverPosition({
-      btnRect: { left: 10, top: 56, right: 194, bottom: 88, width: 184, height: 32 },
-      sidebarRect: { left: 0, top: 0, right: 204, bottom: 900, width: 204, height: 900 },
-      popWidth: 184,
-      popHeight: 200,
-      viewportWidth: 1440,
-      viewportHeight: 900,
-      collapsed: false,
-    });
-    assert.equal(expanded.left, 10);
-    assert.equal(expanded.width, 184);
-    assert.ok(expanded.left + (expanded.width || 0) <= 204 - 8, `展开态项目下拉右边缘不得越过侧栏分割线: ${JSON.stringify(expanded)}`);
+    // 1. 无项目进入 /workbench：清晰引导前往「项目」页选择项目
+    env.win.stonemarkViewBridge = {
+      snapshot: () => ({ context: { kind: 'empty' }, workspaceId: null }),
+      subscribe: () => () => {},
+      bindCanvas: async () => {},
+    };
+    env.win.stonemarkDesktop = {
+      previewViewport: async () => ({ mode: 'responsive', displayScale: 1 }),
+    };
+    wbMod.mountWorkbench(root, {}, { isCurrent: () => true, search: new URLSearchParams(), cleanup: (fn: () => void) => cleanups.push(fn) });
+    assert.equal(root.querySelector('.c-empty-guide-card'), null, '无激活项目进入工作台不应再渲染叠石大白卡');
+    assert.equal(root.querySelector('.c-brand-mark-hero'), null, '工作台空态不应再渲染叠石大图标');
+    assert.ok(root.querySelector('[data-quiet-empty="workbench"]'), '工作台无项目时应展示极简轻提示空态');
+    const goProjectsBtn = root.querySelector('[data-empty-go-projects]');
+    assert.ok(goProjectsBtn, '无激活项目进入工作台应提供「返回项目列表」按钮');
+    goProjectsBtn!.click();
+    assert.equal(env.win.location.hash, '#/projects');
+    for (const fn of cleanups.splice(0)) fn();
 
-    // 2. 折叠态（60px 侧栏）：向右弹出（left=68），使用折叠态宽度（width: null 由 .c-from-collapsed CSS 228px 控制）
-    const collapsed = sidebarMod.computeProjectPopoverPosition({
-      btnRect: { left: 12, top: 56, right: 48, bottom: 90, width: 36, height: 34 },
-      sidebarRect: { left: 0, top: 0, right: 60, bottom: 900, width: 60, height: 900 },
-      popWidth: 228,
-      popHeight: 200,
-      viewportWidth: 1440,
-      viewportHeight: 900,
-      collapsed: true,
-    });
-    assert.equal(collapsed.left, 68);
-    assert.equal(collapsed.width, null);
-
-    // 3. 交互验证：0 项目态胶囊不亮绿点、不误报「订单验收样例 R17」，点击弹出含「体验示例项目」入口
-    const host = new MiniEl('div');
-    const appRoot = new MiniEl('div');
-    const sidebar = new MiniEl('aside');
-    const toggleBtn = new MiniEl('button');
-    const moreBtn = new MiniEl('button');
-    const projectBtn = new MiniEl('button');
-    const projectName = new MiniEl('span');
-    projectName.className = 'c-project-name';
-    projectName.textContent = '选择项目';
-    projectBtn.append(projectName);
-    sidebar.append(projectBtn);
-    appRoot.append(sidebar);
-    host.append(appRoot);
-    env.body.append(host);
-
-    let demoClicked = 0;
-    let projectsData: Array<Record<string, unknown>> = [];
-    const ctrl = sidebarMod.createSidebarController({
-      host,
-      appRoot,
-      sidebar,
-      toggleBtn,
-      moreBtn,
-      projectBtn,
-      onNavigate: () => {},
-      onOpenKeyboardHelp: () => {},
-      onOpenDemo: async () => { demoClicked += 1; },
-      loadProjects: async () => projectsData,
-      win: env.win,
-      doc: env.doc,
-      storage: env.win.localStorage,
-    });
-
-    // 模拟未打开真实工作区（0 项目 / 内存态）：hasProject=false
-    ctrl.setCurrentProject({ name: '', workspaceId: null, hasProject: false });
-    assert.equal(projectBtn.classList.contains('c-has-project'), false, '0 项目态项目胶囊不得亮绿点');
-    assert.equal(projectName.textContent, '选择项目', '0 项目态项目胶囊应显示「选择项目」而非内存演示名');
-    assert.doesNotMatch(projectName.textContent, /订单验收样例|R17/u);
-
-    // 0 项目点击胶囊弹出菜单：应不带 .c-from-collapsed 且含「体验示例项目」入口
-    await ctrl.openProjectPopover();
-    const zeroPop = host.querySelector('.c-project-popover')!;
-    assert.ok(zeroPop, '0 项目态点击胶囊应弹出项目菜单');
-    assert.equal(zeroPop.classList.contains('c-from-collapsed'), false, '展开态下拉不得挂 .c-from-collapsed');
-    assert.equal(zeroPop.style.width, '184px', '展开态下拉应与胶囊等宽 184px');
-    const demoItem = zeroPop.querySelector('.c-project-popover-demo');
-    assert.ok(demoItem, '0 项目态下拉菜单应提供「体验示例项目」入口');
-    demoItem!.click();
-    assert.equal(demoClicked, 1, '点击下拉菜单中的「体验示例项目」应触发 onOpenDemo');
-
-    // 有已登记项目时：演示名经 formatProjectDisplayName 友好展示，且待验收数渲染 .c-project-popover-badge
-    projectsData = [
-      { workspaceId: 'ws-demo', name: '订单验收样例 R17', readyForReview: 3 },
-    ];
-    ctrl.setCurrentProject({ name: '订单验收样例 R17', workspaceId: 'ws-demo', hasProject: true });
-    assert.equal(projectBtn.classList.contains('c-has-project'), true);
-    assert.equal(projectName.textContent, '订单管理示例', '胶囊展示名应经 formatProjectDisplayName 美化');
-
-    await ctrl.openProjectPopover();
-    const popWithProjects = host.querySelector('.c-project-popover')!;
-    assert.match(popWithProjects.textContent, /订单管理示例/u);
-    assert.doesNotMatch(popWithProjects.textContent, /订单验收样例 R17/u);
-    const badge = popWithProjects.querySelector('.c-project-popover-badge');
-    assert.ok(badge, '有待验收项的项目应在下拉列表显示 .c-project-popover-badge 角标');
-    assert.equal(badge!.textContent, '3');
-
-    ctrl.destroy();
-
-    // 静态验证 app.js 仅在 context.kind === 'workspace' && workspaceId 时置 hasProject=true
-    const appSrc = readFileSync('src/desktop/ui/app.js', 'utf8');
-    assert.match(appSrc, /const hasProject = snapshot\.context\?\.kind === 'workspace' && Boolean\(snapshot\.workspaceId\);/u);
+    // 2. 有项目进入 /workbench：顶部渲染项目面包屑（返回项目 + 美化后的当前项目名）
+    env.win.location.hash = '#/workbench';
+    env.win.stonemarkViewBridge = {
+      snapshot: () => ({
+        workspaceId: 'ws-demo',
+        context: { kind: 'workspace', workspaceId: 'ws-demo' },
+        index: { project: { name: '订单验收样例 R17', entryPageId: 'p1' }, pages: [{ pageId: 'p1', name: '首页', path: 'index.html', status: 'present' }] },
+        preview: { workspaceId: 'ws-demo', revisionId: 'R1', pageId: 'p1', pagePath: 'index.html' },
+        history: { revisions: [{ revisionId: 'R1' }] },
+      }),
+      subscribe: () => () => {},
+      bindCanvas: async () => {},
+    };
+    env.win.stonemarkDesktop = {
+      previewViewport: async () => ({ mode: 'responsive', displayScale: 1 }),
+      listFeedbackIssues: async () => ({ items: [], nextOffset: null }),
+    };
+    wbMod.mountWorkbench(root, {}, { isCurrent: () => true, search: new URLSearchParams(), cleanup: (fn: () => void) => cleanups.push(fn) });
+    const projectCrumb = root.querySelector('[data-wb-project-name]');
+    const backBtn = root.querySelector('[data-wb-back-projects]');
+    assert.ok(projectCrumb && backBtn, '工作台顶部应展示当前项目名称与「返回项目」按钮');
+    assert.equal(projectCrumb!.textContent, '订单管理示例', '工作台面包屑项目名应经 formatProjectDisplayName 美化');
+    backBtn!.click();
+    assert.equal(env.win.location.hash, '#/projects', '点击「返回项目」应跳转 /projects');
+    for (const fn of cleanups.splice(0)) fn();
   } finally {
     env.restore();
   }
 });
 
-test('P3 样式与全站视图回归守卫：零 .c-kicker / .c-brand-seal 残留、页头呼吸比例、模式岛窄窗折叠、统一空态卡与演示副本命名', () => {
+test('P3 样式与全站视图回归守卫：零 .c-kicker / .c-brand-seal / .c-project-pill 残留、页头呼吸比例、模式岛窄窗折叠、统一空态卡与演示副本命名', () => {
   const appCss = readFileSync('src/desktop/styles/app.css', 'utf8');
   const workbenchCss = readFileSync('src/desktop/styles/workbench.css', 'utf8');
   const settingsCss = readFileSync('src/desktop/styles/settings.css', 'utf8');
@@ -466,29 +420,34 @@ test('P3 样式与全站视图回归守卫：零 .c-kicker / .c-brand-seal 残�
   const handoffCss = readFileSync('src/desktop/styles/handoff.css', 'utf8');
   const mainTs = readFileSync('src/desktop/main.ts', 'utf8');
 
-  // 1. 项目下拉弹层宽度与双主题样式、清理 .c-brand-seal
-  assert.match(appCss, /\.c-ui \.c-project-popover\{[^}]*width:184px;min-width:184px;/u, '展开态项目下拉应严格 184px 不越界');
-  assert.match(appCss, /\.c-ui \.c-project-popover\.c-from-collapsed\{[^}]*width:228px;min-width:228px;/u, '折叠态项目下拉才采用 228px');
-  assert.match(appCss, /\.c-ui \.c-project-popover-badge\{/u);
-  assert.match(appCss, /\.c-ui\[data-theme="dark"\] \.c-project-popover-badge\{/u);
+  // 1. 清理已下线的侧栏项目选择器与 .c-brand-seal，确认全局筛选/项目标签与工作台面包屑样式存在
+  assert.doesNotMatch(appCss, /\.c-project-popover|\.c-project-pill/u, 'app.css 不应残留已移除的侧栏项目选择器样式');
+  assert.match(appCss, /\.c-ui \.c-project-filter-select\{/u);
+  assert.match(appCss, /\.c-ui \.c-project-tag\{/u);
+  assert.match(workbenchCss, /\.c-ui \.c-wb-breadcrumb\{/u);
   assert.doesNotMatch(appCss, /\.c-brand-seal/u, 'app.css 不应残留已下线的 .c-brand-seal');
   assert.doesNotMatch(workbenchCss, /\.c-brand-seal/u, 'workbench.css 不应残留已下线的 .c-brand-seal');
 
-  // 2. 页头呼吸比例校准
-  assert.match(appCss, /\.c-ui \.c-page-head\{[^}]*padding:20px 26px 20px;/u);
+  // 2. 页头呼吸比例校准（方案 C 压薄通透页头）
+  assert.match(appCss, /\.c-ui \.c-page-head\{[^}]*padding:14px 26px 12px;/u);
   assert.match(appCss, /\.c-ui \.c-page-head h1\{[^}]*margin:0;/u);
-  assert.match(appCss, /\.c-ui \.c-page-head \.c-lead\{[^}]*margin-top:6px;/u);
-  assert.match(settingsCss, /\.c-ui \.c-settings>\.c-page-head\{padding:20px 26px 20px\}/u);
+  assert.match(appCss, /\.c-ui \.c-page-head \.c-lead\{[^}]*margin-top:4px;/u);
+  assert.match(settingsCss, /\.c-ui \.c-settings>\.c-page-head\{padding:14px 26px 12px\}/u);
   assert.match(flowsCss, /\.c-ui \.c-recording-head\{padding:14px 26px 14px\}/u);
-  assert.match(issuesCss, /\.c-ui \.c-issues \.c-page-head\{padding:20px 26px 20px\}/u);
+  assert.match(issuesCss, /\.c-ui \.c-issues \.c-page-head\{padding:14px 26px 12px\}/u);
 
-  // 3. 图标化控件、窄窗模式岛与统一无项目叠石引导卡
+  // 3. 图标化控件、窄窗模式岛与统一极简安静空态（无叠石大白卡）
   assert.match(appCss, /\.c-ui \.c-wb-icon-btn[\s\S]*?width:28px;min-width:28px;height:28px;/u);
   assert.match(appCss, /\.c-ui \.c-wb-select-wrap\{[^}]*height:28px;min-height:28px;/u);
-  assert.match(appCss, /\.c-ui \.c-empty-guide-card,\s*\.c-ui \.c-workspace-empty-card\{/u);
-  assert.match(appCss, /\.c-ui\[data-theme="dark"\] \.c-empty-guide-card,/u);
-  assert.match(workbenchCss, /@media\(max-width:1180px\)\{[^}]*\.c-ui \.c-wb-mode-label\{display:none\}/u, '窄窗 <=1180px 应隐藏模式岛文字标签仅保留图标+快捷键徽标');
+  assert.match(appCss, /\.c-ui \.c-quiet-empty\{/u);
+  assert.match(appCss, /\.c-ui \.c-quiet-empty-icon\{/u);
+  assert.match(appCss, /\.c-ui\[data-theme="dark"\] \.c-quiet-empty-icon\{/u);
+  assert.match(appCss, /\.c-ui \.c-quiet-empty-link\{/u);
+  assert.doesNotMatch(appCss, /\.c-empty-guide-card|\.c-workspace-empty-card/u, 'app.css 不应再保留旧叠石大白卡样式');
+  assert.match(workbenchCss, /@media\(max-width:1180px\)\{[^}]*\.c-ui \.c-wb-dock-kbd\{display:none\}/u, '窄窗 <=1180px 应先隐藏快捷键徽标保留中文模式名');
+  assert.match(workbenchCss, /@media\(max-width:860px\)\{[^}]*\.c-ui \.c-wb-mode-label\{display:none\}/u, '更窄窗 <=860px 应再隐藏模式文字退化为纯图标');
   assert.match(workbenchCss, /\.c-ui \.c-workbench-body\.c-is-no-project\{/u);
+  assert.match(workbenchCss, /\.c-ui \.c-workbench-body\.c-is-no-project \.c-quiet-empty-stage\{height:100%\}/u);
   assert.match(handoffCss, /\.c-ui \.c-handoff-rev-chip\{/u);
 
   // 4. 全站 18 个视图文件无 .c-kicker / R1·基线 / orders-r17 暴露
@@ -506,4 +465,47 @@ test('P3 样式与全站视图回归守卫：零 .c-kicker / .c-brand-seal 残�
   assert.match(mainTs, /rawManifest\.name\s*=\s*'订单管理示例'/u);
   const sampleManifest = JSON.parse(readFileSync('samples/orders-r17/stonemark.project.json', 'utf8'));
   assert.equal(sampleManifest.projectId, 'orders-demo', '不得修改仓库 samples/orders-r17 源文件');
+});
+
+test('全站 9 处按钮精修回归守卫：作用域隔离、尺寸边框齐平、单主按钮与无重复类', () => {
+  const appCss = readFileSync('src/desktop/styles/app.css', 'utf8');
+  const deliveryCss = readFileSync('src/desktop/styles/delivery.css', 'utf8');
+  const flowsCss = readFileSync('src/desktop/styles/flows.css', 'utf8');
+  const workbenchCss = readFileSync('src/desktop/styles/workbench.css', 'utf8');
+  const settingsJs = readFileSync('src/desktop/views/settings.js', 'utf8');
+  const projectsManageJs = readFileSync('src/desktop/views/projects-manage.js', 'utf8');
+  const exportJs = readFileSync('src/desktop/views/export.js', 'utf8');
+
+  // 1. delivery.css 不再污染全站 .c-input / .c-select
+  assert.doesNotMatch(deliveryCss, /^\.c-ui \.c-select,\.c-ui \.c-input\{/mu, 'delivery.css 必须将 .c-select/.c-input 收紧到 .c-export-card');
+  assert.match(deliveryCss, /\.c-ui \.c-export-card \.c-select,\.c-ui \.c-export-card \.c-input\{/u);
+
+  // 2. 刷新按钮 30×30px / 8px / line-2，工作台顶栏统一 28px / line-2
+  assert.match(appCss, /\.c-ui \.c-iconbtn\.c-board-refresh-btn,\s*\.c-ui \.c-iconbtn\.c-handoff-refresh-btn\{[^}]*width:30px;min-width:30px;height:30px;min-height:30px;padding:0;border-radius:8px;\s*border:1px solid var\(--line-2\);/u);
+  assert.match(workbenchCss, /\.c-ui \.c-wb-back-projects\{[^}]*height:28px;min-height:28px;/u);
+  assert.match(workbenchCss, /\.c-ui \.c-wb-nav-row \.c-tab\{[^}]*height:28px;min-height:28px/u);
+
+  // 3. 侧栏底部方案 1 极简单行、搜索框 34px、折叠态统一 36×36px
+  assert.match(appCss, /\.c-ui \.c-sidebar-search \.c-sidebar-search-btn\{[^}]*height:34px;/u);
+  assert.match(appCss, /\.c-ui \.c-sidebar-foot\{[^}]*border-top:1px solid var\(--line\);[^}]*flex-direction:row;align-items:center;/u);
+  assert.match(appCss, /\.c-ui \.c-sidebar-tool-btn\{[^}]*width:28px;height:28px;[^}]*border:0;background:transparent;/u);
+  assert.doesNotMatch(appCss, /\.c-sidebar-utils|\.c-sidebar-more-btn|\.c-more-popover/u);
+  assert.match(appCss, /\.c-ui \.c-app\.c-sidebar-collapsed \.c-mainnav\.c-sidebar-nav a\{[^}]*width:36px;height:36px;/u);
+
+  // 4. 暗色按钮质感 & 分段/空态链接防换行
+  assert.match(appCss, /\.c-ui\[data-theme="dark"\] \.c-btn\{background:rgba\(255,255,255,\.06\);/u);
+  assert.match(appCss, /\.c-ui\[data-theme="dark"\] \.c-btn:hover:not\(:disabled\)\{[^}]*background:rgba\(255,255,255,\.10\)/u);
+  assert.match(appCss, /\.c-ui\[data-theme="dark"\] \.c-btn\.c-primary\{[^}]*border-color:transparent;/u);
+  assert.match(appCss, /\.c-ui \.c-viewseg button\{[^}]*white-space:nowrap;flex:none;/u);
+  assert.match(appCss, /\.c-ui \.c-quiet-empty-link\{[^}]*white-space:nowrap;flex:none;/u);
+
+  // 5. 流程详情头防溢出 + 30px 版本框 + 节奏按钮防换行
+  assert.match(flowsCss, /\.c-flow-detail-head\{[^}]*flex-wrap:wrap;/u);
+  assert.match(flowsCss, /\.c-ui \.c-wb-select-wrap\.c-flow-rev-wrap\{height:30px;min-height:30px;border-radius:8px\}/u);
+  assert.match(flowsCss, /\.c-ui \.c-pace-seg button\{[^}]*white-space:nowrap;flex:none;/u);
+
+  // 6. 设置页无重复 c-btn 类、无双保存冗余；项目管理危险区移除保存为模板；交付顶栏按钮对齐 30px
+  assert.doesNotMatch(settingsJs, /button\([^)]*class:\s*'c-btn\b/u, 'settings.js 调用 button() 不得再传入重复 c-btn 类');
+  assert.doesNotMatch(projectsManageJs, /c-danger-note[\s\S]*saveTemplate|saveTemplate[\s\S]*c-danger-note.*\[archive,\s*saveTemplate/u);
+  assert.doesNotMatch(exportJs, /deliveryBackAll[\s\S]{0,60}size:\s*'sm'|size:\s*'sm'[\s\S]{0,60}deliveryBackAll/u, '交付顶栏「返回全部项目」不应使用 sm 高度');
 });

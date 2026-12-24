@@ -1,14 +1,74 @@
-import { h, button, toast, AI_HOST_OPTIONS, getDefaultAIHost, setDefaultAIHost } from '../ui/components.js';
+import { h, button, toast, brandMarkSvg, AI_HOST_OPTIONS, getDefaultAIHost, setDefaultAIHost } from '../ui/components.js';
 import { iconEl } from '../ui/icons.js';
-import { formatPlatformLabel, formatProjectDisplayName } from '../ui/labels.js';
+import { formatPlatformLabel, formatProjectDisplayName, humanizeTechnicalText } from '../ui/labels.js';
 import { navigate } from '../ui/router.js';
 import { getLocale, onLocaleChange } from '../ui/i18n.js';
 
 const FALLBACK = {
-  settings: { title:'设置', help:'管理主题外观、默认画布视口、AI 助手接入与本机服务状态。', general:'常规', ai:'AI 接入', diagnostics:'诊断', theme:'主题', themeSystem:'跟随系统', themeLight:'浅色', themeDark:'深色', viewport:'默认视口', network:'允许的网络来源', entry:'默认入口页面', scenario:'默认场景', save:'保存设置', saved:'设置已保存。', noWorkspace:'打开一个已登记工作区后可编辑工作区设置。', service:'服务状态', storage:'存储用量', retry:'重试', previewRecovery:'预览恢复', recoverPage:'重开当前页', recoverEntry:'从入口重开', recoverRetry:'重试桌面服务', openAI:'打开 AI 接入', handoff:'交接与连接诊断', diagnosticEmpty:'当前没有诊断信息。', diagnosticFailed:'诊断读取失败，请重试。', serviceFailed:'服务状态读取失败，请重试。', settingsFailed:'工作区设置读取失败，请重试。', resolved:'当前预览默认值', resolve:'解析预览默认值', unknown:'未知', responsive:'自适应', desktop:'桌面', mobile:'手机', custom:'自定义', fit:'适应窗口', inherit:'继承项目默认', none:'无场景', width:'宽', height:'高', originsHint:'每行一个 HTTP(S) 来源', language:'界面语言', languageZh:'简体中文', statusReady:'已就绪', statusNotReady:'未就绪' },
-  quality: { liveReady:'已应用主题：{theme}', liveSaved:'设置已保存。', errorRetry:'操作失败，请重试。', empty:'暂无内容' },
+  settings: {
+    title: '设置',
+    help: '管理外观主题、默认偏好、AI 助手接入、快捷键与本机服务状态。',
+    general: '常规',
+    ai: 'AI 接入',
+    shortcuts: '快捷键',
+    diagnostics: '诊断与数据',
+    theme: '外观主题',
+    themeSystem: '跟随系统',
+    themeLight: '浅色模式',
+    themeDark: '深色模式',
+    viewport: '默认预览视口',
+    startupPage: '启动默认页面',
+    startupHome: '首页（数据看板）',
+    startupProjects: '项目列表',
+    defaultExportDir: '默认导出目录',
+    exportDirAsk: '每次导出时询问',
+    chooseDir: '选择目录…',
+    clearExportDir: '改为每次询问',
+    save: '保存设置',
+    saved: '设置已保存。',
+    noWorkspace: '打开一个已登记工作区后可编辑工作区设置。',
+    service: '本地后台服务',
+    storage: '本机数据与存储',
+    retry: '刷新状态',
+    previewRecovery: '预览与服务恢复',
+    recoverPage: '重开当前页',
+    recoverEntry: '从入口重开',
+    recoverRetry: '重启本地后台服务',
+    openDataDir: '打开数据目录',
+    openServiceLog: '查看服务日志',
+    openAI: '打开 AI 接入',
+    handoff: '交接与连接诊断',
+    diagnosticEmpty: '本机服务、数据目录与工作区状态全部正常。',
+    diagnosticFailed: '诊断读取失败，请重试。',
+    serviceFailed: '服务状态读取失败，请重试。',
+    settingsFailed: '工作区设置读取失败，请重试。',
+    unknown: '未知',
+    responsive: '自适应',
+    desktop: '桌面',
+    mobile: '手机',
+    custom: '自定义',
+    fit: '适应窗口',
+    width: '宽',
+    height: '高',
+    language: '界面语言',
+    languageZh: '简体中文',
+    languageEn: 'English',
+    statusReady: '运行正常',
+    statusNotReady: '未就绪',
+  },
+  quality: { liveReady: '已应用主题：{theme}', liveSaved: '设置已保存。', errorRetry: '操作失败，请重试。', empty: '暂无内容' },
 };
+
 const AI_PRECONFIG_PREFIX = 'stonemark.aiHostPreconfig.';
+const STARTUP_PAGE_KEY = 'stonemark.startupPage';
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const AI_HOST_TABS = [
+  { id: 'codex', label: 'Codex', format: 'TOML', pathHint: '~/.codex/config.toml' },
+  { id: 'claude-code', label: 'Claude Code', format: 'JSON', pathHint: '.mcp.json / claude_desktop_config.json' },
+  { id: 'antigravity', label: 'Antigravity', format: 'JSON', pathHint: '~/.gemini/antigravity/mcp_config.json' },
+  { id: 'dsh', label: 'DSH', format: 'JSON', pathHint: 'DSH MCP 插件配置' },
+];
+
 let messages = FALLBACK;
 const t = (key, fallback = '') => key.split('.').reduce((value, part) => value?.[part], messages) || fallback;
 
@@ -23,6 +83,7 @@ function context() { return window.stonemarkFlowContext?.() || window.stonemarkV
 function workspaceId() { return context()?.workspaceId || null; }
 function safeStorage() { try { return window.localStorage; } catch { return null; } }
 function systemDark() { return Boolean(window.matchMedia?.('(prefers-color-scheme: dark)').matches); }
+
 function applyTheme(mode, root) {
   const actual = mode === 'system' ? (systemDark() ? 'dark' : 'light') : mode;
   root.dataset.theme = actual;
@@ -30,8 +91,56 @@ function applyTheme(mode, root) {
   root.style.colorScheme = actual;
   return actual;
 }
-function readTheme() { const value = safeStorage()?.getItem('stonemark-theme'); return ['system', 'light', 'dark'].includes(value) ? value : 'system'; }
-function saveTheme(mode) { try { safeStorage()?.setItem('stonemark-theme', mode); } catch { /* 本机存储不可用时仍应用当前会话主题。 */ } }
+
+function readTheme() {
+  const value = safeStorage()?.getItem('stonemark-theme');
+  return ['system', 'light', 'dark'].includes(value) ? value : 'system';
+}
+
+function saveTheme(mode) {
+  try { safeStorage()?.setItem('stonemark-theme', mode); } catch { /* 本机存储不可用时仍应用当前会话主题。 */ }
+}
+
+function saveStartupPageCache(pageValue) {
+  try { safeStorage()?.setItem(STARTUP_PAGE_KEY, pageValue === 'projects' ? 'projects' : 'home'); } catch { /* ignore */ }
+}
+
+function isMacPlatform() {
+  if (window.stonemarkDesktop?.platform) return window.stonemarkDesktop.platform === 'darwin';
+  return /Mac|iPhone|iPad|iPod/i.test(navigator?.platform || navigator?.userAgent || '');
+}
+
+/** 轻量线性 SVG 图标（复用 icons.js，补充 keyboard 与 activity） */
+function tabIconEl(name) {
+  if (name === 'settings' || name === 'sparkles') return iconEl(name, { size: 15 });
+  const shapes = name === 'keyboard'
+    ? [
+      ['rect', { x: '1.8', y: '3.6', width: '12.4', height: '8.8', rx: '1.8' }],
+      ['path', { d: 'M4.4 6.6h.01M7.2 6.6h.01M10 6.6h.01M11.6 6.6h.01M5 9.8h6' }],
+    ]
+    : [
+      ['path', { d: 'M1.8 8.4h2.6l1.7-4.4 2.6 8 1.9-4.6h3.6' }],
+    ];
+  const make = (tag) => (typeof document.createElementNS === 'function' ? document.createElementNS(SVG_NS, tag) : document.createElement(tag));
+  const svg = make('svg');
+  svg.setAttribute('class', 'c-svg-icon');
+  svg.setAttribute('data-icon', name);
+  svg.setAttribute('width', '15');
+  svg.setAttribute('height', '15');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.5');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  for (const [tag, attrs] of shapes) {
+    const child = make(tag);
+    for (const [k, v] of Object.entries(attrs)) child.setAttribute(k, String(v));
+    svg.append(child);
+  }
+  return svg;
+}
 
 function readPreconfiguredHost(host) {
   try {
@@ -102,30 +211,107 @@ function field(label, control, description) {
   if (description) wrap.append(h('small', { class: 'c-settings-muted', text: description }));
   return wrap;
 }
+
+function settingRow({ title, description, control, className = '', dataset = null }) {
+  const copy = h('div', { class: 'c-setting-row-copy' }, [
+    h('div', { class: 'c-setting-row-title', text: title }),
+    description ? h('div', { class: 'c-setting-row-desc', text: description }) : null,
+  ]);
+  const right = h('div', { class: 'c-setting-row-control' }, Array.isArray(control) ? control : [control]);
+  return h('div', { class: `c-setting-row${className ? ` ${className}` : ''}`, ...(dataset ? { dataset } : {}) }, [copy, right]);
+}
+
 function selectOption(value, label) { return h('option', { value, text: label }); }
+
 function formatBytes(value) {
   const bytes = Number(value ?? 0);
-  if (!Number.isFinite(bytes) || bytes < 1024) return `${Math.max(0, Math.round(bytes || 0))} 字节`;
+  const en = getLocale() === 'en-US';
+  if (!Number.isFinite(bytes) || bytes < 1024) return `${Math.max(0, Math.round(bytes || 0))} ${en ? 'B' : '字节'}`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function formatShareDate(value) {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  const locale = getLocale() === 'en-US' ? 'en-US' : 'zh-CN';
+  return date.toLocaleString(locale, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+}
+
+function formatCompactPath(dirPath) {
+  const text = String(dirPath || '').trim();
+  if (!text) return '';
+  if (text.length <= 42) return text;
+  const parts = text.split(/[\\/]/).filter(Boolean);
+  if (parts.length <= 2) return text;
+  return `…/${parts.slice(-2).join('/')}`;
+}
+
+function buildThemePreviewVisual(mode) {
+  if (mode === 'system') {
+    return h('div', { class: 'c-theme-preview c-theme-preview-system', 'aria-hidden': 'true' }, [
+      h('div', { class: 'c-theme-half c-theme-half-light' }, [
+        h('span', { class: 'c-tp-bar' }),
+        h('span', { class: 'c-tp-card' }),
+      ]),
+      h('div', { class: 'c-theme-half c-theme-half-dark' }, [
+        h('span', { class: 'c-tp-bar' }),
+        h('span', { class: 'c-tp-card' }),
+      ]),
+    ]);
+  }
+  return h('div', { class: `c-theme-preview c-theme-preview-${mode}`, 'aria-hidden': 'true' }, [
+    h('div', { class: 'c-tp-sidebar' }, [
+      h('span', { class: 'c-tp-dot' }),
+      h('span', { class: 'c-tp-line' }),
+      h('span', { class: 'c-tp-line c-short' }),
+    ]),
+    h('div', { class: 'c-tp-main' }, [
+      h('span', { class: 'c-tp-bar' }),
+      h('span', { class: 'c-tp-card' }),
+      h('span', { class: 'c-tp-card c-sm' }),
+    ]),
+  ]);
+}
+
+function kbdGroup(keys) {
+  const parts = [];
+  keys.forEach((key, idx) => {
+    if (idx > 0) parts.push(h('span', { class: 'c-kbd-plus', text: '+' }));
+    parts.push(h('kbd', { class: 'c-kbd', text: key }));
+  });
+  return h('span', { class: 'c-kbd-group' }, parts);
 }
 
 export async function mountSettings(root, _params = {}, routeCtx = {}) {
   const page = h('div', { class: 'c-settings' });
   root.replaceChildren(page);
-  let theme = readTheme();
+  const initialPref = window.stonemarkTheme?.getPreference?.();
+  let theme = ['system', 'light', 'dark'].includes(initialPref) ? initialPref : readTheme();
+  let themeSyncedFromEvent = false;
+  let activeSyncThemePressed = null;
   const initialTab = routeCtx.search?.get('tab');
-  let activeTab = ['general', 'ai', 'diagnostics'].includes(initialTab) ? initialTab : 'general';
+  let activeTab = ['general', 'ai', 'shortcuts', 'diagnostics'].includes(initialTab) ? initialTab : 'general';
   let selectedAIHost = getDefaultAIHost();
-  let appPrefs = { defaultViewport: { mode: 'responsive', zoom: 'fit' }, defaultAIHost: selectedAIHost };
-  let version = null;
+  let appPrefs = {
+    defaultViewport: { mode: 'responsive', zoom: 'fit' },
+    defaultAIHost: selectedAIHost,
+    startupPage: 'home',
+    defaultExportDir: null,
+  };
   let loadedWorkspace = null;
-  let settings = {};
   let disposed = false;
-  let revisionInfo = null;
   let dirtySaving = false;
   const listeners = [];
+  let tabListeners = [];
   const dirtyRegistry = new Map();
+
+  const clearTabListeners = () => {
+    for (const dispose of tabListeners) dispose?.();
+    tabListeners = [];
+  };
 
   const live = h('div', { class: 'c-settings-status', role: 'status', 'aria-live': 'polite' });
   const tabs = h('div', { class: 'c-settings-tabs', role: 'tablist', 'aria-label': '设置分区' });
@@ -133,10 +319,16 @@ export async function mountSettings(root, _params = {}, routeCtx = {}) {
   const host = document.querySelector('.c-ui') || page;
   applyTheme(theme, host);
 
-  // 统一底部「未保存更改」悬浮条
+  const syncDirtyHostClass = (hasDirty) => {
+    host.classList?.toggle?.('c-settings-dirty-active', hasDirty);
+    document.body?.classList?.toggle?.('c-settings-dirty-active', hasDirty);
+  };
+
+  // 统一底部「未保存更改」毛玻璃悬浮条
   const dirtyTextEl = h('span', { class: 'c-settings-dirty-text', text: '有未保存更改' });
   const dirtyDiscardBtn = button('放弃', {
-    class: 'c-btn c-sm c-ghost',
+    size: 'sm',
+    class: 'c-ghost',
     dataset: { settingsDirtyDiscard: '' },
     onClick: () => {
       if (dirtySaving) return;
@@ -169,7 +361,7 @@ export async function mountSettings(root, _params = {}, routeCtx = {}) {
           if (ok === false) allOk = false;
         }
         if (allOk && !disposed) {
-          toast('设置更改已保存');
+          toast('设置更改已保存', { tone: 'success' });
         }
       } finally {
         dirtySaving = false;
@@ -198,6 +390,7 @@ export async function mountSettings(root, _params = {}, routeCtx = {}) {
     dirtyBar.classList.toggle('c-show', hasDirty);
     dirtyBar.setAttribute('aria-hidden', String(!hasDirty));
     dirtyTextEl.textContent = dirtyCount > 1 ? `有未保存更改（${dirtyCount} 项）` : '有未保存更改';
+    syncDirtyHostClass(hasDirty);
     for (const entry of dirtyRegistry.values()) {
       entry.onDirtyStateChange?.(hasDirty);
     }
@@ -208,105 +401,352 @@ export async function mountSettings(root, _params = {}, routeCtx = {}) {
     syncDirtyBar();
   }
 
-  function say(text, kind = 'info') { live.textContent = text; live.dataset.kind = kind; }
-  function isCurrent(id) { return !disposed && id === workspaceId(); }
-  function workspaceSnapshot() { return context(); }
-
-  function buildThemeCard() {
-    const card = h('section', { class: 'c-settings-card' });
-    const controls = h('div', { class: 'c-settings-theme', role: 'group', 'aria-label': t('settings.theme', '主题') });
-    const syncPressed = () => {
-      controls.querySelectorAll('button[data-theme-option]').forEach((item) => {
-        item.setAttribute('aria-pressed', String(item.dataset.themeOption === theme));
-      });
-    };
-    for (const [value, label] of [['system', t('settings.themeSystem', '跟随系统')], ['light', t('settings.themeLight', '浅色')], ['dark', t('settings.themeDark', '深色')]]) {
-      const control = button(label, { class: 'c-btn', 'data-theme-option': value, 'aria-pressed': String(theme === value), onClick: () => {
-        theme = value; saveTheme(theme); if (window.stonemarkTheme?.set) window.stonemarkTheme.set(theme); else window.stonemarkDesktop?.setThemePreference?.(theme)?.catch?.(() => undefined); applyTheme(theme, host); syncPressed(); say(t('quality.liveReady', '已应用主题：{theme}').replace('{theme}', label));
-      } });
-      controls.append(control);
-    }
-    const onThemeChanged = (event) => {
-      const nextPref = event?.detail?.preference;
-      if (['system', 'light', 'dark'].includes(nextPref) && nextPref !== theme) {
-        theme = nextPref;
-        syncPressed();
-      }
-    };
-    window.addEventListener('stonemark:theme-changed', onThemeChanged);
-    listeners.push(() => window.removeEventListener('stonemark:theme-changed', onThemeChanged));
-    card.append(h('h2', { text: t('settings.theme', '主题') }), controls);
-    return card;
+  function say(text, kind = 'info') {
+    live.textContent = text;
+    live.dataset.kind = kind;
   }
 
-  function buildLanguageCard() {
+  function isCurrent(id) { return !disposed && id === workspaceId(); }
+
+  /* ======================== Tab 1 · 常规 ======================== */
+  function buildAppearanceCard() {
     const card = h('section', { class: 'c-settings-card', 'data-settings-language': 'true' });
-    const controls = h('div', { class: 'c-settings-theme', role: 'group', 'aria-label': t('settings.language', '界面语言') });
+    card.append(
+      h('div', { class: 'c-settings-card-header' }, [
+        h('h2', { text: '外观与语言' }),
+        h('p', { class: 'c-settings-muted', text: '自定义界面配色模式与显示语言，选择后立即生效。' }),
+      ]),
+    );
+
+    // 主题 3 张迷你可视化预览卡
+    const themeControls = h('div', { class: 'c-theme-cards', role: 'group', 'aria-label': t('settings.theme', '外观主题') });
+    const syncThemePressed = () => {
+      themeControls.querySelectorAll('button[data-theme-option]').forEach((item) => {
+        const active = item.dataset.themeOption === theme;
+        item.setAttribute('aria-pressed', String(active));
+        item.classList.toggle('c-theme-card-active', active);
+      });
+    };
+    activeSyncThemePressed = syncThemePressed;
+    tabListeners.push(() => {
+      if (activeSyncThemePressed === syncThemePressed) activeSyncThemePressed = null;
+    });
+    const themeOptions = [
+      ['system', t('settings.themeSystem', '跟随系统')],
+      ['light', t('settings.themeLight', '浅色模式')],
+      ['dark', t('settings.themeDark', '深色模式')],
+    ];
+    for (const [value, label] of themeOptions) {
+      const cardBtn = h('button', {
+        type: 'button',
+        class: `c-theme-card${theme === value ? ' c-theme-card-active' : ''}`,
+        'data-theme-option': value,
+        'aria-pressed': String(theme === value),
+        onClick: () => {
+          theme = value;
+          themeSyncedFromEvent = true;
+          saveTheme(theme);
+          if (window.stonemarkTheme?.set) {
+            window.stonemarkTheme.set(theme);
+          } else {
+            const actual = applyTheme(theme, host);
+            window.stonemarkDesktop?.setThemePreference?.(theme)?.catch?.(() => undefined);
+            try {
+              window.dispatchEvent(new CustomEvent('stonemark:theme-changed', { detail: { theme: actual, preference: theme } }));
+            } catch { /* ignore */ }
+          }
+          syncThemePressed();
+          say(t('quality.liveReady', '已应用主题：{theme}').replace('{theme}', label));
+          toast(`已切换外观：${label}`);
+        },
+      }, [
+        buildThemePreviewVisual(value),
+        h('span', { class: 'c-theme-card-foot' }, [
+          h('span', { class: 'c-theme-card-label', text: label }),
+          h('span', { class: 'c-theme-card-check', 'aria-hidden': 'true' }, [iconEl('check', { size: 11 })]),
+        ]),
+      ]);
+      themeControls.append(cardBtn);
+    }
+
+    const themeBlock = h('div', { class: 'c-setting-block' }, [
+      h('div', { class: 'c-setting-row-copy' }, [
+        h('div', { class: 'c-setting-row-title', text: t('settings.theme', '外观主题') }),
+        h('div', { class: 'c-setting-row-desc', text: '选择固定亮/暗外观，或自动跟随系统外观变化。' }),
+      ]),
+      themeControls,
+    ]);
+
+    // 界面语言行内分段胶囊
     const currentLang = () => window.stonemarkLocale?.get?.() || getLocale();
-    const syncPressed = () => {
+    const langControls = h('div', { class: 'c-viewseg c-settings-seg', role: 'group', 'aria-label': t('settings.language', '界面语言') });
+    const syncLangPressed = () => {
       const active = currentLang();
-      controls.querySelectorAll('button[data-locale-option]').forEach((item) => {
-        item.setAttribute('aria-pressed', String(item.dataset.localeOption === active));
+      langControls.querySelectorAll('button[data-locale-option]').forEach((item) => {
+        const selected = item.dataset.localeOption === active;
+        item.setAttribute('aria-pressed', String(selected));
+        item.classList.toggle('c-on', selected);
       });
     };
     for (const [value, label] of [['zh-CN', '简体中文'], ['en-US', 'English']]) {
-      const control = button(label, {
-        class: 'c-btn',
+      const btn = h('button', {
+        type: 'button',
+        class: currentLang() === value ? 'c-on' : '',
         'data-locale-option': value,
         'aria-pressed': String(currentLang() === value),
+        text: label,
         onClick: () => {
           if (window.stonemarkLocale?.set) window.stonemarkLocale.set(value);
           else window.stonemarkDesktop?.setLocalePreference?.(value)?.catch?.(() => undefined);
-          syncPressed();
-          say(value === 'en-US' ? 'Language switched to: English' : '已切换界面语言为：简体中文');
+          syncLangPressed();
+          const msg = value === 'en-US' ? 'Language switched to: English' : '已切换界面语言为：简体中文';
+          say(msg);
+          toast(msg);
         },
       });
-      controls.append(control);
+      langControls.append(btn);
     }
-    const unsubLocale = onLocaleChange(syncPressed);
-    listeners.push(unsubLocale);
-    card.append(
-      h('h2', { text: t('settings.language', '界面语言') }),
-      h('p', { class: 'c-settings-muted', text: '选择应用显示语言，将同步更新界面与顶部菜单栏。' }),
-      controls,
-    );
+    const unsubLocale = onLocaleChange(syncLangPressed);
+    tabListeners.push(unsubLocale);
+
+    const langRow = settingRow({
+      title: t('settings.language', '界面语言'),
+      description: '同步更新应用界面与顶部菜单栏显示语言。',
+      control: langControls,
+    });
+
+    card.append(themeBlock, langRow);
     return card;
   }
 
   function buildGeneral() {
     const fragment = document.createDocumentFragment();
-    fragment.append(buildThemeCard(), buildLanguageCard());
+    fragment.append(buildAppearanceCard());
 
-    // 应用级偏好（本机持久化，未打开项目也可编辑）
+    // 启动与默认偏好卡
     const appCard = h('section', { class: 'c-settings-card' });
-    appCard.append(h('h2', { text: '应用级默认偏好' }), h('p', { class: 'c-settings-muted', text: '保存于本机桌面偏好，新项目或未单独配置的项目将继承这些默认值。' }));
-    const appForm = h('div', { class: 'c-settings-form' });
-    const viewport = h('select', { id: 'c-settings-viewport', 'aria-label': '应用级默认视口' });
-    for (const [value, label] of [['responsive', t('settings.responsive', '自适应')], ['desktop', t('settings.desktop', '桌面')], ['mobile', t('settings.mobile', '手机')], ['custom', t('settings.custom', '自定义')]]) viewport.append(selectOption(value, label));
-    const width = h('input', { id: 'c-settings-width', type: 'number', min: 240, max: 2560, inputMode: 'numeric' });
-    const height = h('input', { id: 'c-settings-height', type: 'number', min: 240, max: 2560, inputMode: 'numeric' });
-    const zoom = h('select', { id: 'c-settings-zoom', 'aria-label': t('settings.zoom', '缩放') });
-    for (const [value, label] of [['fit', t('settings.fit', '适应窗口')], ['25', '25%'], ['50', '50%'], ['75', '75%'], ['100', '100%']]) zoom.append(selectOption(value, label));
-    const defaultHost = h('select', { id: 'c-settings-default-host', 'aria-label': '默认 AI 宿主' });
-    for (const [value, label] of AI_HOST_OPTIONS) defaultHost.append(selectOption(value, label));
-    const widthField = field(t('settings.width', '宽'), width);
-    const heightField = field(t('settings.height', '高'), height);
-    const dimensions = h('div', { class: 'c-settings-inline' });
-    dimensions.append(widthField, heightField);
-    appForm.append(field('应用级默认视口', viewport), dimensions, field('应用级默认缩放', zoom), field('默认 AI 宿主', defaultHost));
-    const syncDimensions = () => { const custom = viewport.value === 'custom'; widthField.hidden = !custom; heightField.hidden = !custom; };
-    viewport.addEventListener('change', syncDimensions);
-    syncDimensions();
+    appCard.append(
+      h('div', { class: 'c-settings-card-header' }, [
+        h('h2', { text: '启动与默认偏好' }),
+        h('p', { class: 'c-settings-muted', text: '保存于本机桌面偏好，新项目或未单独配置的项目将自动继承这些默认值。' }),
+      ]),
+    );
 
-    const normalizeOrigins = (raw) => String(raw || '').split(/\r?\n/u).map((v) => v.trim()).filter(Boolean).join('\n');
+    // 1. 启动默认页面分段胶囊
+    let draftStartupPage = appPrefs.startupPage === 'projects' ? 'projects' : 'home';
+    const startupSeg = h('div', { class: 'c-viewseg c-settings-seg', role: 'group', 'aria-label': t('settings.startupPage', '启动默认页面') });
+    const syncStartupPressed = () => {
+      startupSeg.querySelectorAll('button[data-startup-page-option]').forEach((item) => {
+        const selected = item.dataset.startupPageOption === draftStartupPage;
+        item.setAttribute('aria-pressed', String(selected));
+        item.classList.toggle('c-on', selected);
+      });
+    };
+    for (const [val, label] of [
+      ['home', t('settings.startupHome', '首页（数据看板）')],
+      ['projects', t('settings.startupProjects', '项目列表')],
+    ]) {
+      startupSeg.append(h('button', {
+        type: 'button',
+        class: draftStartupPage === val ? 'c-on' : '',
+        'data-startup-page-option': val,
+        'aria-pressed': String(draftStartupPage === val),
+        text: label,
+        onClick: () => {
+          if (draftStartupPage === val) return;
+          draftStartupPage = val;
+          syncStartupPressed();
+          syncDirtyBar();
+        },
+      }));
+    }
+
+    // 2. 默认预览视口 + 自定义展开行 + 就地校验
+    const viewport = h('select', { id: 'c-settings-viewport', class: 'c-settings-select', 'aria-label': '默认预览视口' });
+    for (const [value, label] of [
+      ['responsive', t('settings.responsive', '自适应')],
+      ['desktop', t('settings.desktop', '桌面')],
+      ['mobile', t('settings.mobile', '手机')],
+      ['custom', t('settings.custom', '自定义')],
+    ]) viewport.append(selectOption(value, label));
+
+    const width = h('input', { id: 'c-settings-width', type: 'number', min: 240, max: 2560, inputMode: 'numeric', placeholder: '1280', 'aria-label': '自定义宽度' });
+    const height = h('input', { id: 'c-settings-height', type: 'number', min: 240, max: 2560, inputMode: 'numeric', placeholder: '800', 'aria-label': '自定义高度' });
+    const dimError = h('p', { class: 'c-field-error', hidden: true, role: 'alert', dataset: { settingsViewportError: '' } });
+
+    const clearViewportInvalid = () => {
+      width.classList.remove('c-field-invalid');
+      height.classList.remove('c-field-invalid');
+      dimError.hidden = true;
+      dimError.textContent = '';
+    };
+    const validateCustomViewport = () => {
+      if (viewport.value !== 'custom') {
+        clearViewportInvalid();
+        return true;
+      }
+      const wVal = Number(width.value);
+      const hVal = Number(height.value);
+      const wBad = !Number.isInteger(wVal) || wVal < 240 || wVal > 2560;
+      const hBad = !Number.isInteger(hVal) || hVal < 240 || hVal > 2560;
+      width.classList.toggle('c-field-invalid', wBad);
+      height.classList.toggle('c-field-invalid', hBad);
+      if (wBad || hBad) {
+        dimError.textContent = '自定义视口宽和高须为 240–2560 之间的整数（像素）。';
+        dimError.hidden = false;
+        return false;
+      }
+      clearViewportInvalid();
+      return true;
+    };
+
+    const customSubrow = h('div', { class: 'c-setting-subrow', hidden: true, dataset: { settingsCustomDimensions: '' } }, [
+      h('div', { class: 'c-setting-dim-row' }, [
+        h('label', { class: 'c-setting-dim-field' }, [h('span', { text: t('settings.width', '宽') }), width]),
+        h('span', { class: 'c-setting-dim-sep', text: '×' }),
+        h('label', { class: 'c-setting-dim-field' }, [h('span', { text: t('settings.height', '高') }), height]),
+        h('span', { class: 'c-setting-dim-unit', text: 'px' }),
+      ]),
+      dimError,
+    ]);
+
+    const syncDimensions = () => {
+      const isCustom = viewport.value === 'custom';
+      customSubrow.hidden = !isCustom;
+      if (!isCustom) clearViewportInvalid();
+    };
+    viewport.addEventListener('change', () => {
+      syncDimensions();
+      syncDirtyBar();
+    });
+    for (const dimInput of [width, height]) {
+      dimInput.addEventListener('input', () => {
+        if (width.classList.contains('c-field-invalid') || height.classList.contains('c-field-invalid')) {
+          validateCustomViewport();
+        }
+        syncDirtyBar();
+      });
+    }
+
+    // 3. 默认画布缩放
+    const zoom = h('select', { id: 'c-settings-zoom', class: 'c-settings-select', 'aria-label': '默认画布缩放' });
+    for (const [value, label] of [['fit', t('settings.fit', '适应窗口')], ['25', '25%'], ['50', '50%'], ['75', '75%'], ['100', '100%']]) {
+      zoom.append(selectOption(value, label));
+    }
+
+    // 4. 默认 AI 宿主
+    const defaultHost = h('select', { id: 'c-settings-default-host', class: 'c-settings-select', 'aria-label': '默认 AI 宿主' });
+    for (const [value, label] of AI_HOST_OPTIONS) defaultHost.append(selectOption(value, label));
+
+    // 5. 默认导出目录
+    let draftExportDir = appPrefs.defaultExportDir || null;
+    const exportDirLabel = h('span', {
+      class: 'c-export-dir-pill',
+      dataset: { settingsExportDirLabel: '' },
+      text: t('settings.exportDirAsk', '每次导出时询问'),
+    });
+    const clearExportDirBtn = button(t('settings.clearExportDir', '改为每次询问'), {
+      size: 'sm',
+      class: 'c-ghost',
+      hidden: !draftExportDir,
+      dataset: { settingsClearExportDir: '' },
+      onClick: () => {
+        draftExportDir = null;
+        syncExportDirUI();
+        syncDirtyBar();
+      },
+    });
+    const chooseExportDirBtn = button([iconEl('folder', { size: 14 }), h('span', { text: t('settings.chooseDir', '选择目录…') })], {
+      size: 'sm',
+      dataset: { settingsChooseExportDir: '' },
+      onClick: async () => {
+        if (typeof window.stonemarkDesktop?.chooseDirectory !== 'function') {
+          toast('当前环境暂不支持系统目录选择。', { tone: 'warning' });
+          return;
+        }
+        try {
+          const picked = await window.stonemarkDesktop.chooseDirectory('选择默认导出目录');
+          if (picked && typeof picked === 'string') {
+            draftExportDir = picked;
+            syncExportDirUI();
+            syncDirtyBar();
+          }
+        } catch {
+          toast('目录选择失败，请重试。', { tone: 'error' });
+        }
+      },
+    });
+    const syncExportDirUI = () => {
+      if (draftExportDir) {
+        exportDirLabel.textContent = formatCompactPath(draftExportDir);
+        exportDirLabel.title = draftExportDir;
+        exportDirLabel.classList.add('c-has-path');
+        clearExportDirBtn.hidden = false;
+      } else {
+        exportDirLabel.textContent = t('settings.exportDirAsk', '每次导出时询问');
+        exportDirLabel.title = '';
+        exportDirLabel.classList.remove('c-has-path');
+        clearExportDirBtn.hidden = true;
+      }
+    };
+    const exportDirControl = h('div', { class: 'c-export-dir-control' }, [
+      exportDirLabel,
+      h('div', { class: 'c-export-dir-actions' }, [chooseExportDirBtn, clearExportDirBtn]),
+    ]);
+
+    const wrapSelect = (sel) => h('div', { class: 'c-settings-field c-settings-field-compact' }, [sel]);
+
+    const rowsWrap = h('div', { class: 'c-setting-rows' }, [
+      settingRow({
+        title: t('settings.startupPage', '启动默认页面'),
+        description: '冷启动应用且未指定页面链接时，默认打开的起始视图。',
+        control: startupSeg,
+      }),
+      h('div', { class: 'c-setting-row-group' }, [
+        settingRow({
+          title: t('settings.viewport', '默认预览视口'),
+          description: '打开新项目或未单独设置视口时继承的画布尺寸。',
+          control: wrapSelect(viewport),
+          className: 'c-setting-row-borderless',
+        }),
+        customSubrow,
+      ]),
+      settingRow({
+        title: '默认画布缩放',
+        description: '进入工作台预览原型时的初始画布缩放比例。',
+        control: wrapSelect(zoom),
+      }),
+      settingRow({
+        title: '默认 AI 宿主',
+        description: '将评审问题交接给 AI 助手时默认选中的编码工具。',
+        control: wrapSelect(defaultHost),
+      }),
+      settingRow({
+        title: t('settings.defaultExportDir', '默认导出目录'),
+        description: '导出离线原型或工作区备份时的默认保存位置。',
+        control: exportDirControl,
+        className: 'c-setting-row-wide',
+      }),
+    ]);
+
     const isAppDirty = () => {
       const baseVp = appPrefs.defaultViewport || { mode: 'responsive', zoom: 'fit' };
       const baseMode = baseVp.mode || 'responsive';
       const baseZoom = String(baseVp.zoom ?? 'fit');
       const baseHost = appPrefs.defaultAIHost || selectedAIHost;
-      if (viewport.value !== baseMode || zoom.value !== baseZoom || defaultHost.value !== baseHost) return true;
+      const baseStartup = appPrefs.startupPage === 'projects' ? 'projects' : 'home';
+      const baseExport = appPrefs.defaultExportDir || null;
+      if (
+        viewport.value !== baseMode
+        || zoom.value !== baseZoom
+        || defaultHost.value !== baseHost
+        || draftStartupPage !== baseStartup
+        || (draftExportDir || null) !== baseExport
+      ) return true;
       if (viewport.value === 'custom') {
-        if (String(width.value ?? '') !== String(baseVp.width ?? '') || String(height.value ?? '') !== String(baseVp.height ?? '')) return true;
+        if (String(width.value ?? '') !== String(baseVp.width ?? '') || String(height.value ?? '') !== String(baseVp.height ?? '')) {
+          return true;
+        }
       }
       return false;
     };
@@ -318,139 +758,85 @@ export async function mountSettings(root, _params = {}, routeCtx = {}) {
       height.value = baseVp.height ?? '';
       zoom.value = String(baseVp.zoom ?? 'fit');
       defaultHost.value = appPrefs.defaultAIHost || selectedAIHost;
+      draftStartupPage = appPrefs.startupPage === 'projects' ? 'projects' : 'home';
+      draftExportDir = appPrefs.defaultExportDir || null;
+      syncStartupPressed();
+      syncExportDirUI();
       syncDimensions();
     };
 
     const saveAppPrefs = async () => {
+      if (!validateCustomViewport()) {
+        say('自定义视口需要填写 240–2560 之间的整数宽和高。', 'error');
+        return false;
+      }
       const mode = viewport.value;
       const widthValue = Number(width.value);
       const heightValue = Number(height.value);
-      if (mode === 'custom' && (!Number.isInteger(widthValue) || !Number.isInteger(heightValue) || widthValue < 240 || heightValue < 240)) {
-        say(t('settings.invalidViewport', '自定义视口需要填写有效的宽和高。'), 'error');
-        return false;
-      }
       const nextPrefs = {
-        defaultViewport: { mode, zoom: zoom.value === 'fit' ? 'fit' : Number(zoom.value), ...(mode === 'custom' ? { width: widthValue, height: heightValue } : {}) },
+        defaultViewport: {
+          mode,
+          zoom: zoom.value === 'fit' ? 'fit' : Number(zoom.value),
+          ...(mode === 'custom' ? { width: widthValue, height: heightValue } : {}),
+        },
         defaultAIHost: defaultHost.value,
+        startupPage: draftStartupPage,
+        defaultExportDir: draftExportDir || null,
       };
       try {
-        saveAppBtn.disabled = true;
-        if (window.stonemarkDesktop?.setAppPreferences) appPrefs = await window.stonemarkDesktop.setAppPreferences(nextPrefs);
-        else appPrefs = nextPrefs;
-        selectedAIHost = setDefaultAIHost(nextPrefs.defaultAIHost);
-        say('应用级默认偏好已保存。');
+        if (window.stonemarkDesktop?.setAppPreferences) {
+          const saved = await window.stonemarkDesktop.setAppPreferences(nextPrefs);
+          appPrefs = { ...nextPrefs, ...(saved && typeof saved === 'object' ? saved : {}) };
+        } else {
+          appPrefs = nextPrefs;
+        }
+        const savedHost = appPrefs.defaultAIHost || nextPrefs.defaultAIHost;
+        if (savedHost && AI_HOST_OPTIONS.some(([id]) => id === savedHost)) {
+          selectedAIHost = savedHost;
+          try { safeStorage()?.setItem('stonemark.defaultAIHost', selectedAIHost); } catch { /* ignore */ }
+        }
+        saveStartupPageCache(appPrefs.startupPage);
+        say('默认偏好已保存。');
         syncDirtyBar();
         return true;
       } catch {
-        say('应用偏好保存失败，请重试。', 'error');
-        return false;
-      } finally {
-        saveAppBtn.disabled = false;
-      }
-    };
-
-    const saveAppBtn = button('保存应用偏好', { class: 'c-btn', onClick: () => void saveAppPrefs() });
-    appForm.append(h('div', { class: 'c-settings-actions' }, [saveAppBtn]));
-    appCard.append(appForm);
-    fragment.append(appCard);
-
-    // 当前项目工作区设置
-    const snap = workspaceSnapshot();
-    const rawProjectTitle = snap.index?.project?.name || snap.project?.name || '';
-    const projectTitle = rawProjectTitle ? formatProjectDisplayName(rawProjectTitle) : '';
-    const card = h('section', { class: 'c-settings-card' });
-    card.append(h('h2', { text: projectTitle ? `当前项目网络设置 · ${projectTitle}` : '当前项目网络设置' }));
-    const form = h('div', { class: 'c-settings-form' });
-    const origins = h('textarea', { id: 'c-settings-origins', rows: 4, 'aria-label': t('settings.network', '允许的网络来源') });
-    form.append(field(t('settings.network', '允许的网络来源'), origins, t('settings.originsHint', '每行一个 HTTP(S) 来源')));
-    const actions = h('div', { class: 'c-settings-actions' });
-
-    const isNetworkDirty = () => {
-      if (!loadedWorkspace) return false;
-      return normalizeOrigins(origins.value) !== normalizeOrigins((settings.network?.allowedOrigins || []).join('\n'));
-    };
-
-    const restoreNetworkSnapshot = () => {
-      origins.value = (settings.network?.allowedOrigins || []).join('\n');
-    };
-
-    const saveNetworkSettings = async () => {
-      const id = loadedWorkspace;
-      if (!id || id !== workspaceId()) {
-        say(t('settings.noWorkspace', '打开一个已登记工作区后可编辑工作区设置。'));
+        say('默认偏好保存失败，请重试。', 'error');
         return false;
       }
-      const next = { ...settings, network: { allowedOrigins: origins.value.split(/\r?\n/u).map((value) => value.trim()).filter(Boolean) } };
-      try {
-        save.disabled = true;
-        const result = await window.stonemarkDesktop?.saveWorkspaceSettings?.({ settings: next, expectedVersion: version }, id);
-        if (!isCurrent(id) || result?.workspaceId !== id) return false;
-        version = result.version;
-        settings = result.settings || next;
-        say(t('quality.liveSaved', '设置已保存。'));
-        syncDirtyBar();
-        return true;
-      } catch {
-        say(t('settings.saveFailed', '保存失败，输入已保留，请重试。'), 'error');
-        return false;
-      } finally {
-        save.disabled = false;
-      }
     };
 
-    const save = button(t('settings.save', '保存设置'), { class: 'c-btn', disabled: !loadedWorkspace, onClick: () => void saveNetworkSettings() });
-    for (const ctrl of [viewport, zoom, defaultHost]) ctrl.addEventListener('change', syncDirtyBar);
-    for (const ctrl of [width, height]) ctrl.addEventListener('input', syncDirtyBar);
-    origins.addEventListener('input', syncDirtyBar);
+    for (const ctrl of [zoom, defaultHost]) ctrl.addEventListener('change', syncDirtyBar);
 
     registerDirtyCard('app-prefs', {
       isDirty: isAppDirty,
       save: saveAppPrefs,
       discard: restoreAppSnapshot,
     });
-    registerDirtyCard('workspace-network', {
-      isDirty: isNetworkDirty,
-      save: saveNetworkSettings,
-      discard: restoreNetworkSnapshot,
-    });
 
-    const resolve = button(t('settings.resolve', '解析预览默认值'), { class: 'c-btn', disabled: !loadedWorkspace, onClick: async () => { const currentSnap = workspaceSnapshot(); if (!loadedWorkspace || !currentSnap.revisionId) return say(t('settings.noWorkspace', '打开一个已登记工作区后可编辑工作区设置。')); try { await window.stonemarkDesktop?.resolvePreviewDefaults?.({ revisionId: currentSnap.revisionId }); if (isCurrent(loadedWorkspace)) say(t('settings.resolved', '已解析当前预览默认值。')); } catch { say(t('settings.resolveFailed', '预览默认值解析失败，请重试。'), 'error'); } } });
-    const manageBtn = button('项目默认视口与入口', { class: 'c-btn', disabled: !loadedWorkspace, onClick: () => navigate('/projects/manage') });
-    const ai = button([h('span', { text: t('settings.openAI', '打开 AI 接入') }), iconEl('arrow-right')], { class: 'c-btn', onClick: () => renderTab('ai') });
-    actions.append(save, resolve, manageBtn, ai);
-    form.append(actions);
-    card.append(form);
-    fragment.append(card);
+    appCard.append(rowsWrap);
+    fragment.append(appCard);
 
-    const about = h('section', { class: 'c-settings-card c-settings-about' });
-    about.append(h('h2', { text: '关于' }), h('p', { class: 'c-settings-muted', text: 'StoneMark 本机原型评审工作台' }), h('p', { class: 'c-settings-muted', text: '版本 0.1.0 · 本地桌面交付版' }));
+    // 关于 StoneMark 品牌卡（单行水平布局）
+    const about = h('section', { class: 'c-settings-card c-settings-about' }, [
+      h('div', { class: 'c-settings-about-brand' }, [
+        brandMarkSvg({ className: 'c-settings-brand-mark' }),
+        h('div', { class: 'c-settings-about-copy' }, [
+          h('strong', { text: 'StoneMark' }),
+          h('p', { class: 'c-settings-muted', text: '本机 HTML 原型评审与 AI 协同工作台 · 离线本地优先' }),
+        ]),
+      ]),
+      h('span', { class: 'c-settings-version-pill', text: 'v0.1.0' }),
+    ]);
     fragment.append(about);
-    return { fragment, viewport, width, height, zoom, defaultHost, origins, syncPrimary: syncDirtyBar };
+
+    return {
+      fragment,
+      restoreAppSnapshot,
+      syncPrimary: syncDirtyBar,
+    };
   }
 
-  function renderDiagnostics() {
-    const card = h('section', { class: 'c-settings-card' });
-    const service = h('p', { class: 'c-settings-muted', text: t('settings.service', '服务状态') });
-    const storage = h('p', { class: 'c-settings-muted', text: t('settings.storage', '存储用量') });
-    const list = h('div', { class: 'c-settings-diagnostics' });
-    const retry = button([iconEl('refresh'), h('span', { text: t('settings.retry', '重试') })], { class: 'c-btn c-sm', onClick: () => void refreshDiagnostics(service, storage, list, retry) });
-    const cardHead = h('div', { class: 'c-settings-card-head' }, [h('h2', { text: t('settings.diagnostics', '诊断') }), retry]);
-    const recovery = h('div', { class: 'c-settings-recovery', 'aria-label': t('settings.previewRecovery', '预览恢复') });
-    const recoveryStatus = h('p', { class: 'c-settings-muted', role: 'status', 'aria-live': 'polite' });
-    for (const [mode, label] of [['page', t('settings.recoverPage', '重开当前页')], ['entry', t('settings.recoverEntry', '从入口重开')], ['retry', t('settings.recoverRetry', '重试桌面服务')]]) recovery.append(button(label, { class: 'c-btn c-sm', onClick: async () => { try { if (mode === 'retry') await window.stonemarkDesktop?.retry?.(); else await window.stonemarkDesktop?.recoverPreview?.(mode); recoveryStatus.textContent = t('settings.recoverySubmitted', '已提交恢复操作。'); } catch { recoveryStatus.textContent = t('settings.recoveryFailed', '恢复操作失败，请重试。'); } } }));
-    card.append(cardHead, service, storage, list, h('h3', { class: 'c-settings-subhead', text: t('settings.previewRecovery', '预览恢复') }), recovery, recoveryStatus);
-    if (!loadedWorkspace) card.append(h('p', { class: 'c-settings-muted', text: t('settings.noWorkspace', '打开一个已登记工作区后可编辑工作区设置。') }));
-    return { card, service, storage, list, retry };
-  }
-
-  async function refreshDiagnostics(service, storage, list, retry) {
-    const id = workspaceId(); retry.disabled = true;
-    try { const result = await window.stonemarkDesktop?.getServiceStatus?.(); const plat = result?.platform ? ` · ${formatPlatformLabel(result.platform)}` : ''; if (!disposed) service.textContent = `${t('settings.service', '服务状态')}：${result?.ready ? t('settings.statusReady', '已就绪') : t('settings.statusNotReady', '未就绪')}${plat}`; } catch { service.textContent = t('settings.serviceFailed', '服务状态读取失败，请重试。'); }
-    if (id) try { const result = await window.stonemarkDesktop?.getWorkspaceDiagnostics?.(); if (isCurrent(id)) { storage.textContent = `${t('settings.storage', '存储用量')}：${formatBytes(result.totalBytes)} · 数据库 ${formatBytes(result.databaseBytes)}`; list.replaceChildren(...(result.diagnostics || []).map((item) => h('p', { class: 'c-settings-diagnostic', text: typeof item === 'string' ? item : item.message || '发现一项诊断信息' }))); } } catch { if (isCurrent(id)) storage.textContent = t('settings.diagnosticFailed', '诊断读取失败，请重试。'); }
-    retry.disabled = false;
-  }
-
-  /** AI 接入页签：支持未打开项目时的本机预配模式与已打开项目时的完整工作区模式 */
+  /* ======================== Tab 2 · AI 接入 ======================== */
   function renderAI() {
     const fragment = document.createDocumentFragment();
     const id = workspaceId();
@@ -462,37 +848,126 @@ export async function mountSettings(root, _params = {}, routeCtx = {}) {
         role: 'status',
         dataset: { settingsAiPreconfig: 'true' },
       }, [
-        iconEl('sparkles'),
+        iconEl('sparkles', { size: 16 }),
         h('div', {}, [
           h('strong', { text: '未打开项目 · 本机预配模式' }),
           h('p', {
             class: 'c-settings-muted',
-            text: '你可以现在选择默认 AI 宿主、查看并复制本机 MCP 配置模板、预填启动命令与参数，或运行本机服务连接诊断；打开项目后将自动套用。',
+            text: '你可以现在选择默认 AI 宿主、复制本机 MCP 配置模板、预填启动命令与参数，或运行本机服务连接诊断；打开项目后将自动套用。',
           }),
         ]),
       ]);
       fragment.append(preconfigBanner);
     }
 
+    // 卡片 1：MCP 接入与连接诊断
     const mcpCard = h('section', { class: 'c-settings-card' });
-    mcpCard.append(h('h2', { text: 'MCP 接入与连接诊断' }));
-    const hostSelect = h('select', { class: 'c-input', 'aria-label': '选择 AI 宿主', dataset: { settingsAiHostSelect: '' } }, [
-      ['codex', 'Codex'],
-      ['claude-code', 'Claude Code'],
-      ['dsh', 'DSH（DeepSeek Harness）'],
-      ['antigravity', 'Antigravity（agy）'],
-    ].map(([val, label]) => h('option', { value: val, text: label, selected: val === selectedAIHost })));
+
+    // 保留并双向同步的原生 select（兼容既有测试和脚本操作）
+    const hostSelect = h('select', {
+      class: 'c-sr-only-select',
+      'aria-label': '选择 AI 宿主',
+      dataset: { settingsAiHostSelect: '' },
+    }, AI_HOST_TABS.map((item) => h('option', {
+      value: item.id,
+      text: item.label,
+      selected: item.id === selectedAIHost,
+    })));
+
+    // 现代分段胶囊切换
+    const hostSeg = h('div', { class: 'c-viewseg c-ai-host-seg', role: 'group', 'aria-label': '切换 AI 宿主' });
+    const syncHostPills = () => {
+      hostSelect.value = selectedAIHost;
+      hostSeg.querySelectorAll('button[data-ai-host-pill]').forEach((btn) => {
+        const active = btn.dataset.aiHostPill === selectedAIHost;
+        btn.classList.toggle('c-on', active);
+        btn.setAttribute('aria-pressed', String(active));
+      });
+    };
+    for (const item of AI_HOST_TABS) {
+      hostSeg.append(h('button', {
+        type: 'button',
+        class: item.id === selectedAIHost ? 'c-on' : '',
+        dataset: { aiHostPill: item.id },
+        'aria-pressed': String(item.id === selectedAIHost),
+        text: item.label,
+        onClick: () => {
+          if (selectedAIHost === item.id) return;
+          selectedAIHost = setDefaultAIHost(item.id);
+          syncHostPills();
+          void loadHostData(selectedAIHost);
+        },
+      }));
+    }
+
+    const mcpHead = h('div', { class: 'c-settings-card-head c-ai-card-head' }, [
+      h('div', {}, [
+        h('h2', { text: 'MCP 接入与连接诊断' }),
+        h('p', { class: 'c-settings-muted', text: isPreconfigMode ? '选择目标编码助手，复制本机 MCP 配置模板并验证服务连通性。' : '选择目标编码助手，复制当前项目 MCP 配置并验证连通性。' }),
+      ]),
+      h('div', { class: 'c-ai-host-switcher' }, [hostSeg, hostSelect]),
+    ]);
+
+    // 带顶栏的代码终端块
+    const formatBadge = h('span', { class: 'c-code-lang-badge', text: 'TOML' });
+    const mcpPathLabel = h('span', { class: 'c-code-path-hint', text: '' });
     const configArea = h('textarea', {
-      class: 'c-input',
-      rows: 8,
+      class: 'c-code-terminal-area',
+      rows: 9,
       readOnly: true,
+      spellcheck: false,
       'aria-label': 'MCP 配置文本',
       dataset: { settingsMcpConfig: '' },
       value: isPreconfigMode ? buildLocalMcpTemplate(selectedAIHost) : '正在生成 MCP 配置…',
     });
-    const mcpPathHint = h('p', { class: 'c-settings-muted', text: '' });
+
+    const copyBtn = button([iconEl('copy', { size: 13 }), h('span', { text: '复制配置' })], {
+      size: 'sm',
+      tone: 'primary',
+      dataset: { settingsCopyMcp: '' },
+      onClick: async () => {
+        try {
+          if (!isPreconfigMode && window.stonemarkDesktop?.copyHandoff) {
+            const res = await window.stonemarkDesktop.copyHandoff({ kind: 'configuration', host: selectedAIHost });
+            if (res?.copied) {
+              say('MCP 配置已复制到剪贴板。');
+              toast('MCP 配置已复制', { tone: 'success' });
+              return;
+            }
+          }
+          const ok = await copyTextFallback(configArea.value);
+          if (ok) {
+            say(isPreconfigMode ? '本机 MCP 配置模板已复制到剪贴板。' : 'MCP 配置已复制到剪贴板。');
+            toast('MCP 配置已复制', { tone: 'success' });
+          } else {
+            say('复制失败，可手动从上方代码框复制。', 'error');
+          }
+        } catch {
+          const ok = await copyTextFallback(configArea.value).catch(() => false);
+          if (ok) {
+            say('MCP 配置已复制到剪贴板。');
+            toast('MCP 配置已复制', { tone: 'success' });
+          } else {
+            say('复制 MCP 配置失败，请重试。', 'error');
+          }
+        }
+      },
+    });
+
+    const terminalBlock = h('div', { class: 'c-code-terminal' }, [
+      h('div', { class: 'c-code-terminal-head' }, [
+        h('div', { class: 'c-code-terminal-meta' }, [formatBadge, mcpPathLabel]),
+        copyBtn,
+      ]),
+      configArea,
+    ]);
+
+    const mcpPathDetail = h('p', { class: 'c-settings-muted c-mcp-detail-hint', hidden: true, text: '' });
+
+    // 连接诊断独立状态行
+    const diagDot = h('span', { class: 'c-status-dot c-dot-idle', 'aria-hidden': 'true' });
     const diagText = h('p', {
-      class: 'c-settings-muted',
+      class: 'c-diag-result-text',
       role: 'status',
       dataset: { settingsDiagResult: '' },
       text: isPreconfigMode
@@ -500,7 +975,7 @@ export async function mountSettings(root, _params = {}, routeCtx = {}) {
         : '点击“运行连接诊断”检查本机工作区服务与 MCP 契约。',
     });
     const dshBtn = button('导出 DSH 插件', {
-      class: 'c-btn',
+      size: 'sm',
       hidden: selectedAIHost !== 'dsh',
       disabled: isPreconfigMode,
       title: isPreconfigMode ? '打开项目后可导出该项目专属 DSH 插件包' : '导出 DSH 插件包',
@@ -509,87 +984,98 @@ export async function mountSettings(root, _params = {}, routeCtx = {}) {
         try {
           const res = await window.stonemarkDesktop?.exportDshPlugin?.(id);
           if (res?.cancelled) say('已取消导出 DSH 插件。');
-          else if (res?.directory) say(`DSH 插件已导出到：${res.directory}`);
+          else if (res?.directory) {
+            say(`DSH 插件已导出到：${res.directory}`);
+            toast('DSH 插件已导出', { tone: 'success' });
+          }
         } catch { say('DSH 插件导出失败，请稍后重试。', 'error'); }
       },
     });
-    const copyBtn = button([iconEl('copy'), h('span', { text: '复制 MCP 配置' })], {
-      class: 'c-btn c-primary',
-      dataset: { settingsCopyMcp: '' },
-      onClick: async () => {
-        try {
-          if (!isPreconfigMode && window.stonemarkDesktop?.copyHandoff) {
-            const res = await window.stonemarkDesktop.copyHandoff({ kind: 'configuration', host: selectedAIHost });
-            if (res?.copied) {
-              say('MCP 配置已复制到剪贴板。');
-              toast('MCP 配置已复制');
-              return;
-            }
-          }
-          const ok = await copyTextFallback(configArea.value);
-          if (ok) {
-            say(isPreconfigMode ? '本机 MCP 配置模板已复制到剪贴板。' : 'MCP 配置已复制到剪贴板。');
-            toast('MCP 配置已复制');
-          } else {
-            say('复制失败，可手动从上方文本框复制。', 'error');
-          }
-        } catch {
-          const ok = await copyTextFallback(configArea.value).catch(() => false);
-          if (ok) {
-            say('MCP 配置已复制到剪贴板。');
-            toast('MCP 配置已复制');
-          } else {
-            say('复制 MCP 配置失败，请重试。', 'error');
-          }
-        }
-      },
-    });
-    const diagBtn = button([iconEl('refresh'), h('span', { text: '运行连接诊断' })], {
-      class: 'c-btn',
+    const diagBtn = button([iconEl('refresh', { size: 13 }), h('span', { text: '运行连接诊断' })], {
+      size: 'sm',
       dataset: { settingsRunDiagnose: '' },
       onClick: async () => {
         diagBtn.disabled = true;
+        diagDot.className = 'c-status-dot c-dot-warn';
         diagText.textContent = isPreconfigMode ? '正在检测本机服务状态…' : '正在诊断本机服务与 MCP 契约…';
         try {
           if (!isPreconfigMode && typeof window.stonemarkDesktop?.diagnoseHandoff === 'function') {
             const res = await window.stonemarkDesktop.diagnoseHandoff();
-            diagText.textContent = res ? `${res.status === 'connected' ? '已连接' : '需检查'}：${res.message || ''}` : '诊断未返回结果。';
+            const ok = res?.status === 'connected';
+            diagDot.className = `c-status-dot ${ok ? 'c-dot-ok' : 'c-dot-warn'}`;
+            diagText.textContent = res ? `${ok ? '已连接' : '需检查'}：${res.message || ''}` : '诊断未返回结果。';
             return;
           }
           const svc = await window.stonemarkDesktop?.getServiceStatus?.();
           if (svc?.ready) {
+            diagDot.className = 'c-status-dot c-dot-ok';
             diagText.textContent = `本机服务已就绪${svc.platform ? `（${formatPlatformLabel(svc.platform)}）` : ''}：打开任意项目后即可直接与 ${selectedAIHost} 完成 MCP 契约握手。`;
           } else {
-            diagText.textContent = '需检查：本机工作区服务尚未就绪，可前往「诊断」页重试桌面服务。';
+            diagDot.className = 'c-status-dot c-dot-warn';
+            diagText.textContent = '需检查：本机工作区服务尚未就绪，可前往「诊断与数据」重启本地后台服务。';
           }
         } catch {
+          diagDot.className = 'c-status-dot c-dot-err';
           diagText.textContent = '连接诊断失败，请确认本机工作区服务运行正常。';
         } finally {
           diagBtn.disabled = false;
         }
       },
     });
-    mcpCard.append(h('div', { class: 'c-settings-form' }, [
-      field('外部 AI 宿主', hostSelect),
-      field(isPreconfigMode ? '本机 MCP 配置模板' : '宿主 MCP 配置', configArea),
-      mcpPathHint,
-      diagText,
-      h('div', { class: 'c-settings-actions' }, [copyBtn, diagBtn, dshBtn]),
-    ]));
 
+    const diagRow = h('div', { class: 'c-diag-status-row' }, [
+      h('div', { class: 'c-diag-status-info' }, [diagDot, diagText]),
+      h('div', { class: 'c-diag-status-actions' }, [dshBtn, diagBtn]),
+    ]);
+
+    mcpCard.append(mcpHead, terminalBlock, mcpPathDetail, diagRow);
+
+    // 卡片 2：宿主启动参数
     const hostCard = h('section', { class: 'c-settings-card' });
-    hostCard.append(h('h2', { text: isPreconfigMode ? '预配宿主启动命令与参数' : '一键启动宿主配置' }));
-    const discoveryNote = h('p', {
-      class: 'c-settings-muted',
-      text: isPreconfigMode
-        ? '预填的命令与参数会保存在本机偏好中，打开项目后自动生效。'
-        : '正在检测本机宿主命令…',
+    const discoveryPill = h('span', { class: 'c-discovery-pill', dataset: { settingsDiscoveryPill: '' } }, [
+      h('span', { class: 'c-status-dot c-dot-idle', 'aria-hidden': 'true' }),
+      h('span', {
+        class: 'c-discovery-pill-text',
+        text: isPreconfigMode ? '本机预配模式 · 打开项目后自动套用' : '正在检测本机宿主命令…',
+      }),
+    ]);
+    hostCard.append(
+      h('div', { class: 'c-settings-card-head' }, [
+        h('h2', { text: isPreconfigMode ? '预配宿主启动命令与参数' : '宿主启动参数' }),
+        discoveryPill,
+      ]),
+    );
+
+    const cmdInput = h('input', {
+      class: 'c-mono-input',
+      type: 'text',
+      placeholder: '留空则自动定位本机宿主命令',
+      'aria-label': '宿主启动命令',
+      dataset: { settingsHostCmd: '' },
     });
-    const cmdInput = h('input', { class: 'c-input', type: 'text', placeholder: '留空则自动定位本机宿主命令', 'aria-label': '宿主启动命令', dataset: { settingsHostCmd: '' } });
-    const argsInput = h('textarea', { class: 'c-input', rows: 2, placeholder: '可选，每行一个启动参数（禁止使用跳过审批类参数）', 'aria-label': '宿主启动参数', dataset: { settingsHostArgs: '' } });
-    const providerInput = h('input', { class: 'c-input', type: 'text', placeholder: '可选（留空使用宿主默认）', 'aria-label': 'Model Provider', dataset: { settingsHostProvider: '' } });
-    const modelInput = h('input', { class: 'c-input', type: 'text', placeholder: '可选（留空使用宿主默认）', 'aria-label': 'Model', dataset: { settingsHostModel: '' } });
+    const argsInput = h('textarea', {
+      class: 'c-mono-input',
+      rows: 2,
+      placeholder: '可选，每行一个启动参数（禁止使用跳过审批类参数）',
+      'aria-label': '宿主启动参数',
+      dataset: { settingsHostArgs: '' },
+    });
+    const providerInput = h('input', {
+      type: 'text',
+      placeholder: '可选（留空使用宿主默认）',
+      'aria-label': 'Model Provider',
+      dataset: { settingsHostProvider: '' },
+    });
+    const modelInput = h('input', {
+      type: 'text',
+      placeholder: '可选（留空使用宿主默认）',
+      'aria-label': 'Model',
+      dataset: { settingsHostModel: '' },
+    });
     const providerField = field('Model Provider（可选）', providerInput);
+    const modelField = field('Model（可选）', modelInput);
+    const modelGrid = h('div', { class: 'c-settings-inline c-settings-model-grid' }, [providerField, modelField]);
+
     let hostConfigVersion = null;
     let hostConfigBase = null;
 
@@ -622,7 +1108,6 @@ export async function mountSettings(root, _params = {}, routeCtx = {}) {
     };
 
     const saveHostConfig = async () => {
-      saveHostBtn.disabled = true;
       try {
         const hideProvider = ['claude-code', 'antigravity'].includes(selectedAIHost);
         const args = argsInput.value.split(/\r?\n/u).map((line) => line.trim()).filter(Boolean);
@@ -653,16 +1138,9 @@ export async function mountSettings(root, _params = {}, routeCtx = {}) {
       } catch {
         say('宿主配置保存失败，请检查字段格式后重试。', 'error');
         return false;
-      } finally {
-        saveHostBtn.disabled = false;
       }
     };
 
-    const saveHostBtn = button(isPreconfigMode ? '保存本机预配' : '保存宿主配置', {
-      class: 'c-btn',
-      dataset: { settingsSaveHost: '' },
-      onClick: () => void saveHostConfig(),
-    });
     for (const inputEl of [cmdInput, argsInput, providerInput, modelInput]) {
       inputEl.addEventListener('input', syncAIState);
     }
@@ -677,22 +1155,37 @@ export async function mountSettings(root, _params = {}, routeCtx = {}) {
     });
 
     hostCard.append(h('div', { class: 'c-settings-form' }, [
-      discoveryNote,
       field('启动命令', cmdInput),
       field('启动参数（可选）', argsInput),
-      providerField,
-      field('Model（可选）', modelInput),
-      h('div', { class: 'c-settings-actions' }, [saveHostBtn]),
+      modelGrid,
     ]));
+
+    const setDiscoveryState = (state, text) => {
+      const dot = discoveryPill.querySelector('.c-status-dot');
+      const label = discoveryPill.querySelector('.c-discovery-pill-text');
+      if (dot) dot.className = `c-status-dot c-dot-${state}`;
+      if (label) label.textContent = text;
+    };
 
     const loadHostData = async (targetHost) => {
       hostConfigBase = null;
+      syncHostPills();
       syncAIState();
+      const meta = AI_HOST_TABS.find((item) => item.id === targetHost) || AI_HOST_TABS[0];
+      formatBadge.textContent = meta.format;
+      mcpPathLabel.textContent = meta.pathHint;
       dshBtn.hidden = targetHost !== 'dsh';
-      providerField.hidden = ['claude-code', 'antigravity'].includes(targetHost);
-      mcpPathHint.textContent = targetHost === 'antigravity'
-        ? 'Antigravity 配置位置：将上述 JSON 合并到 ~/.gemini/antigravity/mcp_config.json（或在 Antigravity 菜单 “... > MCP Servers” 中添加）。'
-        : '';
+      const hideProvider = ['claude-code', 'antigravity'].includes(targetHost);
+      providerField.hidden = hideProvider;
+      modelGrid.classList.toggle('c-single-col', hideProvider);
+
+      if (targetHost === 'antigravity') {
+        mcpPathDetail.textContent = 'Antigravity 配置位置：将上述 JSON 合并到 ~/.gemini/antigravity/mcp_config.json（或在 Antigravity 菜单 “... > MCP Servers” 中添加）。';
+        mcpPathDetail.hidden = false;
+      } else {
+        mcpPathDetail.textContent = '';
+        mcpPathDetail.hidden = true;
+      }
 
       const preconfig = readPreconfiguredHost(targetHost) || { host: targetHost, command: '', args: [], provider: '', model: '' };
 
@@ -701,13 +1194,13 @@ export async function mountSettings(root, _params = {}, routeCtx = {}) {
         hostConfigVersion = null;
         hostConfigBase = preconfig;
         restoreHostSnapshot();
-        discoveryNote.textContent = '未打开项目时可预填宿主启动命令与参数，保存后会在后续项目中自动套用。';
+        setDiscoveryState('idle', '本机预配模式 · 打开项目后自动套用');
         syncAIState();
         return;
       }
 
       configArea.value = '正在生成 MCP 配置…';
-      discoveryNote.textContent = '正在检测本机宿主命令…';
+      setDiscoveryState('idle', '正在检测本机宿主命令…');
       try {
         const setup = await window.stonemarkDesktop?.handoffSetup?.(targetHost);
         if (!disposed && selectedAIHost === targetHost) {
@@ -726,14 +1219,16 @@ export async function mountSettings(root, _params = {}, routeCtx = {}) {
         restoreHostSnapshot();
         syncAIState();
         const disc = info?.discovery;
-        discoveryNote.textContent = disc?.available
-          ? `已检测到可用宿主命令：${disc.resolvedPath || disc.command || targetHost}`
-          : (disc?.message || '未自动检测到该宿主命令，可手动填写路径或使用上方 MCP 配置在原对话继续。');
+        if (disc?.available) {
+          setDiscoveryState('ok', `已自动探测：${disc.resolvedPath || disc.command || targetHost}`);
+        } else {
+          setDiscoveryState('warn', disc?.message || '未自动探测到宿主命令，可手动填写路径');
+        }
       } catch {
         if (!disposed && selectedAIHost === targetHost) {
           hostConfigBase = preconfig;
           restoreHostSnapshot();
-          discoveryNote.textContent = '暂时无法读取宿主配置，已加载本机预配参数。';
+          setDiscoveryState('warn', '暂时无法读取宿主配置，已加载本机预配参数');
           syncAIState();
         }
       }
@@ -748,11 +1243,427 @@ export async function mountSettings(root, _params = {}, routeCtx = {}) {
     return fragment;
   }
 
+  /* ======================== Tab 3 · 快捷键 ======================== */
+  function renderShortcuts() {
+    const fragment = document.createDocumentFragment();
+    const isMac = isMacPlatform();
+    const mod = isMac ? '⌘' : 'Ctrl';
+
+    const buildGroupCard = (title, description, items) => {
+      const card = h('section', { class: 'c-settings-card' }, [
+        h('div', { class: 'c-settings-card-header' }, [
+          h('h2', { text: title }),
+          h('p', { class: 'c-settings-muted', text: description }),
+        ]),
+      ]);
+      const list = h('div', { class: 'c-shortcut-list' });
+      for (const item of items) {
+        const keyNodes = Array.isArray(item.altKeys)
+          ? h('div', { class: 'c-shortcut-keys-multi' }, [
+            kbdGroup(item.keys),
+            h('span', { class: 'c-kbd-or', text: '/' }),
+            kbdGroup(item.altKeys),
+          ])
+          : kbdGroup(item.keys);
+        list.append(h('div', { class: 'c-shortcut-row' }, [
+          h('div', { class: 'c-setting-row-copy' }, [
+            h('div', { class: 'c-setting-row-title', text: item.title }),
+            item.desc ? h('div', { class: 'c-setting-row-desc', text: item.desc }) : null,
+          ]),
+          keyNodes,
+        ]));
+      }
+      card.append(list);
+      return card;
+    };
+
+    fragment.append(
+      buildGroupCard(
+        '全局导航与命令',
+        `当前已自动识别为 ${isMac ? 'macOS' : 'Windows / Linux'} 键位，输入框聚焦时自动避让不冲突。`,
+        [
+          { title: '打开命令面板', desc: '快速搜索项目、原型页面、问题或执行全局命令', keys: [mod, 'K'] },
+          { title: '打开设置页面', desc: '从任意视图快速进入应用设置', keys: [mod, ','] },
+          { title: '收起或展开侧边栏', desc: '为画布或问题看板腾出更多横向空间', keys: [mod, 'B'], altKeys: [mod, '\\'] },
+          { title: '快速切换主导航视图', desc: '依次跳转至 1 首页 · 2 项目 · 3 问题看板 · 4 流程 · 5 交付', keys: [mod, '1~5'] },
+          { title: '双键视图跳转', desc: '按下 G 后接 H / P / W / B / F / S 跳转对应页面', keys: ['G', 'H / P / W / B / F / S'] },
+          { title: '快捷键速查浮层', desc: '随时呼出简洁键盘速查表', keys: ['?'] },
+          { title: '关闭浮层或返回上一页', desc: '退出弹窗、命令面板或子页面', keys: ['Esc'] },
+        ],
+      ),
+      buildGroupCard(
+        '工作台画布与评审',
+        '在画布预览、标注与演示模式中高频使用的快捷操作。',
+        [
+          { title: '保存当前标注草稿', desc: '立即持久化正在编辑的问题内容与截图', keys: [mod, 'S'] },
+          { title: '全局快捷取证', desc: '截取当前预览画面并直接进入标注模式', keys: [mod, 'Shift', 'K'] },
+          { title: '缩放或复位画布', desc: '滚轮缩放画布，或使用 + / - / 0 调整至适应窗口', keys: [mod, '滚轮'], altKeys: ['+', '-', '0'] },
+          { title: '切换工作台交互模式', desc: 'V 浏览 · H 抓手拖曳 · C 标注 · R 录制 · P 演示模式', keys: ['V / H / C / R / P'] },
+          { title: '演示模式翻页', desc: '在全屏演示中切换上一页或下一页原型', keys: ['← / → / 空格'] },
+        ],
+      ),
+    );
+    return fragment;
+  }
+
+  /* ======================== Tab 4 · 诊断与数据 ======================== */
+  function renderDiagnostics() {
+    const fragment = document.createDocumentFragment();
+
+    // 卡片 1：服务与存储双列瓦片
+    const refreshBtn = button(iconEl('refresh', { size: 14 }), {
+      class: 'c-icon-tool',
+      'aria-label': t('settings.retry', '刷新状态'),
+      dataset: {
+        settingsRefreshDiag: '',
+        tooltip: '刷新服务与存储状态',
+        tooltipPos: 'left',
+      },
+      onClick: () => void refreshDiagnosticsAll(),
+    });
+
+    const serviceBadge = h('span', { class: 'c-diag-pill c-diag-pill-idle', dataset: { settingsServiceBadge: '' }, text: '检测中…' });
+    const serviceVersionEl = h('span', { class: 'c-mono', text: 'v0.1.0' });
+    const serviceLatencyEl = h('span', { class: 'c-mono', text: '—' });
+    const servicePlatformEl = h('span', { text: formatPlatformLabel(window.stonemarkDesktop?.platform) || '本地桌面' });
+
+    const serviceTile = h('div', { class: 'c-diag-tile', dataset: { settingsServiceTile: '' } }, [
+      h('div', { class: 'c-diag-tile-head' }, [
+        h('span', { class: 'c-diag-tile-title', text: t('settings.service', '本地后台服务') }),
+        serviceBadge,
+      ]),
+      h('div', { class: 'c-diag-kv-list' }, [
+        h('div', { class: 'c-diag-kv' }, [h('span', { text: '版本' }), serviceVersionEl]),
+        h('div', { class: 'c-diag-kv' }, [h('span', { text: '响应速度' }), serviceLatencyEl]),
+        h('div', { class: 'c-diag-kv' }, [h('span', { text: '运行环境' }), servicePlatformEl]),
+      ]),
+    ]);
+
+    const storageTotalEl = h('span', { class: 'c-diag-total c-mono', dataset: { settingsStorageTotal: '' }, text: '—' });
+    const storageDbEl = h('span', { class: 'c-mono', text: '—' });
+    const storageCacheEl = h('span', { class: 'c-mono', text: '—' });
+    const storageFreeEl = h('span', { class: 'c-mono', text: '—' });
+
+    const storageTile = h('div', { class: 'c-diag-tile', dataset: { settingsStorageTile: '' } }, [
+      h('div', { class: 'c-diag-tile-head' }, [
+        h('span', { class: 'c-diag-tile-title', text: t('settings.storage', '本机数据与存储') }),
+        storageTotalEl,
+      ]),
+      h('div', { class: 'c-diag-kv-list' }, [
+        h('div', { class: 'c-diag-kv' }, [h('span', { text: '评审记录库' }), storageDbEl]),
+        h('div', { class: 'c-diag-kv' }, [h('span', { text: '临时缓存' }), storageCacheEl]),
+        h('div', { class: 'c-diag-kv' }, [h('span', { text: '磁盘剩余空间' }), storageFreeEl]),
+      ]),
+    ]);
+
+    const openDataDirBtn = button([iconEl('folder', { size: 14 }), h('span', { text: t('settings.openDataDir', '打开数据目录') })], {
+      size: 'sm',
+      dataset: { settingsOpenDataDir: '' },
+      onClick: async () => {
+        if (typeof window.stonemarkDesktop?.openDataDirectory !== 'function') {
+          toast('当前桌面版本暂不支持直接打开数据目录。', { tone: 'warning' });
+          return;
+        }
+        try {
+          const res = await window.stonemarkDesktop.openDataDirectory();
+          if (res?.ok) toast('已打开本地数据目录');
+          else toast(res?.error || '无法打开本地数据目录，请检查磁盘权限。', { tone: 'error' });
+        } catch {
+          toast('无法打开本地数据目录，请重试。', { tone: 'error' });
+        }
+      },
+    });
+    const openLogBtn = button([iconEl('external', { size: 14 }), h('span', { text: t('settings.openServiceLog', '查看服务日志') })], {
+      size: 'sm',
+      class: 'c-ghost',
+      dataset: { settingsOpenServiceLog: '' },
+      onClick: async () => {
+        if (typeof window.stonemarkDesktop?.openServiceLog !== 'function') {
+          toast('当前桌面版本暂不支持直接打开服务日志。', { tone: 'warning' });
+          return;
+        }
+        try {
+          const res = await window.stonemarkDesktop.openServiceLog();
+          if (res?.ok) {
+            toast(res.existed ? '已定位本地服务日志文件' : '尚未生成日志文件，已打开数据目录');
+          } else {
+            toast(res?.error || '无法查看服务日志，请重试。', { tone: 'error' });
+          }
+        } catch {
+          toast('无法查看服务日志，请重试。', { tone: 'error' });
+        }
+      },
+    });
+
+    const overviewCard = h('section', { class: 'c-settings-card' }, [
+      h('div', { class: 'c-settings-card-head' }, [
+        h('div', {}, [
+          h('h2', { text: '运行状态与本机存储' }),
+          h('p', { class: 'c-settings-muted', text: '实时查看后台服务健康度与评审数据占用情况。' }),
+        ]),
+        refreshBtn,
+      ]),
+      h('div', { class: 'c-diag-tiles' }, [serviceTile, storageTile]),
+      h('div', { class: 'c-diag-card-foot' }, [openDataDirBtn, openLogBtn]),
+    ]);
+
+    // 卡片 2：诊断检查项
+    const checksBody = h('div', { class: 'c-settings-diagnostics', dataset: { settingsDiagChecks: '' } }, [
+      h('p', { class: 'c-settings-muted', text: '正在检查本机服务与工作区状态…' }),
+    ]);
+    const checksCard = h('section', { class: 'c-settings-card' }, [
+      h('div', { class: 'c-settings-card-header' }, [
+        h('h2', { text: '诊断检查项' }),
+        h('p', { class: 'c-settings-muted', text: '自动排查本地连接、数据目录与当前项目的潜在异常。' }),
+      ]),
+      checksBody,
+    ]);
+
+    // 卡片 3：活跃只读分享链接
+    const sharesList = h('div', { class: 'c-share-manage-list', dataset: { settingsShareSessions: '' } }, [
+      h('p', { class: 'c-settings-muted', text: '正在读取活跃只读分享链接…' }),
+    ]);
+    const sharesCard = h('section', { class: 'c-settings-card' }, [
+      h('div', { class: 'c-settings-card-header' }, [
+        h('h2', { text: '活跃只读分享链接' }),
+        h('p', { class: 'c-settings-muted', text: '汇总本机正在生效的只读评审分享会话，可随时一键撤销。' }),
+      ]),
+      sharesList,
+    ]);
+
+    // 卡片 4：预览与服务恢复
+    const recoveryStatus = h('p', { class: 'c-settings-muted c-recovery-status', role: 'status', 'aria-live': 'polite' });
+    const runRecovery = async (mode, btn) => {
+      btn.disabled = true;
+      recoveryStatus.textContent = mode === 'restart' ? '正在重启本地后台服务…' : '正在提交恢复操作…';
+      try {
+        if (mode === 'restart') {
+          if (typeof window.stonemarkDesktop?.restartWorkspaceService === 'function') {
+            const res = await window.stonemarkDesktop.restartWorkspaceService();
+            if (res?.ok === false) throw new Error(res.error || '重启失败');
+          } else {
+            await window.stonemarkDesktop?.retry?.();
+          }
+          recoveryStatus.textContent = '本地后台服务已重启，正在同步最新状态。';
+          toast('本地后台服务已重启', { tone: 'success' });
+          await refreshDiagnosticsAll();
+        } else {
+          await window.stonemarkDesktop?.recoverPreview?.(mode);
+          recoveryStatus.textContent = mode === 'page' ? '已请求重开当前预览页。' : '已请求从项目入口文件重开预览。';
+          toast(recoveryStatus.textContent);
+        }
+      } catch {
+        recoveryStatus.textContent = '恢复操作失败，请稍后重试。';
+        toast('恢复操作失败，请重试。', { tone: 'error' });
+      } finally {
+        if (btn.isConnected) btn.disabled = false;
+      }
+    };
+
+    const recoverPageBtn = button(t('settings.recoverPage', '重开当前页'), {
+      size: 'sm',
+      onClick: (e) => void runRecovery('page', e.currentTarget),
+    });
+    const recoverEntryBtn = button(t('settings.recoverEntry', '从入口重开'), {
+      size: 'sm',
+      onClick: (e) => void runRecovery('entry', e.currentTarget),
+    });
+    const restartServiceBtn = button([iconEl('refresh', { size: 13 }), h('span', { text: t('settings.recoverRetry', '重启本地后台服务') })], {
+      size: 'sm',
+      dataset: { settingsRestartService: '' },
+      onClick: (e) => void runRecovery('restart', e.currentTarget),
+    });
+
+    const recoveryCard = h('section', { class: 'c-settings-card' }, [
+      h('div', { class: 'c-settings-card-header' }, [
+        h('h2', { text: t('settings.previewRecovery', '预览与服务恢复') }),
+        h('p', { class: 'c-settings-muted', text: '遇到画布白屏或状态卡顿时，可按以下层级安全恢复，不会丢失已保存的标注。' }),
+      ]),
+      h('div', { class: 'c-setting-rows' }, [
+        settingRow({
+          title: '重开当前预览页',
+          description: '仅刷新当前正在查看的原型页面，保留已填写的评审记录。',
+          control: recoverPageBtn,
+        }),
+        settingRow({
+          title: '从入口文件重开',
+          description: '将画布重置回项目默认入口页，清理页面内异常状态。',
+          control: recoverEntryBtn,
+        }),
+        settingRow({
+          title: '重启本地后台服务',
+          description: '当预览无响应或项目数据同步卡顿时，重新拉起本机后台服务。',
+          control: restartServiceBtn,
+        }),
+      ]),
+      recoveryStatus,
+    ]);
+
+    fragment.append(overviewCard, checksCard, sharesCard, recoveryCard);
+
+    const renderHealthOk = () => {
+      checksBody.replaceChildren(h('div', { class: 'c-diag-health-ok', dataset: { settingsHealthOk: 'true' } }, [
+        h('span', { class: 'c-diag-health-icon', 'aria-hidden': 'true' }, [iconEl('check', { size: 14 })]),
+        h('div', {}, [
+          h('strong', { text: '本机服务、数据目录与工作区状态全部正常' }),
+          h('p', { class: 'c-settings-muted', text: '未检测到连接中断、权限受限或项目文件缺失告警。' }),
+        ]),
+      ]));
+    };
+
+    const refreshShareSessions = async () => {
+      if (typeof window.stonemarkDesktop?.listShareSessions !== 'function') {
+        sharesList.replaceChildren(h('div', { class: 'c-share-empty', text: '当前没有有效的只读分享链接' }));
+        return;
+      }
+      try {
+        const res = await window.stonemarkDesktop.listShareSessions(null);
+        if (disposed) return;
+        const rawList = Array.isArray(res) ? res : (Array.isArray(res?.items) ? res.items : (Array.isArray(res?.sessions) ? res.sessions : []));
+        const now = Date.now();
+        const activeSessions = rawList.filter((item) => {
+          if (!item || item.revoked || item.revokedAt || item.status === 'revoked' || item.status === 'expired') return false;
+          if (item.expiresAt && new Date(item.expiresAt).getTime() <= now) return false;
+          return true;
+        });
+        if (!activeSessions.length) {
+          sharesList.replaceChildren(h('div', { class: 'c-share-empty', text: '当前没有有效的只读分享链接' }));
+          return;
+        }
+        sharesList.replaceChildren(...activeSessions.map((item) => {
+          const displayName = formatProjectDisplayName(item.projectName || item.title || '只读评审分享');
+          const created = formatShareDate(item.createdAt);
+          const expires = formatShareDate(item.expiresAt);
+          const metaParts = [];
+          if (created) metaParts.push(`创建于 ${created}`);
+          if (expires) metaParts.push(`有效期至 ${expires}`);
+          if (!metaParts.length) metaParts.push('本机只读生效中');
+
+          const openBtn = button(iconEl('external', { size: 14 }), {
+            class: 'c-icon-tool',
+            'aria-label': '在新窗口打开只读分享',
+            dataset: {
+              settingsOpenShare: item.token || '',
+              tooltip: '在新窗口打开只读分享',
+              tooltipPos: 'top',
+            },
+            onClick: async () => {
+              if (!item.token) return;
+              if (typeof window.stonemarkDesktop?.openShareWindow === 'function') {
+                await window.stonemarkDesktop.openShareWindow(item.token).catch(() => navigate(`/share/viewer?token=${encodeURIComponent(item.token)}`));
+              } else {
+                navigate(`/share/viewer?token=${encodeURIComponent(item.token)}`);
+              }
+            },
+          });
+          const revokeBtn = button('撤销', {
+            size: 'sm',
+            class: 'c-danger-subtle',
+            dataset: { settingsRevokeShare: item.token || '' },
+            onClick: async (e) => {
+              const btn = e.currentTarget;
+              btn.disabled = true;
+              try {
+                await window.stonemarkDesktop?.revokeShareSession?.(item.token);
+                toast('已撤销该只读分享链接');
+                await refreshShareSessions();
+              } catch {
+                if (btn.isConnected) btn.disabled = false;
+                toast('撤销失败，请重试。', { tone: 'error' });
+              }
+            },
+          });
+          return h('div', { class: 'c-share-manage-row', dataset: { shareToken: item.token || '' } }, [
+            h('div', { class: 'c-share-manage-info' }, [
+              h('div', { class: 'c-share-manage-title' }, [
+                h('strong', { text: displayName }),
+                h('span', { class: 'c-diag-pill c-diag-pill-ok c-diag-pill-xs', text: '生效中' }),
+              ]),
+              h('small', { class: 'c-settings-muted', text: metaParts.join(' · ') }),
+            ]),
+            h('div', { class: 'c-share-manage-actions' }, [openBtn, revokeBtn]),
+          ]);
+        }));
+      } catch {
+        if (!disposed) sharesList.replaceChildren(h('div', { class: 'c-share-empty', text: '当前没有有效的只读分享链接' }));
+      }
+    };
+
+    const refreshDiagnosticsAll = async () => {
+      const id = workspaceId();
+      refreshBtn.disabled = true;
+      const warnings = [];
+      try {
+        const result = await window.stonemarkDesktop?.getServiceStatus?.();
+        if (!disposed) {
+          const ready = Boolean(result?.ready);
+          serviceBadge.textContent = ready ? '运行正常' : '未就绪';
+          serviceBadge.className = `c-diag-pill ${ready ? 'c-diag-pill-ok' : 'c-diag-pill-err'}`;
+          serviceVersionEl.textContent = result?.version ? `v${String(result.version).replace(/^v/i, '')}` : 'v0.1.0';
+          serviceLatencyEl.textContent = Number.isFinite(Number(result?.latencyMs)) ? `${Math.max(0, Math.round(Number(result.latencyMs)))} ms` : '正常';
+          servicePlatformEl.textContent = formatPlatformLabel(result?.platform || window.stonemarkDesktop?.platform) || '本地桌面';
+          if (!ready) warnings.push('本地后台服务当前未就绪，可尝试点击下方「重启本地后台服务」。');
+        }
+      } catch {
+        if (!disposed) {
+          serviceBadge.textContent = '连接失败';
+          serviceBadge.className = 'c-diag-pill c-diag-pill-err';
+          serviceLatencyEl.textContent = '—';
+          warnings.push('无法读取本地后台服务状态，请检查服务是否已启动。');
+        }
+      }
+
+      if (id) {
+        try {
+          const diag = await window.stonemarkDesktop?.getWorkspaceDiagnostics?.();
+          if (isCurrent(id) && diag) {
+            storageTotalEl.textContent = formatBytes(diag.totalBytes);
+            storageDbEl.textContent = formatBytes(diag.databaseBytes);
+            const tempBytes = (Number(diag.walBytes) || 0) + (Number(diag.stagingBytes) || 0);
+            storageCacheEl.textContent = formatBytes(tempBytes);
+            storageFreeEl.textContent = Number.isFinite(Number(diag.availableBytes)) ? formatBytes(diag.availableBytes) : '充足';
+            for (const item of diag.diagnostics || []) {
+              const rawMsg = typeof item === 'string' ? item : (item?.message || '发现一项待处理的健康提示');
+              warnings.push(humanizeTechnicalText(rawMsg));
+            }
+          }
+        } catch {
+          if (isCurrent(id)) {
+            storageTotalEl.textContent = '读取失败';
+            warnings.push('项目存储信息读取失败，请刷新重试。');
+          }
+        }
+      } else if (!disposed) {
+        storageTotalEl.textContent = '未打开项目';
+        storageDbEl.textContent = '打开项目后显示';
+        storageCacheEl.textContent = '—';
+        storageFreeEl.textContent = '—';
+      }
+
+      if (!disposed) {
+        if (!warnings.length) {
+          renderHealthOk();
+        } else {
+          checksBody.replaceChildren(...warnings.map((msg) => h('div', { class: 'c-settings-diagnostic' }, [
+            h('span', { class: 'c-status-dot c-dot-warn', 'aria-hidden': 'true' }),
+            h('span', { text: msg }),
+          ])));
+        }
+      }
+
+      await refreshShareSessions();
+      if (!disposed) refreshBtn.disabled = false;
+    };
+
+    return { fragment, refreshDiagnosticsAll };
+  }
+
   function renderTab(tab) {
     activeTab = tab;
+    clearTabListeners();
     dirtyRegistry.clear();
     syncDirtyBar();
-    tabs.querySelectorAll('button').forEach((item) => {
+    tabs.querySelectorAll('button[data-tab]').forEach((item) => {
       const selected = item.dataset.tab === tab;
       item.setAttribute('aria-selected', String(selected));
     });
@@ -760,64 +1671,75 @@ export async function mountSettings(root, _params = {}, routeCtx = {}) {
     if (tab === 'general') {
       const general = buildGeneral();
       panel.append(general.fragment);
-      void populateGeneral(general);
-    }
-    if (tab === 'ai') {
+      general.restoreAppSnapshot();
+      general.syncPrimary?.();
+    } else if (tab === 'ai') {
       panel.append(renderAI());
-    }
-    if (tab === 'diagnostics') {
+    } else if (tab === 'shortcuts') {
+      panel.append(renderShortcuts());
+    } else if (tab === 'diagnostics') {
       const diagnostic = renderDiagnostics();
-      panel.append(diagnostic.card);
-      void refreshDiagnostics(diagnostic.service, diagnostic.storage, diagnostic.list, diagnostic.retry);
+      panel.append(diagnostic.fragment);
+      void diagnostic.refreshDiagnosticsAll();
     }
-  }
-
-  async function populateGeneral(form) {
-    const viewportValue = appPrefs.defaultViewport || { mode: 'responsive', zoom: 'fit' };
-    form.viewport.value = viewportValue.mode || 'responsive';
-    form.width.value = viewportValue.width ?? '';
-    form.height.value = viewportValue.height ?? '';
-    form.zoom.value = String(viewportValue.zoom ?? 'fit');
-    if (form.defaultHost) form.defaultHost.value = appPrefs.defaultAIHost || selectedAIHost;
-    form.origins.value = (settings.network?.allowedOrigins || []).join('\n');
-    form.viewport.dispatchEvent(new Event('change'));
-    form.syncPrimary?.();
   }
 
   async function loadWorkspace() {
     try {
       const loadedPrefs = await window.stonemarkDesktop?.getAppPreferences?.();
       if (loadedPrefs && !disposed) {
-        appPrefs = loadedPrefs;
-        if (loadedPrefs.defaultAIHost) selectedAIHost = setDefaultAIHost(loadedPrefs.defaultAIHost);
+        appPrefs = {
+          defaultViewport: loadedPrefs.defaultViewport || { mode: 'responsive', zoom: 'fit' },
+          defaultAIHost: loadedPrefs.defaultAIHost || selectedAIHost,
+          startupPage: loadedPrefs.startupPage === 'projects' ? 'projects' : 'home',
+          defaultExportDir: loadedPrefs.defaultExportDir || null,
+        };
+        if (appPrefs.defaultAIHost && AI_HOST_OPTIONS.some(([id]) => id === appPrefs.defaultAIHost)) {
+          selectedAIHost = appPrefs.defaultAIHost;
+          try { safeStorage()?.setItem('stonemark.defaultAIHost', selectedAIHost); } catch { /* ignore */ }
+        }
+        saveStartupPageCache(appPrefs.startupPage);
       }
     } catch { /* 保留默认应用偏好 */ }
-    const id = workspaceId();
-    loadedWorkspace = id;
-    if (!id) { settings = {}; version = null; revisionInfo = null; return; }
-    try {
-      const result = await window.stonemarkDesktop?.getWorkspaceSettings?.();
-      if (!isCurrent(id)) return;
-      version = result.version;
-      settings = result.settings || {};
-      const snap = workspaceSnapshot();
-      if (snap.revisionId) revisionInfo = await window.stonemarkDesktop?.revisionInfo?.(id, snap.revisionId);
-    } catch {
-      if (isCurrent(id)) say(t('settings.settingsFailed', '工作区设置读取失败，请重试。'), 'error');
-    }
+    loadedWorkspace = workspaceId();
   }
 
   const header = h('header', { class: 'c-page-head c-settings-head' }, [
     h('h1', { text: t('settings.title', '设置') }),
-    h('p', { class: 'c-lead', text: t('settings.help', '管理主题外观、默认画布视口、AI 助手接入与本机服务状态。') }),
   ]);
   page.append(header);
+
   const layout = h('div', { class: 'c-settings-layout' });
-  for (const [tab, label] of [['general', t('settings.general', '常规')], ['ai', t('settings.ai', 'AI 接入')], ['diagnostics', t('settings.diagnostics', '诊断')]]) {
-    tabs.append(button(label, { class: 'c-settings-tab', 'data-tab': tab, role: 'tab', 'aria-selected': String(tab === activeTab), onClick: () => renderTab(tab) }));
+  const tabDefs = [
+    ['general', t('settings.general', '常规'), 'settings'],
+    ['ai', t('settings.ai', 'AI 接入'), 'sparkles'],
+    ['shortcuts', t('settings.shortcuts', '快捷键'), 'keyboard'],
+    ['diagnostics', t('settings.diagnostics', '诊断与数据'), 'activity'],
+  ];
+  for (const [tab, label, iconName] of tabDefs) {
+    tabs.append(button([tabIconEl(iconName), h('span', { text: label })], {
+      class: 'c-settings-tab',
+      'data-tab': tab,
+      role: 'tab',
+      'aria-selected': String(tab === activeTab),
+      onClick: () => renderTab(tab),
+    }));
   }
   layout.append(tabs, panel);
   page.append(layout, live, dirtyBar);
+
+  const onGlobalThemeChanged = (event) => {
+    const nextPref = event?.detail?.preference;
+    if (['system', 'light', 'dark'].includes(nextPref)) {
+      themeSyncedFromEvent = true;
+      if (nextPref !== theme) {
+        theme = nextPref;
+      }
+      activeSyncThemePressed?.();
+    }
+  };
+  window.addEventListener('stonemark:theme-changed', onGlobalThemeChanged);
+  listeners.push(() => window.removeEventListener('stonemark:theme-changed', onGlobalThemeChanged));
 
   const preference = () => { if (theme === 'system') applyTheme(theme, host); };
   const media = window.matchMedia?.('(prefers-color-scheme: dark)');
@@ -829,7 +1751,10 @@ export async function mountSettings(root, _params = {}, routeCtx = {}) {
   if (disposed) return;
   const themeRequest = window.stonemarkDesktop?.getThemePreference?.();
   const persistedTheme = themeRequest ? await themeRequest.catch(() => null) : null;
-  if (['system', 'light', 'dark'].includes(persistedTheme)) {
+  const livePref = window.stonemarkTheme?.getPreference?.();
+  if (['system', 'light', 'dark'].includes(livePref)) {
+    theme = livePref;
+  } else if (!themeSyncedFromEvent && ['system', 'light', 'dark'].includes(persistedTheme)) {
     theme = persistedTheme;
     saveTheme(theme);
     applyTheme(theme, host);
@@ -837,9 +1762,29 @@ export async function mountSettings(root, _params = {}, routeCtx = {}) {
   await loadWorkspace();
   if (disposed) return;
   renderTab(activeTab);
-  window.stonemarkSettings = { open: () => renderTab('general'), close: () => {}, isOpen: () => false, reload: () => loadWorkspace() };
+
+  window.stonemarkSettings = {
+    open: () => renderTab('general'),
+    close: () => {},
+    isOpen: () => false,
+    reload: () => loadWorkspace().then(() => { if (!disposed) renderTab(activeTab); }),
+  };
+
+  const unsubLocaleRefresh = onLocaleChange(() => {
+    if (disposed) return;
+    const hasDirty = [...dirtyRegistry.values()].some((entry) => {
+      try { return Boolean(entry.isDirty()); } catch { return false; }
+    });
+    if (!hasDirty) {
+      renderTab(activeTab);
+    }
+  });
+  listeners.push(unsubLocaleRefresh);
+
   routeCtx.cleanup?.(() => {
     disposed = true;
+    syncDirtyHostClass(false);
+    clearTabListeners();
     listeners.forEach((dispose) => dispose?.());
     if (window.stonemarkSettings?.isOpen?.() === false) delete window.stonemarkSettings;
   });

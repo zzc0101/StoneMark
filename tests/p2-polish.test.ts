@@ -472,7 +472,7 @@ test('P2 统一 16px SVG 图标库完整覆盖核心与导航图标，并在四�
 
     const requiredNames = [
       'chevron-left', 'chevron-right', 'chevron-down', 'arrow-left', 'arrow-right',
-      'plus', 'minus', 'close', 'more', 'search', 'locate', 'sun', 'moon',
+      'plus', 'minus', 'close', 'more', 'search', 'locate', 'sun', 'moon', 'monitor', 'globe',
       'share', 'settings', 'sidebar-toggle', 'check', 'record', 'play', 'pause',
       'stop', 'sparkles', 'branch', 'image', 'trash', 'edit', 'copy', 'external',
       'eye', 'hand', 'annotate', 'present', 'swap', 'undo', 'redo',
@@ -522,7 +522,7 @@ test('P2 统一 16px SVG 图标库完整覆盖核心与导航图标，并在四�
   }
 });
 
-test('P2 可堆叠交互式 Toast 支持最多 3 条堆叠、悬停暂停、内联动作按钮及工作台避让标记与 750ms 启动页', async () => {
+test('P2 可堆叠交互式 Toast 支持最多 3 条堆叠、悬停暂停、内联动作按钮及工作台避让标记与 400ms 快速启动页', async () => {
   const env = installDomEnv();
   try {
     const componentsMod = await import(pathToFileURL(path.resolve('src/desktop/ui/components.js')).href) as {
@@ -533,11 +533,11 @@ test('P2 可堆叠交互式 Toast 支持最多 3 条堆叠、悬停暂停、内�
       BOOT_MIN_HOLD_MS: number;
     };
 
-    assert.equal(bootMod.BOOT_MIN_HOLD_MS, 750, '冷启动最短展示时长应降至 750ms');
+    assert.equal(bootMod.BOOT_MIN_HOLD_MS, 400, '冷启动最短展示时长应优化至 400ms');
 
     // 旧签名兼容 + 最多 3 条堆叠
-    componentsMod.toast('第一条提示');
-    componentsMod.toast('第二条错误', 'err');
+    const t1 = componentsMod.toast('第一条提示');
+    const t2 = componentsMod.toast('第二条错误', 'err');
     let actionClicked = 0;
     const t3 = componentsMod.toast('第三条带动作', {
       tone: 'success',
@@ -546,6 +546,11 @@ test('P2 可堆叠交互式 Toast 支持最多 3 条堆叠、悬停暂停、内�
     });
     assert.equal(env.doc.querySelectorAll('.c-toast-stack .c-toast').length, 3, '应堆叠展示 3 条 Toast');
     assert.equal(t3.getAttribute('data-toast-tone'), 'success');
+    assert.equal(t1.querySelector('.c-toast-icon svg')?.getAttribute('data-icon'), 'info', 'info Toast 应渲染 info 语义图标');
+    assert.equal(t2.querySelector('.c-toast-icon svg')?.getAttribute('data-icon'), 'close', 'error Toast 应渲染 close 语义图标');
+    assert.equal(t3.querySelector('.c-toast-icon svg')?.getAttribute('data-icon'), 'check', 'success Toast 应渲染 check 语义图标');
+    assert.equal(t1.textContent, '第一条提示', 'SVG 语义图标不应污染 Toast 文本内容');
+    assert.equal(t2.textContent, '第二条错误', '错误 Toast 文本内容应保持纯净');
 
     // 悬停暂停 / 移出恢复
     t3.dispatchEvent({ type: 'mouseenter' });
@@ -554,11 +559,20 @@ test('P2 可堆叠交互式 Toast 支持最多 3 条堆叠、悬停暂停、内�
     assert.equal(t3.classList.contains('c-toast-paused'), false, '移出 Toast 后应恢复计时');
 
     // 第 4 条触发时自动淘汰最旧一条（总数仍 ≤ 3，且新条位于首位）
-    componentsMod.toast('第四条最新提示');
+    const t4 = componentsMod.toast('第四条最新提示', 'warn');
+    assert.equal(t4.querySelector('.c-toast-icon svg')?.getAttribute('data-icon'), 'warning', 'warning Toast 应渲染 warning 语义图标');
     const visibleToasts = env.doc.querySelectorAll('.c-toast-stack .c-toast');
     assert.equal(visibleToasts.length, 3, '堆叠上限应保持最多 3 条');
     assert.equal(visibleToasts[0]!.textContent, '第四条最新提示', '最新 Toast 应排在首位');
     assert.ok(!visibleToasts.some((el: TestNode) => el.textContent.includes('第一条提示')), '最旧的一条应已被淘汰');
+
+    // 方案 A 轻透浮白样式契约（移除深绿底与顶部白色内高光）
+    const appCss = readFileSync('src/desktop/styles/app.css', 'utf8');
+    const toastBlockMatch = appCss.match(/\.c-toast,\s*\.c-ui \.c-toast\{[\s\S]*?\}/u);
+    assert.ok(toastBlockMatch, 'app.css 应定义 .c-toast 基础样式');
+    assert.doesNotMatch(toastBlockMatch[0], /--card-top-highlight/u, 'Toast 不应叠加白卡片顶部内高光');
+    assert.match(appCss, /\.c-toast-icon,\s*\.c-ui \.c-toast-icon\{/u, 'app.css 应定义左侧柔彩语义徽章 .c-toast-icon');
+    assert.match(appCss, /\.c-ui \.c-toast\.c-toast-success \.c-toast-icon\{/u, 'success Toast 应仅着柔彩图标徽章而非整块深绿底色');
 
     // 内联动作按钮触发回调
     const actionBtn = t3.querySelector('.c-toast-action');
@@ -570,25 +584,26 @@ test('P2 可堆叠交互式 Toast 支持最多 3 条堆叠、悬停暂停、内�
     const m = componentsMod.modal('测试弹窗', []);
     assert.ok(m.querySelector('.c-modal.c-dialog-unified'), 'modal 应包含统一弹窗类 .c-dialog-unified');
 
-    // app.js 同步 body.c-on-canvas-route 及全局状态元素
+    // app.js 同步 body.c-on-canvas-route 及全局状态元素（侧栏已移除项目下拉选择器）
     const appSrc = readFileSync('src/desktop/ui/app.js', 'utf8');
     assert.match(appSrc, /document\.body\.classList\.toggle\('c-on-canvas-route',\s*isCanvasRoute\)/u);
     assert.match(appSrc, /data-global-rec-bar/u, '应提供全局顶部录制微条');
-    assert.match(appSrc, /data-project/u, '侧栏应提供当前项目胶囊切换器');
-    assert.match(appSrc, /navBadge:\s*'board'/u, '问题看板导航应具备待验收数字角标');
+    assert.doesNotMatch(appSrc, /c-project-pill|data-project\b/u, '侧栏不应再包含旧的项目选择下拉按钮');
+    assert.match(appSrc, /navBadge:\s*'board'/u, '问题看板导航应具备全局待验收数字角标');
     assert.match(appSrc, /approvalDot:\s*''/u, '侧栏应具备 AI 待授权脉动点');
   } finally {
     env.restore();
   }
 });
 
-test('P2 零项目首页点击「体验示例项目」调用 openDemoProject 并在隔离目录打开工作区', async () => {
+test('P2 首页纯净无引导横幅与按钮，项目页点击「体验示例项目」调用 openDemoProject 并在隔离目录打开工作区', async () => {
   const env = installDomEnv('#/');
   try {
     let demoOpenCalls = 0;
     const adopted: unknown[] = [];
     env.win.stonemarkDesktop = {
       listProjects: async () => [],
+      listArchivedProjects: async () => [],
       getServiceStatus: async () => ({ ready: true, platform: 'darwin' }),
       openDemoProject: async () => {
         demoOpenCalls += 1;
@@ -607,6 +622,7 @@ test('P2 零项目首页点击「体验示例项目」调用 openDemoProject 并
     };
 
     const homeMod = await import(pathToFileURL(path.resolve('src/desktop/views/home.js')).href);
+    const projectsMod = await import(pathToFileURL(path.resolve('src/desktop/views/projects-list.js')).href);
     const i18nMod = await import(pathToFileURL(path.resolve('src/desktop/ui/i18n.js')).href);
     i18nMod.setLocale('zh-CN', { persist: false, syncIpc: false });
 
@@ -618,8 +634,21 @@ test('P2 零项目首页点击「体验示例项目」调用 openDemoProject 并
     });
     await tick();
 
-    const demoBtn = env.root.querySelector('[data-home-demo-launch]');
-    assert.ok(demoBtn, '0 项目空态应展示示例项目一键入口');
+    assert.equal(env.root.querySelector('.c-home-empty-banner'), null, '首页不应再渲染 .c-home-empty-banner 引导横幅');
+    assert.equal(env.root.querySelector('[data-home-demo-launch]'), null, '首页不再保留体验示例项目按钮');
+    assert.equal(env.root.querySelector('[data-home-open-project]'), null, '首页不再保留打开本地目录按钮');
+    for (const fn of cleanups) fn();
+
+    // 「体验示例项目」入口位于「项目」页顶栏，点击应调用 openDemoProject() 并进入工作台
+    env.locationObj.hash = '#/projects';
+    await projectsMod.mountProjectsList(env.root, {}, {
+      isCurrent: () => true,
+      search: new URLSearchParams(),
+    });
+    await tick();
+
+    const demoBtn = env.root.querySelector('[data-projects-launch-demo]');
+    assert.ok(demoBtn, '项目页顶栏应展示体验示例项目入口');
     assert.doesNotMatch(demoBtn!.textContent, /orders-r17/u, '示例入口文案不应暴露 orders-r17 目录名');
     demoBtn!.click();
     await tick(8);
@@ -627,8 +656,6 @@ test('P2 零项目首页点击「体验示例项目」调用 openDemoProject 并
     assert.equal(demoOpenCalls, 1, '点击体验示例项目应调用 window.stonemarkDesktop.openDemoProject()');
     assert.equal(adopted.length, 1, '打开演示项目后应调用 adoptWorkspace');
     assert.equal(env.locationObj.hash, '#/workbench', '打开演示项目后应直接进入工作台');
-
-    for (const fn of cleanups) fn();
 
     // 静态确认 preload.cjs 与 main.ts 在 userData 隔离副本中初始化并美化演示名，不污染安装包或仓库源码目录
     const preloadSrc = readFileSync('src/desktop/preload.cjs', 'utf8');
