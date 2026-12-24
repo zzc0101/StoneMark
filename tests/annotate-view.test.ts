@@ -514,7 +514,8 @@ test('连续标注：保存留在标注模式、清空表单与画笔、保留�
   assert.ok(candA, '应渲染候选目标');
   candA.click();
 
-  const brushBtn = env.root.querySelectorAll('.c-annotate-kind').find((b) => b.textContent === '画笔')!;
+  const brushBtn = env.root.querySelector('[data-tool="pen"]')!;
+  assert.ok(brushBtn, '应渲染纯图标画笔工具按钮');
   brushBtn.click();
   const shot = env.root.querySelector('.c-annotate-shot')!;
   const brushCanvas = env.root.querySelector('.c-annotate-brush')!;

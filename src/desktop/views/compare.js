@@ -169,9 +169,9 @@ function buildBboxLayer(box, visible) {
 }
 
 export async function mountCompare(root, params, ctx) {
-  const reviewId = params.id || ctx.search.get('review') || '';
-  const batchId = ctx.search.get('batch') || undefined;
-  const requestedRevision = ctx.search.get('revision') || '';
+  const reviewId = params?.id || ctx.search?.get('review') || ctx.search?.get('reviewId') || '';
+  const batchId = ctx.search?.get('batch') || undefined;
+  const requestedRevision = ctx.search?.get('revision') || '';
   const host = h('div', { class: 'c-issues' });
   root.replaceChildren(host);
   const emptyView = (title, message) => [

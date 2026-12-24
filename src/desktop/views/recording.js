@@ -1,11 +1,6 @@
-import { h, brandMarkSvg, button, card, status, promptDialog, toast } from '../ui/components.js';
+import { h, button, card, quietEmpty, status, promptDialog, toast } from '../ui/components.js';
 import { iconEl } from '../ui/icons.js';
 import { navigate } from '../ui/router.js';
-import { formatProjectDisplayName } from '../ui/labels.js';
-
-function renderStoneSketchSvg() {
-  return brandMarkSvg({ className: 'c-stone-sketch-svg c-brand-mark-hero', ariaLabel: 'StoneMark' });
-}
 
 const stateText = { idle: '未开始', recording: '录制中', paused: '已暂停', stopping: '正在结束', error: '录制出错' };
 
@@ -138,48 +133,6 @@ export async function mountRecording(root, params = {}, ctx = {}) {
   let elapsedBaseMs = 0;
   let elapsedSyncedAt = Date.now();
   let timerNode = null;
-  let launchingDemo = false;
-
-  const openLocalDirectory = () => {
-    if (typeof window.stonemarkViewBridge?.openProject === 'function') {
-      window.stonemarkViewBridge.openProject();
-      return;
-    }
-    navigate('/import');
-  };
-  const launchDemoProject = async (triggerBtn = null) => {
-    if (launchingDemo) return;
-    launchingDemo = true;
-    if (triggerBtn) triggerBtn.disabled = true;
-    try {
-      const api = window.stonemarkDesktop;
-      if (typeof api?.openDemoProject === 'function') {
-        const opened = await api.openDemoProject();
-        if (opened) {
-          await window.stonemarkViewBridge?.adoptWorkspace?.(opened);
-          window.dispatchEvent(new Event('stonemark:issues-updated'));
-          const displayName = formatProjectDisplayName(opened.name || opened.index?.project?.name || '') || '订单管理示例';
-          toast(`已打开示例项目：${displayName}`);
-          navigate('/workbench');
-          return;
-        }
-      }
-      if (typeof api?.demo === 'function') {
-        const opened = await api.demo('R17');
-        if (opened) await window.stonemarkViewBridge?.adoptWorkspace?.(opened);
-        toast('已进入示例项目工作台');
-        navigate('/workbench');
-        return;
-      }
-      toast('当前环境暂未启用示例项目，已为你跳转到项目模板页。');
-      navigate('/projects/templates');
-    } catch {
-      toast('示例项目启动失败，请重试或直接打开本地目录。', { tone: 'error' });
-    } finally {
-      launchingDemo = false;
-      if (triggerBtn && triggerBtn.isConnected) triggerBtn.disabled = false;
-    }
-  };
 
   const catalog = () => window.stonemarkViewBridge?.snapshot?.()?.index || {};
   const hasWorkspace = () => {
@@ -255,33 +208,28 @@ export async function mountRecording(root, params = {}, ctx = {}) {
       h('span', { class: 'c-grow' }),
     ]);
     if (!hasWorkspace()) {
+      page.classList.add('c-is-no-project');
       stage.hidden = true;
       stage.classList.remove('c-is-recording');
       void window.stonemarkViewBridge?.bindCanvas?.(null);
-      content.append(h('div', { class: 'c-empty-guide-stage', dataset: { emptyGuide: 'recording' } }, [
-        h('section', { class: 'c-card c-empty-guide-card' }, [
-          h('div', { class: 'c-empty-guide-art', 'aria-hidden': 'true' }, [renderStoneSketchSvg()]),
-          h('h2', { class: 'c-empty-guide-title', text: '打开项目后即可录制交互流程' }),
-          h('p', {
-            class: 'c-empty-guide-desc c-muted',
-            text: '先选择本地 HTML 原型目录，或打开示例项目进入画布，再开始录制关键操作步骤。',
-          }),
-          h('div', { class: 'c-empty-guide-actions' }, [
-            button([iconEl('folder'), h('span', { text: '打开本地目录' })], {
+      content.append(h('div', { class: 'c-quiet-empty-stage', dataset: { quietEmptyStage: 'recording' } }, [
+        quietEmpty({
+          icon: 'record',
+          title: '尚未选择要打开的原型项目',
+          description: '请先从项目列表中选择一个原型项目进入画布，再开始录制可回放的交互流程。',
+          actions: [
+            button('返回项目列表', {
               tone: 'primary',
-              dataset: { emptyOpenLocal: '' },
-              onClick: openLocalDirectory,
+              dataset: { emptyGoProjects: '' },
+              onClick: () => navigate('/projects'),
             }),
-            button([iconEl('sparkles'), h('span', { text: '体验示例项目' })], {
-              disabled: launchingDemo,
-              dataset: { emptyDemoLaunch: '' },
-              onClick: (event) => void launchDemoProject(event.currentTarget),
-            }),
-          ]),
-        ]),
+          ],
+          dataset: { quietEmpty: 'recording' },
+        }),
       ]));
       return;
     }
+    page.classList.remove('c-is-no-project');
     stage.hidden = false;
     if (state === 'idle' || !current) {
       bar.append(

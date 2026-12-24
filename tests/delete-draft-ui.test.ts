@@ -667,7 +667,8 @@ test('annotate 视图：仅 draft 行显示删除按钮，取消不删，确认�
   const delRet = env.root.querySelector('[data-delete-draft="ret-1"]');
   assert.ok(delDraft, 'draft 行应渲染删除按钮');
   assert.equal(delDraft.getAttribute('aria-label'), '删除草稿');
-  assert.equal(delDraft.getAttribute('title'), '删除草稿');
+  assert.equal(delDraft.getAttribute('data-tooltip'), '删除草稿');
+  assert.equal(delDraft.getAttribute('title'), null);
   assert.equal(delRet, null, 'returned 行禁止渲染删除按钮');
 
   // Cancel confirmation -> no IPC call
@@ -820,18 +821,18 @@ test('board 视图：卡片不增按钮，批量栏混合选择仅删草稿并�
   assert.ok(env.dispatchedEvents.includes('stonemark:issues-updated'));
 
   // 3) Batch mode: select only non-drafts -> 删除草稿 disabled with tooltip
-  const batchToggle = env.root.querySelectorAll('.c-board-tools button').find((b) => b.textContent === '批量选择')!;
+  const batchToggle = env.root.querySelector('[data-board-batch-toggle]')!;
   batchToggle.click();
   await tick();
   const batchDeleteBtn = env.root.querySelector('[data-batch-delete-drafts]')!;
   assert.equal(batchDeleteBtn.disabled, true, '未选择任何草稿时批量删除应禁用');
-  assert.equal(batchDeleteBtn.title, '仅待提交草稿可删除');
+  assert.equal(batchDeleteBtn.getAttribute('data-tooltip'), '仅待提交草稿可删除');
 
   env.root.querySelector('.c-icard[data-review-id="ret-1"] .c-t')!.click();
   env.root.querySelector('.c-icard[data-review-id="ready-1"] .c-t')!.click();
   await tick();
   assert.equal(batchDeleteBtn.disabled, true, '仅选中非草稿时批量删除应禁用');
-  assert.equal(batchDeleteBtn.title, '仅待提交草稿可删除');
+  assert.equal(batchDeleteBtn.getAttribute('data-tooltip'), '仅待提交草稿可删除');
 
   // Add draft-1 & draft-2 -> mixed selection (2 drafts + 2 non-drafts)
   env.root.querySelector('.c-icard[data-review-id="draft-1"] .c-t')!.click();

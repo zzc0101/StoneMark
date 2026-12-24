@@ -15,14 +15,14 @@ const BRAND_SWATCHES = Object.freeze([
 ]);
 
 const VECTOR_TOOLS = Object.freeze([
-  { id: 'select', label: '拾取', glyph: '↖', title: '拾取元素或选中已有矢量（点击/拖拽/Tab穿透）' },
-  { id: 'region', label: '框选', glyph: '▢', title: '框选需要修改的区域（支持二次拖拽缩放与方向键微调）' },
-  { id: 'ellipse', label: '椭圆', glyph: '◯', title: '拖动绘制椭圆圈注' },
-  { id: 'arrow', label: '箭头', glyph: '↗', title: '拖动绘制指向箭头' },
-  { id: 'highlight', label: '高亮', glyph: '▬', title: '拖动绘制半透明荧光高亮块' },
-  { id: 'text', label: '文字', glyph: 'T', title: '点击画面放置文字批注' },
-  { id: 'redact', label: '脱敏', glyph: '▦', title: '拖动遮盖隐私或敏感信息' },
-  { id: 'pen', label: '画笔', glyph: '✎', title: '在取证画面上自由圈画批注，保存时合并进证据截图', keepKindClass: true },
+  { id: 'select', icon: 'cursor', label: '拾取', tooltip: '拾取元素或矢量', ariaLabel: '拾取元素或矢量' },
+  { id: 'region', icon: 'rect-select', label: '矩形框选', tooltip: '矩形框选', ariaLabel: '矩形框选' },
+  { id: 'ellipse', icon: 'ellipse', label: '椭圆', tooltip: '椭圆圈注', ariaLabel: '椭圆圈注' },
+  { id: 'arrow', icon: 'arrow-up-right', label: '箭头', tooltip: '指向箭头', ariaLabel: '指向箭头' },
+  { id: 'highlight', icon: 'highlighter', label: '高亮', tooltip: '荧光高亮', ariaLabel: '荧光高亮' },
+  { id: 'text', icon: 'type', label: '文字', tooltip: '文字批注', ariaLabel: '文字批注' },
+  { id: 'redact', icon: 'redact', label: '脱敏', tooltip: '脱敏遮盖', ariaLabel: '脱敏遮盖' },
+  { id: 'pen', icon: 'pen', label: '画笔', tooltip: '自由画笔', ariaLabel: '自由画笔', keepKindClass: true },
 ]);
 
 const DELAY_OPTIONS = Object.freeze([2, 3, 5]);
@@ -522,8 +522,8 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
 
   const panelToggleBtn = button(iconEl('panel-right'), {
     size: 'sm',
-    class: 'c-annotate-panel-toggle c-wb-icon-btn',
-    title: '收起右侧标注面板',
+    class: 'c-icon-tool c-icon-tool-sm c-icon-tool-outlined c-annotate-panel-toggle c-wb-icon-btn',
+    'data-tooltip': '收起右侧标注面板',
     'aria-label': '收起右侧标注面板',
     'aria-pressed': 'false',
     dataset: { panelToggle: '' },
@@ -531,7 +531,7 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
       panelCollapsed = !panelCollapsed;
       body.classList.toggle('c-panel-collapsed', panelCollapsed);
       const nextLabel = panelCollapsed ? '展开右侧标注面板' : '收起右侧标注面板';
-      panelToggleBtn.title = nextLabel;
+      panelToggleBtn.setAttribute('data-tooltip', nextLabel);
       panelToggleBtn.setAttribute('aria-label', nextLabel);
       panelToggleBtn.setAttribute('aria-pressed', String(panelCollapsed));
     },
@@ -540,9 +540,23 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
   const modeActions = h('div', { class: 'c-wb-toolbar-actions' }, [
     contextBar,
     panelToggleBtn,
-    h('div', { class: 'c-wb-modes', role: 'group', 'aria-label': '工作台模式' }, [
-      button('浏览', { 'aria-pressed': 'false', title: '返回浏览模式 (V)', dataset: { modeBrowse: '' }, onClick: () => void exitAnnotate('/workbench') }),
-      button('标注', { class: 'c-on', 'aria-pressed': 'true', title: '当前处于标注取证模式', dataset: { modeAnnotate: '' } }),
+    h('div', { class: 'c-wb-modes c-annotate-modes', role: 'group', 'aria-label': '工作台模式' }, [
+      button(iconEl('eye'), {
+        class: 'c-icon-tool c-icon-tool-sm',
+        'aria-label': '返回浏览模式',
+        'aria-pressed': 'false',
+        'data-tooltip': '返回浏览模式',
+        'data-tooltip-kbd': 'V',
+        dataset: { modeBrowse: '' },
+        onClick: () => void exitAnnotate('/workbench'),
+      }),
+      button(iconEl('annotate'), {
+        class: 'c-icon-tool c-icon-tool-sm c-on',
+        'aria-label': '当前处于标注取证模式',
+        'aria-pressed': 'true',
+        'data-tooltip': '当前处于标注取证模式',
+        dataset: { modeAnnotate: '' },
+      }),
     ]),
   ]);
 
@@ -596,7 +610,7 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
       const revFullLabel = formatRevisionLabel(revId, { isBaseline });
       contextBar.append(h('span', {
         class: 'c-annotate-ctx-badge c-ctx-rev',
-        title: `当前版本：${revFullLabel}`,
+        'data-tooltip': `当前版本：${revFullLabel}`,
         dataset: { ctxRev: revId },
       }, [
         iconEl('clock', 'c-ctx-icon'),
@@ -606,7 +620,7 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
     if (sceneText) {
       contextBar.append(h('span', {
         class: 'c-annotate-ctx-badge c-ctx-scene',
-        title: `当前场景：${sceneText}`,
+        'data-tooltip': `当前场景：${sceneText}`,
         dataset: { ctxScene: sceneText },
       }, [
         iconEl('layers', 'c-ctx-icon'),
@@ -616,7 +630,7 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
     if (vpText) {
       contextBar.append(h('span', {
         class: 'c-annotate-ctx-badge c-ctx-vp',
-        title: `当前视口：${vpText}`,
+        'data-tooltip': `当前视口：${vpText}`,
         dataset: { ctxViewport: vpText },
       }, [
         iconEl(vpIcon, 'c-ctx-icon'),
@@ -1048,7 +1062,7 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
 
       const pinBtn = button(String(pin.num), {
         class: `c-annotate-pin${isActive ? ' c-active c-pulse' : ''}`,
-        title: `#${pin.num} ${pin.item.draft?.fields?.expected || '未命名问题'}`,
+        'data-tooltip': `#${pin.num} ${pin.item.draft?.fields?.expected || '未命名问题'}`,
         'aria-label': `问题 ${pin.num}：${pin.item.draft?.fields?.expected || '未命名问题'}`,
         dataset: { pinReviewId: pin.item.reviewId },
         style: { left: `${pin.x * 100}%`, top: `${pin.y * 100}%` },
@@ -1317,7 +1331,7 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
       const allPagesSelect = h('select', {
         class: 'c-wb-select c-wb-page-select c-annotate-page-select',
         'aria-label': '全部页面',
-        title: `共 ${pageItems.length} 个已登记页面`,
+        'data-tooltip': `共 ${pageItems.length} 个已登记页面`,
         dataset: { annotateAllPages: '' },
         onChange: (event) => {
           const nextPage = pageItems.find((item) => item.pageId === event.target.value);
@@ -1349,11 +1363,11 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
         role: 'listitem',
         dataset: { attachmentChip: att.evidenceId },
       }, [
-        h('span', { class: 'c-annotate-attach-name', title: att.fileName || att.evidenceId, text: att.fileName || '附件' }),
+        h('span', { class: 'c-annotate-attach-name', 'data-tooltip': att.fileName || att.evidenceId, text: att.fileName || '附件' }),
         button(iconEl('close'), {
           class: 'c-ghost c-annotate-attach-remove',
           size: 'sm',
-          title: `移除附件 ${att.fileName || ''}`,
+          'data-tooltip': `移除附件 ${att.fileName || ''}`,
           'aria-label': `移除附件 ${att.fileName || ''}`,
           dataset: { removeAttachment: att.evidenceId },
           onClick: () => {
@@ -1541,17 +1555,23 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
     const redoShortcut = isMac ? '⌘⇧Z' : 'Ctrl+Y';
 
     const targetMeta = [
-      ['element', '元素', '拾取页面中的单个组件元素（重叠时按 Tab 切换层级）'],
-      ['text', '文字', '拾取页面中的具体文字段落或标签'],
-      ['region', '区域', '拖拽框选任意局部画面区域'],
-      ['page', '整页', '针对整个当前页面提出修改意见'],
+      { kind: 'element', icon: 'target-element', label: '元素', tooltip: '拾取元素', kbd: 'Tab', ariaLabel: '拾取元素' },
+      { kind: 'text', icon: 'text-select', label: '文字', tooltip: '拾取文字', kbd: '', ariaLabel: '拾取文字' },
+      { kind: 'region', icon: 'region-select', label: '区域', tooltip: '框选区域', kbd: '', ariaLabel: '框选区域' },
+      { kind: 'page', icon: 'page-full', label: '整页', tooltip: '整页标注', kbd: '', ariaLabel: '整页标注' },
     ];
-    const targetGroup = h('div', { class: 'c-annotate-toolbar-group' }, [
-      h('strong', { text: '目标' }),
-      ...targetMeta.map(([kind, label, tip]) => button(label, {
-        class: `c-annotate-kind${activeTool === (kind === 'region' ? 'region' : 'select') && mode === kind ? ' c-on' : ''}`,
-        title: tip,
-        'aria-pressed': String(activeTool === (kind === 'region' ? 'region' : 'select') && mode === kind),
+    const targetGroup = h('div', {
+      class: 'c-annotate-toolbar-group c-annotate-target-island',
+      role: 'group',
+      'aria-label': '标注目标',
+    }, targetMeta.map(({ kind, icon, label, tooltip, kbd, ariaLabel }) => {
+      const isOn = activeTool === (kind === 'region' ? 'region' : 'select') && mode === kind;
+      return button(iconEl(icon), {
+        class: `c-icon-tool c-icon-tool-sm c-annotate-kind${isOn ? ' c-on' : ''}`,
+        'data-tooltip': tooltip,
+        ...(kbd ? { 'data-tooltip-kbd': kbd } : {}),
+        'aria-label': ariaLabel,
+        'aria-pressed': String(isOn),
         dataset: { targetKind: kind },
         onClick: () => {
           closeInlineTextEditor(true);
@@ -1568,17 +1588,17 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
           renderCandidateList();
           renderEditor();
         },
-      })),
-    ]);
+      });
+    }));
 
     const toolIsland = h('div', { class: 'c-annotate-tool-island', role: 'group', 'aria-label': '矢量批注工具' }, VECTOR_TOOLS.map((tool) => {
       const isOn = activeTool === tool.id;
-      const cls = `${tool.keepKindClass ? 'c-annotate-kind ' : ''}c-annotate-tool${isOn ? ' c-on' : ''}`;
-      return button(tool.label, {
+      const cls = `c-icon-tool c-icon-tool-sm ${tool.keepKindClass ? 'c-annotate-kind ' : ''}c-annotate-tool${isOn ? ' c-on' : ''}`;
+      return button(iconEl(tool.icon), {
         class: cls,
         disabled: !editor && tool.id !== 'select' && tool.id !== 'region',
-        title: tool.title,
-        'aria-label': tool.label,
+        'data-tooltip': tool.tooltip,
+        'aria-label': tool.ariaLabel,
         'aria-pressed': String(isOn),
         dataset: { tool: tool.id },
         onClick: () => {
@@ -1595,7 +1615,7 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
       const isOn = activeColor.toLowerCase() === swatch.hex.toLowerCase();
       return button('', {
         class: `c-annotate-swatch${isOn ? ' c-on' : ''}`,
-        title: `${swatch.label}（${swatch.hex}）`,
+        'data-tooltip': `${swatch.label}（${swatch.hex}）`,
         'aria-label': swatch.label,
         'aria-pressed': String(isOn),
         dataset: { color: swatch.hex },
@@ -1617,23 +1637,31 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
     }));
 
     const historyGroup = h('div', { class: 'c-annotate-history-group', role: 'group', 'aria-label': '撤销重做' }, [
-      button([iconEl('undo'), h('span', { text: '撤销' })], {
+      button(iconEl('undo'), {
         size: 'sm',
+        class: 'c-icon-tool c-icon-tool-sm',
         disabled: !editor || !undoStack.length,
-        title: `撤销上一步（${undoShortcut}）`,
+        'data-tooltip': '撤销上一步',
+        'data-tooltip-kbd': undoShortcut,
+        'aria-label': '撤销上一步',
         dataset: { undo: '' },
         onClick: () => undoAction(),
       }),
-      button([iconEl('redo'), h('span', { text: '重做' })], {
+      button(iconEl('redo'), {
         size: 'sm',
+        class: 'c-icon-tool c-icon-tool-sm',
         disabled: !editor || !redoStack.length,
-        title: `重做（${redoShortcut}）`,
+        'data-tooltip': '重做上一步',
+        'data-tooltip-kbd': redoShortcut,
+        'aria-label': '重做上一步',
         dataset: { redo: '' },
         onClick: () => redoAction(),
       }),
-      marks.length ? button([iconEl('trash'), h('span', { text: '清除' })], {
+      marks.length ? button(iconEl('trash'), {
         size: 'sm',
-        title: '清除全部矢量批注',
+        class: 'c-icon-tool c-icon-tool-sm c-danger-text',
+        'data-tooltip': '清除标注',
+        'aria-label': '清除标注',
         dataset: { clearMarks: '' },
         onClick: () => clearMarks(true),
       }) : null,
@@ -1642,7 +1670,7 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
     const delaySelect = h('select', {
       class: 'c-annotate-delay-select',
       'aria-label': '延迟捕获秒数',
-      title: '选择延迟捕获倒计时档位',
+      'data-tooltip': '选择延迟捕获倒计时档位',
       dataset: { delaySelect: '' },
       onChange: (event) => {
         const next = Number(event.target.value);
@@ -1655,10 +1683,12 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
 
     const delayGroup = h('div', { class: 'c-annotate-delay-group' }, [
       delaySelect,
-      button([iconEl('clock'), h('span', { text: `延迟 ${delaySeconds}s 捕获` })], {
+      button(iconEl('clock'), {
         size: 'sm',
+        class: 'c-icon-tool c-icon-tool-sm',
         dataset: { delayCapture: '' },
-        title: `恢复实时预览 ${delaySeconds} 秒后自动冻结取证，用于抓取悬停菜单或瞬时弹窗`,
+        'aria-label': `延迟 ${delaySeconds}s 捕获`,
+        'data-tooltip': `延迟 ${delaySeconds}s 捕获`,
         onClick: () => void triggerDelayedCapture(delaySeconds),
       }),
     ]);
@@ -1694,7 +1724,7 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
           : '请先选择目标';
     editorPane.replaceChildren(h('div', { class: 'c-head c-annotate-editor-head' }, [
       h('strong', { class: 'c-t', text: '标注说明' }),
-      h('span', { class: 'c-target c-annotate-target-pill', title: targetText, text: targetText }),
+      h('span', { class: 'c-target c-annotate-target-pill', 'data-tooltip': targetText, text: targetText }),
     ]));
     const form = h('form', { class: 'c-annotate-form' });
     const makeField = (key, label, { multiline = false, placeholder = label, rows = 2 } = {}) => {
@@ -1741,7 +1771,7 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
     const exitTarget = reviewId ? `/issues/${encodeURIComponent(reviewId)}` : '/workbench';
     const footerActions = h('div', { class: 'c-annotate-actions' }, [
       !reviewId ? h('span', { class: 'c-annotate-actions-hint', text: `${isMac ? '⌘↩' : 'Ctrl+Enter'} 保存并继续` }) : null,
-      button(exitLabel, { dataset: { exitAnnotate: '' }, title: reviewId ? '取消重新定位并返回问题详情' : '退出标注并返回工作台，已保存的问题会保留在清单中', onClick: () => void exitAnnotate(exitTarget) }),
+      button(exitLabel, { dataset: { exitAnnotate: '' }, 'data-tooltip': reviewId ? '取消重新定位并返回问题详情' : '退出标注并返回工作台，已保存的问题会保留在清单中', onClick: () => void exitAnnotate(exitTarget) }),
       button('保存', { tone: 'primary', dataset: { saveAnnotate: '' }, disabled: !selection || saving || !editor, onClick: () => void saveDraft() }),
     ].filter(Boolean));
     editorPane.append(form, footerActions);
@@ -1811,7 +1841,7 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
         const locateBtn = button(iconEl('locate'), {
           class: 'c-ghost c-row-locate-btn',
           size: 'sm',
-          title: pinNum ? `定位画布图钉 #${pinNum}` : '定位问题位置',
+          'data-tooltip': pinNum ? `定位画布图钉 #${pinNum}` : '定位问题位置',
           'aria-label': '定位问题',
           dataset: { locateIssue: item.reviewId },
           onClick: (event) => {
@@ -1824,7 +1854,7 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
           ? button(iconEl('close'), {
             class: 'c-ghost c-row-delete-btn',
             size: 'sm',
-            title: '删除草稿',
+            'data-tooltip': '删除草稿',
             'aria-label': '删除草稿',
             dataset: { deleteDraft: item.reviewId },
             onClick: (event) => {
@@ -1838,7 +1868,7 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
           class: `c-annotate-issue${activePinReviewId === item.reviewId ? ' c-is-located' : ''}`,
           dataset: { reviewId: item.reviewId },
         }, [
-          pinNum ? h('span', { class: 'c-annotate-issue-num', text: String(pinNum), title: `画布图钉 #${pinNum}` }) : null,
+          pinNum ? h('span', { class: 'c-annotate-issue-num', text: String(pinNum), 'data-tooltip': `画布图钉 #${pinNum}` }) : null,
           h('span', { class: 'c-status c-draft', text: statusText[item.status] || '待处理' }),
           h('span', { class: 'c-annotate-issue-title', text: item.draft.fields.expected || '未命名问题' }),
           locateBtn,
@@ -1858,8 +1888,13 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
         },
       });
       const hostSelect = hostSelectControl({ value: selectedHost, onChange: (next) => { selectedHost = next; sendBtn.textContent = `交给 ${hostDisplayName(selectedHost)}（${drafts.length}）`; } });
+      const hostSelectTitle = hostSelect?.getAttribute?.('title');
+      if (hostSelectTitle) {
+        hostSelect.setAttribute('data-tooltip', hostSelectTitle);
+        hostSelect.removeAttribute('title');
+      }
       queueListHost.append(h('div', { class: 'c-annotate-queue-actions' }, [
-        button([iconEl('refresh'), h('span', { text: '重新捕获画面' })], { size: 'sm', dataset: { recapture: '' }, title: '重新抓取当前预览画面以标注新状态或弹窗', onClick: () => void recapture() }),
+        button([iconEl('refresh'), h('span', { text: '重新捕获画面' })], { size: 'sm', dataset: { recapture: '' }, 'data-tooltip': '重新抓取当前预览画面以标注新状态或弹窗', onClick: () => void recapture() }),
         h('div', { class: 'c-annotate-host-group' }, [hostSelect, sendBtn]),
       ]));
     } catch { queueListHost.append(h('p', { class: 'c-error', text: '暂时无法读取问题清单，请稍后重试。' })); }
@@ -1898,7 +1933,7 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
           : labelText;
         const candidateButton = button(labelText, {
           class: `c-candidate${isSelected ? ' c-on' : ''}${isHoverSync ? ' c-hover-sync' : ''}`,
-          title: titleText,
+          'data-tooltip': titleText,
           dataset: { candidate: candidate.id },
           role: 'option',
           'aria-selected': String(isSelected),

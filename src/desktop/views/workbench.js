@@ -1,12 +1,16 @@
 import { navigate } from '../ui/router.js';
-import { statusText } from './issue-data.js';
-import { h, brandMarkSvg, button, timeline, toast, confirmDeleteDrafts, formatDeleteDraftsToast, getDefaultAIHost, hostDisplayName, hostSelectControl } from '../ui/components.js';
+import { statusText, shortHistoryMessage } from './issue-data.js';
+import { h, button, quietEmpty, timeline, toast, confirmDeleteDrafts, formatDeleteDraftsToast, getDefaultAIHost, hostDisplayName, hostSelectControl } from '../ui/components.js';
 import { iconEl } from '../ui/icons.js';
 import { moduleLabel, pageLabel, scenarioLabel, scenarioValue, formatRevisionLabel, formatProjectDisplayName } from '../ui/labels.js';
+import { isEnglish, onLocaleChange } from '../ui/i18n.js';
 import { registerWorkbenchKeyHandler } from '../ui/shortcuts.js';
 
 const ONBOARDING_STORAGE_KEY = 'stonemark.onboarding.v1';
 const STAGE_HANDOFF_TTL_MS = 15000;
+const REV_PAGE_SIZE = 20;
+const MAX_RECENT_PAGE_TABS = 5;
+const workspaceOpenTabsStore = new Map();
 
 function readOnboardingState() {
   const fallback = { dismissed: false, steps: { browse: false, annotate: false, handoff: false } };
@@ -43,10 +47,6 @@ function writeOnboardingState(state) {
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
-function renderStoneSketchSvg() {
-  return brandMarkSvg({ className: 'c-stone-sketch-svg c-brand-mark-hero', ariaLabel: 'StoneMark' });
-}
-
 const VIEWPORT_PRESETS = [
   { id: 'responsive', icon: 'monitor', label: '自适应', shortLabel: '自适应', compactLabel: '自适应', dim: '随画布', input: { mode: 'responsive', zoom: 'fit' } },
   { id: 'desktop', icon: 'monitor', label: '桌面 1440×900', shortLabel: '桌面 1440', compactLabel: '1440', dim: '1440×900', input: { mode: 'desktop', width: 1440, height: 900, zoom: 'fit' } },
@@ -67,6 +67,8 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
   const page = h('div', { class: 'c-workbench-view' });
   const header = h('header', { class: 'c-page-head c-workbench-head' });
   const tabs = h('div', { class: 'c-tabstrip', role: 'tablist', 'aria-label': '项目页面' });
+  const pagePickerHost = h('div', { class: 'c-wb-page-picker-host', hidden: true });
+  const tabsBar = h('div', { class: 'c-wb-tabs-bar' }, [tabs, pagePickerHost]);
   const artboardFrame = h('div', { class: 'c-artboard-frame', 'aria-hidden': 'true' });
   const canvasSlot = h('div', { class: 'c-artboard c-product-canvas', id: 'c-product-canvas' }, [artboardFrame]);
   const loadingBar = h('div', { class: 'c-canvas-loading-bar', 'aria-hidden': 'true' });
@@ -79,7 +81,7 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
   const onboardingHost = h('div', { class: 'c-wb-onboarding-host' });
   const right = h('section', { class: 'c-wb-right' }, [recentHost, onboardingHost]);
   const body = h('div', { class: 'c-workbench-body' });
-  const emptyGuideHost = h('div', { class: 'c-empty-guide-stage', hidden: true, dataset: { emptyGuide: 'workbench' } });
+  const emptyGuideHost = h('div', { class: 'c-quiet-empty-stage', hidden: true, dataset: { quietEmptyStage: 'workbench' } });
   lower.append(left, right);
   body.append(stage, lower, emptyGuideHost);
   page.append(header, body);
@@ -127,75 +129,45 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
   let activePopoverOwner = null;
   let customVpDialog = null;
   let customVpOwner = null;
-  let launchingDemo = false;
   let canvasBoundToSlot = false;
+  let revExtraItems = [];
+  let revNextOffset = current.history?.nextOffset ?? null;
+  let revHasMoreOverride = false;
+  let revVisibleLimit = REV_PAGE_SIZE;
+  let revLoadingMore = false;
+  let revSearchQuery = '';
+  let revFilterMode = 'all';
+  let revBaselineOverride = null;
+  let revPopoverEl = null;
+  let revPopoverCleanup = null;
+  let revTriggerEl = null;
+  let revWrapEl = null;
+  let revCompatSelectEl = null;
+  let renderRevPopoverContent = null;
+  let pagePopoverEl = null;
+  let pagePopoverCleanup = null;
+  let pageTriggerEl = null;
+  let pageSearchQuery = '';
+  let pageActiveIdx = 0;
+  let prevPageBtn = null;
+  let nextPageBtn = null;
 
   const isWorkspaceOpen = (snap = current) => Boolean(snap?.context?.kind === 'workspace' && snap?.workspaceId);
 
-  const openLocalDirectory = () => {
-    if (typeof window.stonemarkViewBridge?.openProject === 'function') {
-      window.stonemarkViewBridge.openProject();
-      return;
-    }
-    navigate('/import');
-  };
-
-  const launchDemoProject = async (triggerBtn = null) => {
-    if (launchingDemo) return;
-    launchingDemo = true;
-    if (triggerBtn) triggerBtn.disabled = true;
-    try {
-      const api = window.stonemarkDesktop;
-      if (typeof api?.openDemoProject === 'function') {
-        const opened = await api.openDemoProject();
-        if (opened) {
-          await window.stonemarkViewBridge?.adoptWorkspace?.(opened);
-          window.dispatchEvent(new Event('stonemark:issues-updated'));
-          const displayName = formatProjectDisplayName(opened.name || opened.index?.project?.name || '') || '订单管理示例';
-          toast(`已打开示例项目：${displayName}`);
-          navigate('/workbench');
-          return;
-        }
-      }
-      if (typeof api?.demo === 'function') {
-        const opened = await api.demo('R17');
-        if (opened) await window.stonemarkViewBridge?.adoptWorkspace?.(opened);
-        toast('已进入示例项目工作台');
-        navigate('/workbench');
-        return;
-      }
-      toast('当前环境暂未启用示例项目，已为你跳转到项目模板页。');
-      navigate('/projects/templates');
-    } catch {
-      toast('示例项目启动失败，请重试或直接打开本地目录。', { tone: 'error' });
-    } finally {
-      launchingDemo = false;
-      if (triggerBtn && triggerBtn.isConnected) triggerBtn.disabled = false;
-    }
-  };
-
   const renderEmptyGuide = () => {
-    const emptyCard = h('section', { class: 'c-card c-empty-guide-card' }, [
-      h('div', { class: 'c-empty-guide-art', 'aria-hidden': 'true' }, [renderStoneSketchSvg()]),
-      h('h2', { class: 'c-empty-guide-title', text: '打开一个项目，开始画布评审' }),
-      h('p', {
-        class: 'c-empty-guide-desc c-muted',
-        text: '选择本地 HTML 原型目录即可浏览、标注问题并交接 AI，或先打开示例项目体验完整闭环。',
-      }),
-      h('div', { class: 'c-empty-guide-actions' }, [
-        button([iconEl('folder'), h('span', { text: '打开本地目录' })], {
+    emptyGuideHost.replaceChildren(quietEmpty({
+      icon: 'workbench',
+      title: '尚未选择要打开的原型项目',
+      description: '从项目列表中选择任意原型即可进入画布预览、标注问题与录制流程。',
+      actions: [
+        button('返回项目列表', {
           tone: 'primary',
-          dataset: { emptyOpenLocal: '' },
-          onClick: openLocalDirectory,
+          dataset: { emptyGoProjects: '' },
+          onClick: () => navigate('/projects'),
         }),
-        button([iconEl('sparkles'), h('span', { text: '体验示例项目' })], {
-          disabled: launchingDemo,
-          dataset: { emptyDemoLaunch: '' },
-          onClick: (event) => void launchDemoProject(event.currentTarget),
-        }),
-      ]),
-    ]);
-    emptyGuideHost.replaceChildren(emptyCard);
+      ],
+      dataset: { quietEmpty: 'workbench' },
+    }));
   };
 
   const syncWorkspacePresence = () => {
@@ -252,6 +224,11 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
   };
 
   const viewportCaption = () => {
+    if (viewportState.mode === 'responsive') {
+      const rw = Number(viewportState.width) || 0;
+      const rh = Number(viewportState.height) || 0;
+      return rw > 0 && rh > 0 ? `自适应 ${rw} × ${rh}` : '自适应 · 随画布';
+    }
     const w = viewportState.width || 1440;
     const hVal = viewportState.height || 900;
     if (viewportState.mode === 'mobile') return `手机 ${w} × ${hVal}`;
@@ -295,7 +272,44 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
     updateCanvasBar();
   };
 
+  const closePagePopover = ({ restoreFocus = false } = {}) => {
+    if (pagePopoverCleanup) {
+      pagePopoverCleanup();
+      pagePopoverCleanup = null;
+    }
+    if (pagePopoverEl) {
+      pagePopoverEl.remove();
+      pagePopoverEl = null;
+    }
+    page.classList.remove('c-page-open');
+    if (pageTriggerEl) {
+      pageTriggerEl.setAttribute('aria-expanded', 'false');
+      pageTriggerEl.classList.remove('c-open');
+      if (restoreFocus) pageTriggerEl.focus?.();
+    }
+  };
+
+  const closeRevisionPopover = ({ restoreFocus = false } = {}) => {
+    if (revPopoverCleanup) {
+      revPopoverCleanup();
+      revPopoverCleanup = null;
+    }
+    if (revPopoverEl) {
+      revPopoverEl.remove();
+      revPopoverEl = null;
+    }
+    renderRevPopoverContent = null;
+    page.classList.remove('c-rev-open');
+    if (revTriggerEl) {
+      revTriggerEl.setAttribute('aria-expanded', 'false');
+      revTriggerEl.classList.remove('c-open');
+      if (restoreFocus) revTriggerEl.focus?.();
+    }
+  };
+
   const closeActivePopover = () => {
+    closeRevisionPopover();
+    closePagePopover();
     if (activePopoverCleanup) {
       activePopoverCleanup();
       activePopoverCleanup = null;
@@ -453,7 +467,7 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
       h('span', { class: 'c-onboarding-progress', dataset: { onboardingProgress: '' }, text: `${doneCount}/${stepsMeta.length}` }),
       button(iconEl('close'), {
         class: 'c-ghost c-sm c-onboarding-dismiss',
-        title: '关闭首次引导',
+        'data-tooltip': '关闭首次引导',
         'aria-label': '关闭首次引导',
         dataset: { onboardingDismiss: '' },
         onClick: dismissOnboarding,
@@ -598,7 +612,7 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
 
     const swapBtn = button(iconEl('swap'), {
       class: 'c-sm c-wb-vp-swap',
-      title: '交换宽高',
+      'data-tooltip': '交换宽高',
       'aria-label': '交换宽高',
       onClick: () => {
         const w = widthInput.value;
@@ -776,69 +790,69 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
   const buildCanvasBar = () => {
     barLeft = h('div', { class: 'c-canvas-bar-left' });
 
-    const browseBtn = button([
+    const browseBtn = button(
       h('span', { class: 'c-wb-mode-icon', 'aria-hidden': 'true' }, [iconEl('eye', 'c-wb-mode-svg')]),
-      h('span', { class: 'c-wb-mode-label', text: '浏览' }),
-      h('kbd', { class: 'c-wb-dock-kbd', text: 'V' }),
-    ], {
-      class: 'c-sm c-wb-mode-btn c-on',
-      'aria-label': '浏览模式 (V)',
-      'aria-pressed': 'true',
-      title: '浏览模式 (V)：正常交互浏览页面',
-      dataset: { wbMode: 'browse' },
-      onClick: () => {
-        if (viewportState.handMode) void toggleHandMode(false);
-        else navigate('/workbench');
+      {
+        class: 'c-icon-tool c-icon-tool-sm c-wb-mode-btn c-on',
+        'aria-label': '浏览模式',
+        'aria-pressed': 'true',
+        'data-tooltip': '浏览模式',
+        'data-tooltip-kbd': 'V',
+        dataset: { wbMode: 'browse' },
+        onClick: () => {
+          if (viewportState.handMode) void toggleHandMode(false);
+          else navigate('/workbench');
+        },
       },
-    });
-    const handBtn = button([
+    );
+    const handBtn = button(
       h('span', { class: 'c-wb-mode-icon', 'aria-hidden': 'true' }, [iconEl('hand', 'c-wb-mode-svg')]),
-      h('span', { class: 'c-wb-mode-label', text: '抓手' }),
-      h('kbd', { class: 'c-wb-dock-kbd', text: 'H' }),
-    ], {
-      class: 'c-sm c-wb-mode-btn c-wb-hand-btn',
-      'aria-label': '画布抓手模式 (H)',
-      'aria-pressed': String(Boolean(viewportState.handMode)),
-      title: '切换画布抓手模式 (H)：滚轮直接缩放、左键拖动画布（按 Esc 退出）',
-      dataset: { wbMode: 'hand', canvasHand: '' },
-      onClick: () => void toggleHandMode(),
-    });
-    const annotateBtn = button([
+      {
+        class: 'c-icon-tool c-icon-tool-sm c-wb-mode-btn c-wb-hand-btn',
+        'aria-label': '抓手模式',
+        'aria-pressed': String(Boolean(viewportState.handMode)),
+        'data-tooltip': '抓手模式',
+        'data-tooltip-kbd': 'H',
+        dataset: { wbMode: 'hand', canvasHand: '' },
+        onClick: () => void toggleHandMode(),
+      },
+    );
+    const annotateBtn = button(
       h('span', { class: 'c-wb-mode-icon', 'aria-hidden': 'true' }, [iconEl('annotate', 'c-wb-mode-svg')]),
-      h('span', { class: 'c-wb-mode-label', text: '标注' }),
-      h('kbd', { class: 'c-wb-dock-kbd', text: 'C' }),
-    ], {
-      class: 'c-sm c-wb-mode-btn',
-      'aria-label': '标注模式 (C)',
-      'aria-pressed': 'false',
-      title: '标注模式 (C)：圈选页面问题与取证',
-      dataset: { wbMode: 'annotate' },
-      onClick: () => void enterAnnotate('/workbench/annotate'),
-    });
-    const recordBtn = button([
+      {
+        class: 'c-icon-tool c-icon-tool-sm c-wb-mode-btn',
+        'aria-label': '标注模式',
+        'aria-pressed': 'false',
+        'data-tooltip': '标注模式',
+        'data-tooltip-kbd': 'C',
+        dataset: { wbMode: 'annotate' },
+        onClick: () => void enterAnnotate('/workbench/annotate'),
+      },
+    );
+    const recordBtn = button(
       h('span', { class: 'c-wb-mode-icon', 'aria-hidden': 'true' }, [iconEl('record', 'c-wb-mode-svg')]),
-      h('span', { class: 'c-wb-mode-label', text: '录制' }),
-      h('kbd', { class: 'c-wb-dock-kbd', text: 'R' }),
-    ], {
-      class: 'c-sm c-wb-mode-btn',
-      'aria-label': '录制流程 (R)',
-      'aria-pressed': 'false',
-      title: '录制流程 (R)：记录关键交互步骤',
-      dataset: { wbMode: 'record' },
-      onClick: () => navigate('/workbench/record'),
-    });
-    const presentBtn = button([
+      {
+        class: 'c-icon-tool c-icon-tool-sm c-wb-mode-btn',
+        'aria-label': '录制流程',
+        'aria-pressed': 'false',
+        'data-tooltip': '录制流程',
+        'data-tooltip-kbd': 'R',
+        dataset: { wbMode: 'record' },
+        onClick: () => navigate('/workbench/record'),
+      },
+    );
+    const presentBtn = button(
       h('span', { class: 'c-wb-mode-icon', 'aria-hidden': 'true' }, [iconEl('present', 'c-wb-mode-svg')]),
-      h('span', { class: 'c-wb-mode-label', text: '演示' }),
-      h('kbd', { class: 'c-wb-dock-kbd', text: 'P' }),
-    ], {
-      class: 'c-sm c-wb-mode-btn',
-      'aria-label': '演示模式 (P)',
-      'aria-pressed': 'false',
-      title: '演示模式 (P)：全屏沉浸式演示当前项目',
-      dataset: { wbMode: 'present' },
-      onClick: () => navigate('/present'),
-    });
+      {
+        class: 'c-icon-tool c-icon-tool-sm c-wb-mode-btn',
+        'aria-label': '演示模式',
+        'aria-pressed': 'false',
+        'data-tooltip': '演示模式',
+        'data-tooltip-kbd': 'P',
+        dataset: { wbMode: 'present' },
+        onClick: () => navigate('/present'),
+      },
+    );
     const modeDock = h('div', { class: 'c-wb-mode-dock', role: 'toolbar', 'aria-label': '工作台模式', dataset: { wbModeDock: '' } }, [
       browseBtn,
       handBtn,
@@ -853,15 +867,19 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
     const zoomOutBtn = button(iconEl('minus'), {
       class: 'c-sm c-wb-zoom-btn',
       'aria-label': '缩小画布',
-      title: `缩小画布（${zoomMod}+滚轮向下 或 ${zoomMod}+-）`,
+      'data-tooltip': '缩小画布',
+      'data-tooltip-kbd': `${zoomMod}-`,
       dataset: { canvasZoom: 'out' },
       onClick: () => void stepZoom('out'),
     });
-    const zoomValueBtn = button(zoomPercentText(), {
+    const zoomPctEl = h('span', { class: 'c-wb-zoom-pct', text: zoomPercentText() });
+    const zoomValueBtn = button([zoomPctEl, iconEl('chevron-down', 'c-wb-zoom-caret-icon')], {
       class: 'c-sm c-wb-zoom-value',
-      'aria-label': '重置画布缩放',
-      title: `当前画布比例，点击展开比例预设或恢复适应窗口（${zoomMod}+滚轮缩放，0 适应窗口 / 1 还原 100%）`,
-      dataset: { canvasZoom: 'reset' },
+      'aria-label': '缩放比例预设',
+      'aria-haspopup': 'menu',
+      'data-tooltip': '缩放比例预设',
+      'data-tooltip-kbd': '0 / 1',
+      dataset: { canvasZoom: 'reset', canvasZoomMenu: '' },
       onClick: (event) => {
         if (typeof window.stonemarkDesktop?.showContextMenu === 'function') {
           event.stopPropagation();
@@ -871,28 +889,21 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
         }
       },
     });
-    const zoomCaretBtn = button(iconEl('chevron-down'), {
-      class: 'c-sm c-wb-zoom-caret',
-      'aria-label': '缩放比例预设',
-      'aria-haspopup': 'menu',
-      title: '选择缩放比例预设（适应窗口 / 50% / 100% / 150% / 200%）',
-      dataset: { canvasZoomMenu: '' },
-      onClick: (event) => {
-        event.stopPropagation();
-        void openZoomPresetMenu(event.currentTarget, zoomPillHost);
-      },
-    });
     const zoomInBtn = button(iconEl('plus'), {
       class: 'c-sm c-wb-zoom-btn',
       'aria-label': '放大画布',
-      title: `放大画布（${zoomMod}+滚轮向上 或 ${zoomMod}++）`,
+      'data-tooltip': '放大画布',
+      'data-tooltip-kbd': `${zoomMod}+`,
       dataset: { canvasZoom: 'in' },
       onClick: () => void stepZoom('in'),
     });
-    zoomPillHost.append(zoomOutBtn, zoomValueBtn, zoomCaretBtn, zoomInBtn);
+    zoomPillHost.append(zoomOutBtn, zoomValueBtn, zoomInBtn);
 
-    barResetBtn = button('重置视图', {
-      class: 'c-sm c-canvas-bar-reset',
+    barResetBtn = button(iconEl('fit'), {
+      class: 'c-icon-tool c-icon-tool-sm c-icon-tool-outlined c-canvas-bar-reset',
+      'aria-label': '重置视图（适应窗口）',
+      'data-tooltip': '重置视图（适应窗口）',
+      'data-tooltip-kbd': '0',
       hidden: true,
       dataset: { canvasResetBar: '' },
       onClick: () => void stepZoom('reset'),
@@ -900,7 +911,7 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
     zoomHudEl = h('span', { class: 'c-wb-zoom-hud', 'aria-live': 'polite' });
     barRight = h('div', { class: 'c-canvas-bar-right' }, [zoomHudEl, barResetBtn, zoomPillHost]);
 
-    zoomControls = { out: zoomOutBtn, value: zoomValueBtn, caret: zoomCaretBtn, in: zoomInBtn, hand: handBtn };
+    zoomControls = { out: zoomOutBtn, value: zoomValueBtn, pct: zoomPctEl, in: zoomInBtn, hand: handBtn };
     canvasBar.replaceChildren(barLeft, modeDock, barRight);
   };
 
@@ -938,7 +949,7 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
     const scale = Number(viewportState.displayScale) || 1;
     const isAdjusted = Boolean(viewportState.isCustomZoom || viewportState.isPanned);
     const handActive = Boolean(viewportState.handMode);
-    zoomControls.value.textContent = zoomPercentText();
+    zoomControls.pct.textContent = zoomPercentText();
     zoomControls.value.classList.toggle('c-is-custom', isAdjusted);
     zoomControls.out.disabled = scale <= 0.251 && Boolean(viewportState.isCustomZoom);
     zoomControls.in.disabled = scale >= 2.999;
@@ -954,10 +965,23 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
     finally { internalIssuesUpdate = false; }
   };
 
+  const formatSendButtonText = () => {
+    const hostName = hostDisplayName(selectedHost);
+    return isEnglish() ? `Send to ${hostName} (${chosen.size})` : `交给 ${hostName}（${chosen.size}）`;
+  };
+
+  const formatSelectionNoteText = () => {
+    if (isEnglish()) {
+      if (!chosen.size) return 'No issues selected';
+      return `${chosen.size} issue${chosen.size === 1 ? '' : 's'} selected`;
+    }
+    return chosen.size ? `已选择 ${chosen.size} 条问题` : '尚未选择问题';
+  };
+
   const updateSelection = () => {
-    if (sendButton) { sendButton.textContent = `交给 ${hostDisplayName(selectedHost)}（${chosen.size}）`; sendButton.disabled = chosen.size === 0; }
+    if (sendButton) { sendButton.textContent = formatSendButtonText(); sendButton.disabled = chosen.size === 0; }
     const note = left.querySelector('.c-wb-selection-note');
-    if (note) note.textContent = chosen.size ? `已选择 ${chosen.size} 条问题` : '尚未选择问题';
+    if (note) note.textContent = formatSelectionNoteText();
   };
 
   const pages = () => current.index?.pages?.filter((item) => item.status === 'present') || [];
@@ -980,27 +1004,510 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
     }
   };
 
+  const resetRevisionPopoverState = () => {
+    revExtraItems = [];
+    revNextOffset = current.history?.nextOffset ?? null;
+    revHasMoreOverride = false;
+    revVisibleLimit = REV_PAGE_SIZE;
+    revLoadingMore = false;
+    revSearchQuery = '';
+    revFilterMode = 'all';
+    revBaselineOverride = null;
+  };
+
+  const getMergedRevisions = () => {
+    const baseList = Array.isArray(current.history?.revisions) ? current.history.revisions : [];
+    const merged = [];
+    const seen = new Set();
+    for (const rev of [...baseList, ...revExtraItems]) {
+      if (!rev?.revisionId || seen.has(rev.revisionId)) continue;
+      seen.add(rev.revisionId);
+      merged.push(rev);
+    }
+    const latestRev = current.history?.latestRevisionId || merged[0]?.revisionId || '';
+    const baselineRev = revBaselineOverride || current.history?.baseline?.revisionId || '';
+    const currentRev = current.preview?.revisionId || latestRev || '';
+    const nextOffset = revHasMoreOverride ? revNextOffset : (current.history?.nextOffset ?? revNextOffset);
+    return { items: merged, latestRev, baselineRev, currentRev, nextOffset };
+  };
+
+  const formatRevisionTime = (createdAt) => {
+    if (!createdAt) return '';
+    const date = new Date(createdAt);
+    if (Number.isNaN(date.getTime())) return String(createdAt);
+    const now = new Date();
+    const diffMs = now.getTime() - date.getTime();
+    const hh = String(date.getHours()).padStart(2, '0');
+    const mm = String(date.getMinutes()).padStart(2, '0');
+    if (diffMs >= 0 && diffMs < 60_000) return isEnglish() ? 'Just now' : '刚刚';
+    if (diffMs >= 60_000 && diffMs < 3_600_000) {
+      const mins = Math.max(1, Math.floor(diffMs / 60_000));
+      return isEnglish() ? `${mins}m ago` : `${mins} 分钟前`;
+    }
+    if (diffMs >= 3_600_000 && diffMs < 86_400_000 && now.getDate() === date.getDate()) {
+      const hrs = Math.max(1, Math.floor(diffMs / 3_600_000));
+      return isEnglish() ? `${hrs}h ago` : `${hrs} 小时前`;
+    }
+    const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+    if (
+      date.getFullYear() === yesterday.getFullYear()
+      && date.getMonth() === yesterday.getMonth()
+      && date.getDate() === yesterday.getDate()
+    ) {
+      return isEnglish() ? `Yesterday ${hh}:${mm}` : `昨天 ${hh}:${mm}`;
+    }
+    const month = String(date.getMonth() + 1).padStart(2, '0');
+    const day = String(date.getDate()).padStart(2, '0');
+    if (date.getFullYear() === now.getFullYear()) return `${month}/${day} ${hh}:${mm}`;
+    return `${date.getFullYear()}/${month}/${day}`;
+  };
+
+  const formatRevisionSummary = (rev) => {
+    const note = String(rev?.summary || rev?.note || rev?.message || '').trim();
+    if (note) return note;
+    if (Number(rev?.pageCount) > 0) {
+      const n = Number(rev.pageCount);
+      return isEnglish() ? `${n} page${n === 1 ? '' : 's'}` : `${n} 个页面`;
+    }
+    if (Number(rev?.fileCount) > 0) {
+      const n = Number(rev.fileCount);
+      return isEnglish() ? `${n} file${n === 1 ? '' : 's'}` : `${n} 个文件`;
+    }
+    return rev?.createdAt ? '' : (isEnglish() ? 'Snapshot saved' : '已留存快照');
+  };
+
+  const formatRevTriggerText = (currentRev, { isLatest, isBaseline, totalCount }) => {
+    const base = formatRevisionLabel(currentRev, { short: false });
+    if (totalCount <= 1) return base;
+    if (isLatest) return formatRevisionLabel(currentRev, { isLatest: true, short: false });
+    if (isBaseline) return `${base} · ${isEnglish() ? 'Baseline' : '基线'}`;
+    return base;
+  };
+
+  const matchesRevisionQuery = (rev, rawQuery, { isLatest, isBaseline, isCurrent }) => {
+    const trimmed = String(rawQuery || '').trim().toLowerCase();
+    if (!trimmed) return true;
+    const id = String(rev?.revisionId || '');
+    const numMatch = id.match(/(\d+)/);
+    const revNum = numMatch ? Number(numMatch[1]) : null;
+    const exactVersionMatch = trimmed.match(/^(?:第\s*0*(\d+)\s*版|r[-_.\s]?0*(\d+)|v(?:er(?:sion)?)?[-_.\s]?0*(\d+))$/iu);
+    if (exactVersionMatch && revNum !== null) {
+      const wanted = Number(exactVersionMatch[1] || exactVersionMatch[2] || exactVersionMatch[3]);
+      return revNum === wanted;
+    }
+    const tokens = trimmed.split(/\s+/u).filter(Boolean);
+    const haystack = [
+      id,
+      numMatch ? numMatch[1] : '',
+      formatRevisionLabel(id, { locale: 'zh-CN', short: false }),
+      formatRevisionLabel(id, { locale: 'en-US', short: false }),
+      formatRevisionTime(rev?.createdAt),
+      rev?.summary || '',
+      rev?.note || '',
+      rev?.message || '',
+      formatRevisionSummary(rev),
+      isLatest ? '最新 latest' : '',
+      isBaseline ? '基线 baseline' : '',
+      isCurrent ? '当前 current' : '',
+    ].join(' ').toLowerCase();
+    return tokens.every((tok) => haystack.includes(tok));
+  };
+
+  const syncRevisionTriggerAndCompat = () => {
+    const { items, latestRev, baselineRev, currentRev, nextOffset } = getMergedRevisions();
+    const totalCount = items.length;
+    const isSingle = totalCount <= 1 && (nextOffset === null || nextOffset === undefined);
+    if (revTriggerEl) {
+      const textNode = revTriggerEl.querySelector('.c-rev-trigger-text');
+      const label = formatRevTriggerText(currentRev, {
+        isLatest: currentRev === latestRev,
+        isBaseline: currentRev === baselineRev,
+        totalCount: isSingle ? 1 : Math.max(totalCount, 2),
+      });
+      if (textNode) textNode.textContent = label;
+      revTriggerEl.classList.toggle('c-rev-trigger-single', isSingle);
+      revTriggerEl.dataset.currentRevision = currentRev;
+      revTriggerEl.dataset.revisionCount = String(totalCount);
+    }
+    if (revCompatSelectEl) {
+      revCompatSelectEl.replaceChildren(...items.map((rev) => h('option', {
+        value: rev.revisionId,
+        text: formatRevisionLabel(rev.revisionId, {
+          isBaseline: rev.revisionId === baselineRev,
+          isLatest: rev.revisionId === latestRev && items.length > 1,
+          short: true,
+        }),
+        selected: rev.revisionId === currentRev,
+      })));
+      revCompatSelectEl.value = currentRev;
+    }
+  };
+
   const refreshRevisions = () => {
     if (current.workspaceId) void window.stonemarkDesktop?.refreshRevisions?.(current.workspaceId);
   };
 
-  const setAsBaseline = async () => {
+  const setAsBaseline = async (targetRevisionId = null, { toastMode = 'demo' } = {}) => {
     const preview = current.preview;
     const isWorkspace = current.context?.kind === 'workspace' && Boolean(current.workspaceId);
-    if (!isWorkspace || !preview?.revisionId) return;
+    const revisionId = targetRevisionId || preview?.revisionId;
+    if (!isWorkspace || !revisionId) return false;
     try {
-      const entryPageId = preview.pageId || preview.entryPageId || current.index?.project?.entryPageId;
+      const entryPageId = preview?.pageId || preview?.entryPageId || current.index?.project?.entryPageId;
       if (!entryPageId) throw new Error('缺少入口页面');
       await window.stonemarkDesktop?.setRevisionBaseline?.({
         workspaceId: current.workspaceId,
-        revisionId: preview.revisionId,
+        revisionId,
         entryPageId,
         scenarioId: scenarioValue(preview) ?? null,
       });
-      toast(`已将 ${formatRevisionLabel(preview.revisionId)} 设为演示基线。`);
+      if (!ctx.isCurrent?.()) return false;
+      revBaselineOverride = revisionId;
+      syncRevisionTriggerAndCompat();
+      renderRevPopoverContent?.();
+      toast(
+        toastMode === 'acceptance'
+          ? `已将 ${formatRevisionLabel(revisionId)} 设为验收基线。`
+          : `已将 ${formatRevisionLabel(revisionId)} 设为演示基线。`,
+      );
+      return true;
     } catch {
-      window.stonemarkReviewMessage?.('设置演示基线失败，请稍后重试。');
+      window.stonemarkReviewMessage?.(
+        toastMode === 'acceptance'
+          ? '设置验收基线失败，请稍后重试。'
+          : '设置演示基线失败，请稍后重试。',
+      );
+      return false;
     }
+  };
+
+  const openRevisionVersion = (revisionId) => {
+    if (!revisionId || !current.workspaceId) return;
+    const preview = current.preview;
+    closeRevisionPopover();
+    if (revCompatSelectEl) revCompatSelectEl.value = revisionId;
+    void window.stonemarkDesktop?.openRevision?.(
+      current.workspaceId,
+      revisionId,
+      scenarioValue(preview),
+      false,
+      preview?.pageId ?? undefined,
+    );
+  };
+
+  const loadMoreRevisions = async (filteredCount) => {
+    if (revLoadingMore) return;
+    const { nextOffset } = getMergedRevisions();
+    if (filteredCount > revVisibleLimit) {
+      revVisibleLimit += REV_PAGE_SIZE;
+      renderRevPopoverContent?.();
+      return;
+    }
+    if (nextOffset === null || nextOffset === undefined || !current.workspaceId) return;
+    if (typeof window.stonemarkDesktop?.revisionHistory !== 'function') return;
+    const targetWorkspaceId = current.workspaceId;
+    revLoadingMore = true;
+    renderRevPopoverContent?.();
+    try {
+      const pageData = await window.stonemarkDesktop.revisionHistory(targetWorkspaceId, nextOffset);
+      if (!ctx.isCurrent?.() || current.workspaceId !== targetWorkspaceId) return;
+      const incoming = Array.isArray(pageData?.revisions) ? pageData.revisions : [];
+      if (incoming.length) {
+        revExtraItems = [...revExtraItems, ...incoming];
+      }
+      revHasMoreOverride = true;
+      const returnedNext = pageData?.nextOffset ?? null;
+      revNextOffset = returnedNext !== null && returnedNext !== undefined && returnedNext > nextOffset ? returnedNext : null;
+      revVisibleLimit += REV_PAGE_SIZE;
+      syncRevisionTriggerAndCompat();
+    } catch {
+      if (ctx.isCurrent?.()) toast('加载更多历史版本失败，请稍后重试。', { tone: 'error' });
+    } finally {
+      revLoadingMore = false;
+      if (ctx.isCurrent?.()) renderRevPopoverContent?.();
+    }
+  };
+
+  const openRevisionPopover = () => {
+    if (revPopoverEl) {
+      closeRevisionPopover();
+      return;
+    }
+    closeActivePopover();
+    revVisibleLimit = REV_PAGE_SIZE;
+
+    const popover = h('div', {
+      class: 'c-rev-popover',
+      role: 'dialog',
+      'aria-label': '历史版本',
+      dataset: { revPopover: '' },
+    });
+
+    const headTitle = h('strong', { class: 'c-rev-popover-title', text: '历史版本' });
+    const refreshBtn = button(iconEl('refresh'), {
+      class: 'c-icon-tool c-icon-tool-sm c-rev-head-btn',
+      'aria-label': '刷新版本',
+      'data-tooltip': '刷新版本',
+      dataset: { revRefresh: '' },
+      onClick: () => {
+        refreshRevisions();
+        toast('已刷新历史版本列表');
+      },
+    });
+    const headTop = h('div', { class: 'c-rev-head-top' }, [headTitle, refreshBtn]);
+
+    const searchInput = h('input', {
+      type: 'search',
+      class: 'c-rev-search-input',
+      value: revSearchQuery,
+      placeholder: '搜索版本号、时间或摘要…',
+      'aria-label': '搜索历史版本',
+      dataset: { revSearch: '' },
+    });
+    const searchClearBtn = button(iconEl('close'), {
+      class: 'c-icon-tool c-icon-tool-sm c-rev-search-clear',
+      'aria-label': '清空搜索',
+      'data-tooltip': '清空搜索',
+      hidden: !revSearchQuery,
+      dataset: { revSearchClear: '' },
+      onClick: () => {
+        revSearchQuery = '';
+        searchInput.value = '';
+        searchClearBtn.hidden = true;
+        revVisibleLimit = REV_PAGE_SIZE;
+        renderContent();
+        searchInput.focus?.();
+      },
+    });
+    searchInput.addEventListener('input', (event) => {
+      revSearchQuery = String(event.target?.value ?? '');
+      searchClearBtn.hidden = !revSearchQuery;
+      revVisibleLimit = REV_PAGE_SIZE;
+      renderContent();
+    });
+    const searchWrap = h('div', { class: 'c-rev-search-wrap' }, [
+      iconEl('search', 'c-rev-search-icon'),
+      searchInput,
+      searchClearBtn,
+    ]);
+
+    const filterAllBtn = button('全部', {
+      class: `c-rev-filter-btn${revFilterMode === 'all' ? ' c-on' : ''}`,
+      role: 'tab',
+      'aria-selected': String(revFilterMode === 'all'),
+      dataset: { revFilter: 'all' },
+      onClick: () => {
+        if (revFilterMode === 'all') return;
+        revFilterMode = 'all';
+        revVisibleLimit = REV_PAGE_SIZE;
+        syncFilterTabs();
+        renderContent();
+      },
+    });
+    const filterKeyBtn = button('基线与最新', {
+      class: `c-rev-filter-btn${revFilterMode === 'key' ? ' c-on' : ''}`,
+      role: 'tab',
+      'aria-selected': String(revFilterMode === 'key'),
+      dataset: { revFilter: 'key' },
+      onClick: () => {
+        if (revFilterMode === 'key') return;
+        revFilterMode = 'key';
+        revVisibleLimit = REV_PAGE_SIZE;
+        syncFilterTabs();
+        renderContent();
+      },
+    });
+    const syncFilterTabs = () => {
+      filterAllBtn.classList.toggle('c-on', revFilterMode === 'all');
+      filterAllBtn.setAttribute('aria-selected', String(revFilterMode === 'all'));
+      filterKeyBtn.classList.toggle('c-on', revFilterMode === 'key');
+      filterKeyBtn.setAttribute('aria-selected', String(revFilterMode === 'key'));
+    };
+    const filterSeg = h('div', { class: 'c-rev-filter-seg', role: 'tablist', 'aria-label': '筛选历史版本' }, [
+      filterAllBtn,
+      filterKeyBtn,
+    ]);
+
+    const popoverHead = h('div', { class: 'c-rev-popover-head' }, [headTop, searchWrap, filterSeg]);
+    const listWrap = h('div', { class: 'c-rev-list', role: 'listbox', 'aria-label': '历史版本列表', dataset: { revList: '' } });
+    const popoverFoot = h('div', { class: 'c-rev-popover-foot', dataset: { revFooter: '' } });
+
+    const renderContent = () => {
+      const { items, latestRev, baselineRev, currentRev, nextOffset } = getMergedRevisions();
+      const hasServerMore = nextOffset !== null && nextOffset !== undefined;
+      const isSingleVersion = items.length === 1 && !hasServerMore;
+
+      const filtered = items.filter((rev) => {
+        const isLatest = rev.revisionId === latestRev;
+        const isBaseline = Boolean(baselineRev && rev.revisionId === baselineRev);
+        const isCurrent = rev.revisionId === currentRev;
+        if (revFilterMode === 'key' && !isLatest && !isBaseline) return false;
+        return matchesRevisionQuery(rev, revSearchQuery, { isLatest, isBaseline, isCurrent });
+      });
+
+      const visibleItems = filtered.slice(0, revVisibleLimit);
+      listWrap.replaceChildren();
+
+      if (!visibleItems.length) {
+        const hasFilters = Boolean(revSearchQuery.trim() || revFilterMode !== 'all');
+        listWrap.append(h('div', { class: 'c-rev-empty', dataset: { revEmpty: '' } }, [
+          h('span', { class: 'c-rev-empty-text', text: hasFilters ? '没有匹配的历史版本' : '暂无历史版本记录' }),
+          hasFilters
+            ? button('清空筛选', {
+              class: 'c-sm c-ghost c-rev-empty-clear',
+              dataset: { revClearFilters: '' },
+              onClick: () => {
+                revSearchQuery = '';
+                revFilterMode = 'all';
+                searchInput.value = '';
+                searchClearBtn.hidden = true;
+                syncFilterTabs();
+                revVisibleLimit = REV_PAGE_SIZE;
+                renderContent();
+              },
+            })
+            : null,
+        ]));
+      } else {
+        for (const rev of visibleItems) {
+          const isLatest = rev.revisionId === latestRev;
+          const isBaseline = Boolean(baselineRev && rev.revisionId === baselineRev);
+          const isCurrent = rev.revisionId === currentRev;
+          const timeStr = formatRevisionTime(rev.createdAt);
+          const summaryStr = formatRevisionSummary(rev);
+          const metaParts = [timeStr, summaryStr].filter(Boolean);
+
+          const badges = [];
+          if (isLatest) badges.push(h('span', { class: 'c-rev-badge c-rev-badge-latest', dataset: { revBadge: 'latest' }, text: '最新' }));
+          if (isBaseline) badges.push(h('span', { class: 'c-rev-badge c-rev-badge-baseline', dataset: { revBadge: 'baseline' }, text: '基线' }));
+          if (isCurrent) badges.push(h('span', { class: 'c-rev-badge c-rev-badge-current', dataset: { revBadge: 'current' }, text: '当前' }));
+
+          const rowMain = h('button', {
+            type: 'button',
+            class: 'c-rev-item-main',
+            dataset: { revSelect: rev.revisionId },
+            onClick: () => openRevisionVersion(rev.revisionId),
+          }, [
+            h('span', { class: 'c-rev-item-top' }, [
+              h('span', { class: 'c-rev-item-title', text: formatRevisionLabel(rev.revisionId, { short: false }) }),
+              badges.length ? h('span', { class: 'c-rev-badges' }, badges) : null,
+            ]),
+            metaParts.length
+              ? h('span', { class: 'c-rev-item-meta', text: metaParts.join(' · ') })
+              : null,
+          ]);
+
+          const baselineBtn = button(iconEl('check'), {
+            class: `c-icon-tool c-icon-tool-sm c-rev-row-btn${isBaseline ? ' c-on' : ''}`,
+            'aria-label': isBaseline ? '当前验收基线' : '设为验收基线',
+            'data-tooltip': isBaseline ? '当前验收基线' : '设为验收基线',
+            disabled: isBaseline,
+            dataset: { revSetBaseline: rev.revisionId },
+            onClick: (event) => {
+              event.stopPropagation();
+              void setAsBaseline(rev.revisionId, { toastMode: 'acceptance' });
+            },
+          });
+
+          const compareBtn = !isLatest
+            ? button(iconEl('compare'), {
+              class: 'c-icon-tool c-icon-tool-sm c-rev-row-btn',
+              'aria-label': '与最新对比',
+              'data-tooltip': '与最新对比',
+              dataset: { revCompare: rev.revisionId },
+              onClick: (event) => {
+                event.stopPropagation();
+                closeRevisionPopover();
+                const q = new URLSearchParams({ revision: rev.revisionId });
+                if (latestRev) q.set('to', latestRev);
+                navigate(`/compare?${q.toString()}`);
+              },
+            })
+            : null;
+
+          const rowActions = h('div', { class: 'c-rev-item-actions' }, [baselineBtn, compareBtn]);
+          listWrap.append(h('div', {
+            class: `c-rev-item${isCurrent ? ' c-is-current' : ''}`,
+            role: 'option',
+            'aria-selected': String(isCurrent),
+            dataset: { revItem: rev.revisionId },
+          }, [rowMain, rowActions]));
+        }
+      }
+
+      if (filtered.length > revVisibleLimit || hasServerMore) {
+        const loadMoreBtn = button(
+          revLoadingMore ? '正在加载更多版本…' : '加载更多历史版本',
+          {
+            class: 'c-sm c-rev-load-more',
+            disabled: revLoadingMore,
+            dataset: { revLoadMore: '' },
+            onClick: () => void loadMoreRevisions(filtered.length),
+          },
+        );
+        listWrap.append(loadMoreBtn);
+      }
+
+      if (isSingleVersion) {
+        listWrap.append(h('p', {
+          class: 'c-rev-single-hint',
+          dataset: { revSingleHint: '' },
+          text: '修改本地原型文件后会自动留存新版本，方便随时回看或对比验收',
+        }));
+      }
+
+      const countText = hasServerMore
+        ? `共 ${items.length}+ 个版本`
+        : `共 ${items.length} 个版本`;
+      const isViewingOld = Boolean(currentRev && latestRev && currentRev !== latestRev);
+      const footNodes = [
+        h('span', { class: 'c-rev-foot-count', dataset: { revTotalCount: '' }, text: countText }),
+      ];
+      if (isViewingOld) {
+        footNodes.push(button('切到最新版', {
+          class: 'c-sm c-rev-jump-latest',
+          dataset: { revJumpLatest: '' },
+          onClick: () => openRevisionVersion(latestRev),
+        }));
+      }
+      popoverFoot.replaceChildren(...footNodes);
+    };
+
+    popover.append(popoverHead, listWrap, popoverFoot);
+    renderRevPopoverContent = renderContent;
+    renderContent();
+
+    const onWheelStop = (event) => {
+      event.stopPropagation();
+    };
+    const onDocPointerDown = (event) => {
+      if (revWrapEl?.contains?.(event.target) || popover.contains?.(event.target)) return;
+      closeRevisionPopover();
+    };
+    const onDocKeyDown = (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        closeRevisionPopover({ restoreFocus: true });
+      }
+    };
+    popover.addEventListener('wheel', onWheelStop);
+    document.addEventListener?.('pointerdown', onDocPointerDown, true);
+    document.addEventListener?.('keydown', onDocKeyDown, true);
+    revPopoverCleanup = () => {
+      popover.removeEventListener('wheel', onWheelStop);
+      document.removeEventListener?.('pointerdown', onDocPointerDown, true);
+      document.removeEventListener?.('keydown', onDocKeyDown, true);
+    };
+
+    revPopoverEl = popover;
+    page.classList.add('c-rev-open');
+    if (revTriggerEl) {
+      revTriggerEl.setAttribute('aria-expanded', 'true');
+      revTriggerEl.classList.add('c-open');
+    }
+    page.append(popover);
+    searchInput.focus?.();
   };
 
   const handleWorkbenchAction = async (actionId) => {
@@ -1090,44 +1597,113 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
     header.replaceChildren(h('div', { class: 'c-workbench-heading c-sr-only' }, [h('h1', { text: '工作台' })]));
     const preview = current.preview;
     const isWorkspace = current.context?.kind === 'workspace' && Boolean(current.workspaceId);
+    const rawProjectName = current.index?.project?.name || current.project?.name || '';
+    const displayProjectName = formatProjectDisplayName(rawProjectName) || '当前项目';
 
-    const navHistory = h('div', { class: 'c-wb-nav-history', role: 'group', 'aria-label': '页面历史导航' }, [
-      button(iconEl('arrow-left'), { class: 'c-sm c-wb-nav-btn', 'aria-label': '后退', title: '后退', disabled: !preview?.canGoBack, onClick: () => { markOnboardingStep('browse'); void window.stonemarkDesktop?.navigatePreview?.('back'); } }),
-      button(iconEl('arrow-right'), { class: 'c-sm c-wb-nav-btn', 'aria-label': '前进', title: '前进', disabled: !preview?.canGoForward, onClick: () => { markOnboardingStep('browse'); void window.stonemarkDesktop?.navigatePreview?.('forward'); } }),
+    const breadcrumb = h('div', { class: 'c-wb-breadcrumb', role: 'navigation', 'aria-label': '项目导航' }, [
+      button(iconEl('chevron-left'), {
+        class: 'c-icon-tool c-icon-tool-sm c-wb-back-projects',
+        'data-tooltip': '返回项目列表',
+        'aria-label': '返回项目列表',
+        dataset: { wbBackProjects: '' },
+        onClick: () => navigate('/projects'),
+      }),
+      h('span', { class: 'c-wb-crumb-sep', 'aria-hidden': 'true', text: '/' }),
+      h('span', {
+        class: 'c-wb-project-crumb',
+        'data-tooltip': displayProjectName,
+        dataset: { wbProjectName: '' },
+        text: displayProjectName,
+      }),
+      h('span', { class: 'c-wb-sep', 'aria-hidden': 'true' }),
+    ]);
+
+    const navHistory = h('div', { class: 'c-wb-nav-history', role: 'group', 'aria-label': '切换上一页或下一页' }, [
+      prevPageBtn = button(iconEl('arrow-left'), {
+        class: 'c-icon-tool c-icon-tool-sm c-icon-tool-outlined c-wb-nav-btn',
+        'aria-label': '上一页',
+        'data-tooltip': '已是第一页',
+        disabled: true,
+        dataset: { wbPagePrev: '' },
+        onClick: () => stepAdjacentPage(-1),
+      }),
+      nextPageBtn = button(iconEl('arrow-right'), {
+        class: 'c-icon-tool c-icon-tool-sm c-icon-tool-outlined c-wb-nav-btn',
+        'aria-label': '下一页',
+        'data-tooltip': '已是最后一页',
+        disabled: true,
+        dataset: { wbPageNext: '' },
+        onClick: () => stepAdjacentPage(1),
+      }),
     ]);
 
     const actions = h('div', { class: 'c-wb-toolbar-actions' });
     const scenarios = current.index?.project?.scenarios || current.index?.scenarios || [];
     if (isWorkspace && scenarios.length) {
       const currentScene = scenarioValue(preview) || '';
-      const sceneSelect = h('select', { class: 'c-wb-select', 'aria-label': '演示场景', title: '切换演示场景', onChange: (event) => {
+      const sceneSelect = h('select', { class: 'c-wb-select', 'aria-label': '演示场景', onChange: (event) => {
         if (preview?.revisionId) void window.stonemarkDesktop?.openRevision?.(current.workspaceId, preview.revisionId, event.target.value || null, false, preview.pageId ?? undefined);
       } }, [h('option', { value: '', text: '默认场景', selected: !currentScene }), ...scenarios.map((item) => h('option', { value: scenarioValue(item), text: scenarioLabel(item, scenarios), selected: scenarioValue(item) === currentScene }))]);
-      actions.append(h('div', { class: 'c-wb-select-wrap c-wb-scene-wrap', title: '切换演示场景' }, [
+      actions.append(h('div', { class: 'c-wb-select-wrap c-wb-scene-wrap', 'data-tooltip': '切换演示场景' }, [
         iconEl('layers', 'c-wb-select-icon'),
         sceneSelect,
       ]));
     }
 
-    const revisions = current.history?.revisions || [];
-    if (isWorkspace && revisions.length) {
-      const currentRev = preview?.revisionId || current.history?.latestRevisionId || '';
-      const baselineRev = current.history?.baseline?.revisionId || '';
-      const latestRev = current.history?.latestRevisionId || revisions[0]?.revisionId || '';
-      const revSelect = h('select', { class: 'c-wb-select', 'aria-label': '版本历史', title: '切换原型版本', onChange: (event) => {
-        if (event.target.value) void window.stonemarkDesktop?.openRevision?.(current.workspaceId, event.target.value, scenarioValue(preview), false, preview?.pageId ?? undefined);
-      } }, revisions.map((rev) => h('option', {
+    const { items: mergedRevisions, latestRev, baselineRev, currentRev, nextOffset } = getMergedRevisions();
+    revTriggerEl = null;
+    revWrapEl = null;
+    revCompatSelectEl = null;
+    if (isWorkspace && mergedRevisions.length) {
+      const isSingle = mergedRevisions.length === 1 && (nextOffset === null || nextOffset === undefined);
+      const triggerLabel = formatRevTriggerText(currentRev, {
+        isLatest: currentRev === latestRev,
+        isBaseline: currentRev === baselineRev,
+        totalCount: isSingle ? 1 : Math.max(mergedRevisions.length, 2),
+      });
+      const revTrigger = button([
+        iconEl('clock', 'c-rev-trigger-icon'),
+        h('span', { class: 'c-rev-trigger-text', text: triggerLabel }),
+        iconEl('chevron-down', 'c-rev-trigger-caret'),
+      ], {
+        class: `c-sm c-rev-trigger${isSingle ? ' c-rev-trigger-single' : ''}`,
+        'aria-label': '版本历史',
+        'aria-haspopup': 'dialog',
+        'aria-expanded': 'false',
+        'data-tooltip': '查看与切换原型历史版本',
+        dataset: {
+          wbRevTrigger: '',
+          currentRevision: currentRev,
+          revisionCount: String(mergedRevisions.length),
+        },
+        onClick: (event) => {
+          event.stopPropagation();
+          openRevisionPopover();
+        },
+      });
+      const revSelectCompat = h('select', {
+        class: 'c-wb-select c-wb-rev-select-compat',
+        hidden: true,
+        tabindex: '-1',
+        'aria-hidden': 'true',
+        'aria-label': '版本历史',
+        onChange: (event) => {
+          if (event.target.value) openRevisionVersion(event.target.value);
+        },
+      }, mergedRevisions.map((rev) => h('option', {
         value: rev.revisionId,
         text: formatRevisionLabel(rev.revisionId, {
           isBaseline: rev.revisionId === baselineRev,
-          isLatest: rev.revisionId === latestRev && revisions.length > 1,
+          isLatest: rev.revisionId === latestRev && mergedRevisions.length > 1,
+          short: true,
         }),
         selected: rev.revisionId === currentRev,
       })));
-      actions.append(h('div', { class: 'c-wb-select-wrap c-wb-rev-wrap', title: '切换原型版本' }, [
-        iconEl('clock', 'c-wb-select-icon'),
-        revSelect,
-      ]));
+      const revWrap = h('div', { class: 'c-wb-rev-wrap' }, [revTrigger, revSelectCompat]);
+      revTriggerEl = revTrigger;
+      revWrapEl = revWrap;
+      revCompatSelectEl = revSelectCompat;
+      actions.append(revWrap);
     }
 
     if (isWorkspace) {
@@ -1140,7 +1716,7 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
         class: 'c-sm c-wb-vp-btn',
         'aria-label': `预览视口：${viewportCaption()}`,
         'aria-haspopup': 'menu',
-        title: `预览视口（${viewportCaption()}），点击切换设备断点或自定义尺寸`,
+        'data-tooltip': `预览视口 · ${viewportCaption()}`,
         dataset: { wbViewport: '' },
         onClick: (event) => {
           event.stopPropagation();
@@ -1153,10 +1729,10 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
 
     const moreHost = h('div', { class: 'c-wb-more' });
     const moreBtn = button(iconEl('more'), {
-      class: 'c-sm c-wb-more-btn c-wb-icon-btn',
+      class: 'c-icon-tool c-icon-tool-sm c-icon-tool-outlined c-wb-more-btn c-wb-icon-btn',
       'aria-label': '更多操作',
       'aria-haspopup': 'menu',
-      title: '更多操作',
+      'data-tooltip': '更多操作',
       dataset: { wbMore: '' },
       onClick: (event) => {
         event.stopPropagation();
@@ -1166,78 +1742,420 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
     moreHost.append(moreBtn);
     actions.append(moreHost);
 
-    const navRow = h('div', { class: 'c-wb-nav-row' }, [navHistory, tabs, actions]);
+    const navRow = h('div', { class: 'c-wb-nav-row' }, [breadcrumb, navHistory, tabsBar, actions]);
     header.append(navRow);
+    syncPageNavButtons();
     updateZoomControls();
+  };
+
+  const openPageById = (targetPageId) => {
+    const preview = current.preview;
+    if (!targetPageId || !preview?.workspaceId || !preview?.revisionId) return;
+    closePagePopover();
+    if (targetPageId === preview.pageId) return;
+    markOnboardingStep('browse');
+    setPreviewLoading(true);
+    void Promise.resolve(window.stonemarkDesktop.openPage(preview.workspaceId, preview.revisionId, scenarioValue(preview), targetPageId))
+      .catch(() => undefined)
+      .finally(() => { if (ctx.isCurrent?.()) setPreviewLoading(false); });
+  };
+
+  const getAdjacentPages = () => {
+    const allPages = pages();
+    if (!allPages.length) return { prevPage: null, nextPage: null };
+    const currentId = current.preview?.pageId || '';
+    const idx = allPages.findIndex((item) => item.pageId === currentId);
+    if (idx < 0) {
+      return { prevPage: null, nextPage: allPages.length > 1 ? allPages[1] : null };
+    }
+    return {
+      prevPage: idx > 0 ? allPages[idx - 1] : null,
+      nextPage: idx < allPages.length - 1 ? allPages[idx + 1] : null,
+    };
+  };
+
+  const stepAdjacentPage = (delta) => {
+    const { prevPage, nextPage } = getAdjacentPages();
+    const target = delta < 0 ? prevPage : nextPage;
+    if (target?.pageId) openPageById(target.pageId);
+  };
+
+  const syncPageNavButtons = () => {
+    const { prevPage, nextPage } = getAdjacentPages();
+    if (prevPageBtn) {
+      prevPageBtn.disabled = !prevPage;
+      prevPageBtn.setAttribute('data-tooltip', prevPage ? `上一页：${pageLabel(prevPage, current.index)}` : '已是第一页');
+    }
+    if (nextPageBtn) {
+      nextPageBtn.disabled = !nextPage;
+      nextPageBtn.setAttribute('data-tooltip', nextPage ? `下一页：${pageLabel(nextPage, current.index)}` : '已是最后一页');
+    }
+  };
+
+  const syncWorkspaceOpenTabs = (allPages, activePageId) => {
+    const wsKey = current.workspaceId || '__default__';
+    const validIds = new Set(allPages.map((item) => item.pageId));
+    let state = workspaceOpenTabsStore.get(wsKey);
+    if (!state) {
+      state = { tabIds: [], lru: [] };
+      workspaceOpenTabsStore.set(wsKey, state);
+    }
+    state.tabIds = state.tabIds.filter((id) => validIds.has(id));
+    state.lru = state.lru.filter((id) => validIds.has(id));
+
+    const resolvedActive = activePageId && validIds.has(activePageId)
+      ? activePageId
+      : (allPages[0]?.pageId || '');
+    if (resolvedActive) {
+      state.lru = [...state.lru.filter((id) => id !== resolvedActive), resolvedActive];
+      if (!state.tabIds.includes(resolvedActive)) {
+        state.tabIds.push(resolvedActive);
+      }
+      while (state.tabIds.length > MAX_RECENT_PAGE_TABS) {
+        const evictId = state.lru.find((id) => id !== resolvedActive && state.tabIds.includes(id));
+        if (!evictId) break;
+        state.tabIds = state.tabIds.filter((id) => id !== evictId);
+        state.lru = state.lru.filter((id) => id !== evictId);
+      }
+    }
+    return state;
+  };
+
+  const closeOpenTab = (targetPageId) => {
+    const wsKey = current.workspaceId || '__default__';
+    const state = workspaceOpenTabsStore.get(wsKey);
+    if (!state || state.tabIds.length <= 1) return;
+    const idx = state.tabIds.indexOf(targetPageId);
+    if (idx < 0) return;
+    state.tabIds = state.tabIds.filter((id) => id !== targetPageId);
+    state.lru = state.lru.filter((id) => id !== targetPageId);
+    if (targetPageId === current.preview?.pageId) {
+      const fallbackId = state.tabIds[Math.min(idx, state.tabIds.length - 1)] || state.tabIds[0];
+      if (fallbackId) openPageById(fallbackId);
+    } else {
+      renderTabs();
+    }
+  };
+
+  const openPagePopover = () => {
+    if (pagePopoverEl) {
+      closePagePopover();
+      return;
+    }
+    closeActivePopover();
+    const allPages = pages();
+    if (!allPages.length) return;
+    const modules = current.index?.project?.modules || [];
+    const moduleMap = new Map(modules.map((mod) => [mod.id, moduleLabel(mod)]));
+    const currentPageId = current.preview?.pageId || '';
+    const fileStem = (item) => String(item.path || '').split('/').filter(Boolean).pop() || '';
+
+    const popover = h('div', {
+      class: 'c-rev-popover c-page-popover',
+      role: 'dialog',
+      'aria-label': '全部页面',
+      dataset: { pagePopover: '' },
+    });
+
+    const headTitle = h('strong', { class: 'c-rev-popover-title', text: '全部页面' });
+    const headBadge = h('span', { class: 'c-page-popover-badge', text: String(allPages.length) });
+    const closeBtn = button(iconEl('close'), {
+      class: 'c-icon-tool c-icon-tool-sm c-rev-head-btn',
+      'aria-label': '关闭页面列表',
+      'data-tooltip': '关闭页面列表',
+      onClick: () => closePagePopover({ restoreFocus: true }),
+    });
+    const headTop = h('div', { class: 'c-rev-head-top' }, [
+      h('span', { class: 'c-page-head-left' }, [headTitle, headBadge]),
+      closeBtn,
+    ]);
+
+    const searchInput = h('input', {
+      type: 'search',
+      class: 'c-rev-search-input c-page-search-input',
+      value: pageSearchQuery,
+      placeholder: '搜索页面名称、模块或路径…',
+      'aria-label': '搜索项目页面',
+      dataset: { pageSearch: '' },
+    });
+    const searchClearBtn = button(iconEl('close'), {
+      class: 'c-icon-tool c-icon-tool-sm c-rev-search-clear',
+      'aria-label': '清空搜索',
+      'data-tooltip': '清空搜索',
+      hidden: !pageSearchQuery,
+      dataset: { pageSearchClear: '' },
+      onClick: () => {
+        pageSearchQuery = '';
+        pageActiveIdx = 0;
+        searchInput.value = '';
+        searchClearBtn.hidden = true;
+        renderList();
+        searchInput.focus?.();
+      },
+    });
+    const searchWrap = h('div', { class: 'c-rev-search-wrap' }, [
+      iconEl('search', 'c-rev-search-icon'),
+      searchInput,
+      searchClearBtn,
+    ]);
+    const popoverHead = h('div', { class: 'c-rev-popover-head' }, [headTop, searchWrap]);
+    const listWrap = h('div', { class: 'c-rev-list c-page-list', role: 'listbox', 'aria-label': '项目页面列表', dataset: { pageList: '' } });
+    const popoverFoot = h('div', { class: 'c-rev-popover-foot', dataset: { pageFooter: '' } });
+
+    let flatFiltered = [];
+
+    const renderList = () => {
+      const latestPages = pages();
+      const activeId = current.preview?.pageId || '';
+      const rawQuery = String(pageSearchQuery || '').trim().toLowerCase();
+      const tokens = rawQuery ? rawQuery.split(/\s+/u).filter(Boolean) : [];
+
+      const matched = latestPages.filter((item) => {
+        if (!tokens.length) return true;
+        const name = pageLabel(item, current.index);
+        const modName = item.moduleId ? (moduleMap.get(item.moduleId) || '') : '';
+        const haystack = [name, modName, item.path || '', item.pageId || ''].join(' ').toLowerCase();
+        return tokens.every((tok) => haystack.includes(tok));
+      });
+
+      const groups = [];
+      if (modules.length > 1) {
+        const covered = new Set();
+        for (const mod of modules) {
+          const modPages = matched.filter((item) => item.moduleId === mod.id);
+          if (!modPages.length) continue;
+          modPages.forEach((item) => covered.add(item.pageId));
+          groups.push({ label: moduleLabel(mod), items: modPages });
+        }
+        const rest = matched.filter((item) => !covered.has(item.pageId));
+        if (rest.length) groups.push({ label: groups.length ? '其他页面' : '', items: rest });
+      } else {
+        groups.push({ label: '', items: matched });
+      }
+
+      flatFiltered = groups.flatMap((g) => g.items);
+      if (pageActiveIdx >= flatFiltered.length) pageActiveIdx = Math.max(0, flatFiltered.length - 1);
+      if (pageActiveIdx < 0) pageActiveIdx = 0;
+
+      listWrap.replaceChildren();
+      if (!flatFiltered.length) {
+        const emptyNodes = [
+          h('span', { class: 'c-rev-empty-text', text: '没有匹配的页面' }),
+        ];
+        if (rawQuery) {
+          emptyNodes.push(button('清空筛选', {
+            class: 'c-sm c-ghost c-rev-empty-clear',
+            onClick: () => {
+              pageSearchQuery = '';
+              pageActiveIdx = 0;
+              searchInput.value = '';
+              searchClearBtn.hidden = true;
+              renderList();
+              searchInput.focus?.();
+            },
+          }));
+        }
+        listWrap.append(h('div', { class: 'c-rev-empty', dataset: { pageEmpty: '' } }, emptyNodes));
+      } else {
+        let flatIndex = 0;
+        for (const group of groups) {
+          if (group.label) {
+            listWrap.append(h('div', { class: 'c-page-group-label', text: group.label }));
+          }
+          for (const item of group.items) {
+            const idx = flatIndex++;
+            const isCurrent = item.pageId === activeId;
+            const isFocused = idx === pageActiveIdx;
+            const name = pageLabel(item, current.index);
+            const pathText = String(item.path || fileStem(item) || '');
+            const row = h('button', {
+              type: 'button',
+              class: `c-page-item${isCurrent ? ' c-is-current' : ''}${isFocused ? ' c-is-active' : ''}`,
+              role: 'option',
+              'aria-selected': String(isCurrent),
+              dataset: { pageOption: item.pageId, pageIndex: String(idx) },
+              onClick: () => openPageById(item.pageId),
+              onMouseenter: () => {
+                if (pageActiveIdx === idx) return;
+                listWrap.querySelector('.c-page-item.c-is-active')?.classList.remove('c-is-active');
+                row.classList.add('c-is-active');
+                pageActiveIdx = idx;
+              },
+            }, [
+              h('span', { class: 'c-page-item-main' }, [
+                h('span', { class: 'c-page-item-top' }, [
+                  h('span', { class: 'c-page-item-title', text: name }),
+                  isCurrent ? h('span', { class: 'c-rev-badge c-rev-badge-current', text: '当前' }) : null,
+                ]),
+                pathText ? h('span', { class: 'c-page-item-path', text: pathText }) : null,
+              ]),
+              isCurrent ? iconEl('check', 'c-page-item-check') : null,
+            ]);
+            listWrap.append(row);
+          }
+        }
+      }
+
+      const footCount = rawQuery
+        ? `匹配 ${flatFiltered.length} / ${latestPages.length} 个页面`
+        : `共 ${latestPages.length} 个页面`;
+      popoverFoot.replaceChildren(
+        h('span', { class: 'c-rev-foot-count', text: footCount }),
+        h('span', { class: 'c-page-foot-hint', text: '↑↓ 选择 · ↵ 切换' }),
+      );
+    };
+
+    searchInput.addEventListener('input', (event) => {
+      pageSearchQuery = String(event.target?.value ?? '');
+      pageActiveIdx = 0;
+      searchClearBtn.hidden = !pageSearchQuery;
+      renderList();
+    });
+    searchInput.addEventListener('keydown', (event) => {
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        if (!flatFiltered.length) return;
+        pageActiveIdx = (pageActiveIdx + 1) % flatFiltered.length;
+        renderList();
+        listWrap.querySelector(`[data-page-index="${pageActiveIdx}"]`)?.scrollIntoView?.({ block: 'nearest' });
+      } else if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        if (!flatFiltered.length) return;
+        pageActiveIdx = (pageActiveIdx - 1 + flatFiltered.length) % flatFiltered.length;
+        renderList();
+        listWrap.querySelector(`[data-page-index="${pageActiveIdx}"]`)?.scrollIntoView?.({ block: 'nearest' });
+      } else if (event.key === 'Enter') {
+        event.preventDefault();
+        const chosenPage = flatFiltered[pageActiveIdx];
+        if (chosenPage?.pageId) openPageById(chosenPage.pageId);
+      }
+    });
+
+    popover.append(popoverHead, listWrap, popoverFoot);
+    const initialIdx = Math.max(0, allPages.findIndex((item) => item.pageId === currentPageId));
+    pageActiveIdx = pageSearchQuery ? 0 : initialIdx;
+    renderList();
+
+    const onWheelStop = (event) => {
+      event.stopPropagation();
+    };
+    const onDocPointerDown = (event) => {
+      if (pagePickerHost.contains?.(event.target) || popover.contains?.(event.target)) return;
+      closePagePopover();
+    };
+    const onDocKeyDown = (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        closePagePopover({ restoreFocus: true });
+      }
+    };
+    popover.addEventListener('wheel', onWheelStop);
+    document.addEventListener?.('pointerdown', onDocPointerDown, true);
+    document.addEventListener?.('keydown', onDocKeyDown, true);
+    pagePopoverCleanup = () => {
+      popover.removeEventListener('wheel', onWheelStop);
+      document.removeEventListener?.('pointerdown', onDocPointerDown, true);
+      document.removeEventListener?.('keydown', onDocKeyDown, true);
+    };
+
+    pagePopoverEl = popover;
+    page.classList.add('c-page-open');
+    if (pageTriggerEl) {
+      pageTriggerEl.setAttribute('aria-expanded', 'true');
+      pageTriggerEl.classList.add('c-open');
+    }
+    page.append(popover);
+    listWrap.querySelector('.c-page-item.c-is-current')?.scrollIntoView?.({ block: 'nearest' });
+    searchInput.focus?.();
   };
 
   const renderTabs = () => {
     tabs.replaceChildren();
+    pagePickerHost.replaceChildren();
+    pageTriggerEl = null;
+    syncPageNavButtons();
     const allPages = pages();
-    const listed = allPages.slice(0, 4);
+    const currentPageId = current.preview?.pageId || '';
+    const pageById = new Map(allPages.map((item) => [item.pageId, item]));
+    const openState = syncWorkspaceOpenTabs(allPages, currentPageId);
+    const listed = openState.tabIds.map((id) => pageById.get(id)).filter(Boolean);
+    const showClose = listed.length > 1;
+
     for (const item of listed) {
-      const tab = button(pageLabel(item, current.index), { class: 'c-tab', 'role': 'tab', 'aria-selected': String(item.pageId === current.preview?.pageId), onClick: () => {
-        const preview = current.preview;
-        if (preview?.workspaceId && preview?.revisionId) {
-          if (item.pageId === preview.pageId) return;
-          markOnboardingStep('browse');
-          setPreviewLoading(true);
-          void Promise.resolve(window.stonemarkDesktop.openPage(preview.workspaceId, preview.revisionId, scenarioValue(preview), item.pageId))
-            .catch(() => undefined)
-            .finally(() => { if (ctx.isCurrent?.()) setPreviewLoading(false); });
-        }
-      }});
-      if (item.pageId === current.preview?.pageId) tab.classList.add('c-on');
-      tabs.append(tab);
-    }
-    if (allPages.length > 4) {
-      const modules = current.index?.project?.modules || [];
-      const currentPageId = current.preview?.pageId;
-      const inListed = listed.some((item) => item.pageId === currentPageId);
-      const fileStem = (item) => String(item.path || '').split('/').filter(Boolean).pop() || '';
-      const optionFor = (item) => {
-        const name = pageLabel(item, current.index);
-        const file = fileStem(item);
-        const text = file && !name.toLowerCase().includes(file.toLowerCase()) ? `${name} (${file})` : name;
-        return h('option', { value: item.pageId, text, selected: !inListed && item.pageId === currentPageId });
-      };
-      const groupedNodes = [];
-      if (modules.length > 1) {
-        const covered = new Set();
-        for (const mod of modules) {
-          const modPages = allPages.filter((item) => item.moduleId === mod.id);
-          if (!modPages.length) continue;
-          modPages.forEach((item) => covered.add(item.pageId));
-          groupedNodes.push(h('optgroup', { label: moduleLabel(mod) }, modPages.map(optionFor)));
-        }
-        const rest = allPages.filter((item) => !covered.has(item.pageId));
-        if (rest.length) groupedNodes.push(...rest.map(optionFor));
+      const isCurrent = item.pageId === currentPageId;
+      const labelText = pageLabel(item, current.index);
+      const tab = button([
+        h('span', { class: 'c-wb-tab-label', text: labelText }),
+      ], {
+        class: `c-tab${isCurrent ? ' c-on' : ''}`,
+        role: 'tab',
+        'aria-selected': String(isCurrent),
+        ...(labelText.length > 10 ? { 'data-tooltip': labelText } : {}),
+        onClick: () => {
+          const preview = current.preview;
+          if (preview) {
+            if (item.pageId === preview.pageId) return;
+          }
+          openPageById(item.pageId);
+        },
+      });
+      if (showClose) {
+        const closeBtn = button(iconEl('close'), {
+          class: 'c-wb-tab-close',
+          'aria-label': `关闭页签：${labelText}`,
+          'data-tooltip': '关闭页签',
+          dataset: { wbTabClose: item.pageId },
+          onClick: (event) => {
+            event.stopPropagation();
+            closeOpenTab(item.pageId);
+          },
+        });
+        tabs.append(h('div', {
+          class: `c-wb-tab-item${isCurrent ? ' c-on' : ''}`,
+          dataset: { wbTabItem: item.pageId },
+        }, [tab, closeBtn]));
       } else {
-        groupedNodes.push(...allPages.map(optionFor));
+        tabs.append(h('div', {
+          class: `c-wb-tab-item c-wb-tab-single${isCurrent ? ' c-on' : ''}`,
+          dataset: { wbTabItem: item.pageId },
+        }, [tab]));
       }
-      const moreSelect = h('select', { class: 'c-wb-select c-wb-page-select', 'aria-label': '切换全部页面', title: `共 ${allPages.length} 个已登记页面`, onChange: (event) => {
-        const preview = current.preview;
-        if (event.target.value && preview?.workspaceId && preview?.revisionId) {
-          if (event.target.value === preview.pageId) return;
-          markOnboardingStep('browse');
-          setPreviewLoading(true);
-          void Promise.resolve(window.stonemarkDesktop.openPage(preview.workspaceId, preview.revisionId, scenarioValue(preview), event.target.value))
-            .catch(() => undefined)
-            .finally(() => { if (ctx.isCurrent?.()) setPreviewLoading(false); });
-        }
-      } }, [h('option', { value: '', text: `全部页面 (${allPages.length})`, selected: inListed || !currentPageId }), ...groupedNodes]);
-      tabs.append(moreSelect);
+    }
+    if (allPages.length > 1) {
+      const trigger = button([
+        iconEl('layers', 'c-wb-page-trigger-icon'),
+        h('span', { class: 'c-wb-page-trigger-text', text: `全部页面 (${allPages.length})` }),
+        iconEl('chevron-down', 'c-wb-page-trigger-caret'),
+      ], {
+        class: `c-sm c-wb-page-select${pagePopoverEl ? ' c-open' : ''}`,
+        'aria-label': '切换全部页面',
+        'aria-haspopup': 'dialog',
+        'aria-expanded': String(Boolean(pagePopoverEl)),
+        'data-tooltip': `共 ${allPages.length} 个已登记页面`,
+        dataset: { wbPageTrigger: '', pageCount: String(allPages.length) },
+        onClick: (event) => {
+          event.stopPropagation();
+          openPagePopover();
+        },
+      });
+      pageTriggerEl = trigger;
+      pagePickerHost.hidden = false;
+      pagePickerHost.append(trigger);
+    } else {
+      pagePickerHost.hidden = true;
     }
     if (!allPages.length) tabs.append(h('span', { class: 'c-tab c-on', text: '暂无已登记页面' }));
+    tabs.querySelector('.c-wb-tab-item.c-on')?.scrollIntoView?.({ inline: 'nearest', block: 'nearest' });
   };
 
   const renderRecent = () => {
     recentHost.replaceChildren(h('div', { class: 'c-qhead' }, h('strong', { text: '最近动态' })));
     const preview = current.preview;
-    recentHost.append(h('p', { text: preview ? `${pageLabel(preview.pageName || preview.pagePath, current.index)}正在预览` : '打开项目后，已登记页面会显示在画布中。' }));
+    recentHost.append(h('p', { text: preview ? `正在预览：${pageLabel(preview.pageName || preview.pagePath, current.index)}` : '打开项目后，已登记页面会显示在画布中。' }));
     const history = current.history?.events || current.history?.items || current.history || [];
     const events = Array.isArray(history) && history.length ? history.slice(0, 5) : [{ at: '', message: preview ? '已打开当前页面' : '等待打开页面' }];
-    const eventRows = events.map((event) => { const date = event.at ? new Date(event.at) : null; const time = date && !Number.isNaN(date.getTime()) ? `${date.getFullYear()}/${String(date.getMonth() + 1).padStart(2, '0')}/${String(date.getDate()).padStart(2, '0')} ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}` : '最近'; return { time, text: event.message || event.note || event.kind || '项目状态已更新' }; });
+    const eventRows = events.map((event) => { const date = event.at ? new Date(event.at) : null; const time = date && !Number.isNaN(date.getTime()) ? `${date.getFullYear()}/${String(date.getMonth() + 1).padStart(2, '0')}/${String(date.getDate()).padStart(2, '0')} ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}` : '最近'; return { time, text: event.message || event.note || (event.kind ? shortHistoryMessage(event.kind) : '项目状态已更新') }; });
     recentHost.append(timeline(eventRows));
     if (current.workspaceId && current.index?.pages) recentHost.append(h('p', { class: 'c-muted', text: `${pages().length} 个可预览页面` }));
     renderOnboardingCard();
@@ -1388,7 +2306,7 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
         const rowBody = h('button', {
           type: 'button',
           class: 'c-issue-row-body',
-          title: '点击查看问题详情或验收对比',
+          'data-tooltip': '点击查看问题详情或验收对比',
           onClick: () => {
             if (item.status === 'readyForReview') navigate(`/compare?reviewId=${encodeURIComponent(item.reviewId)}`);
             else navigate(`/issues/${encodeURIComponent(item.reviewId)}`);
@@ -1400,7 +2318,7 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
         const locateBtn = button(iconEl('locate'), {
           class: 'c-ghost c-row-locate-btn',
           size: 'sm',
-          title: '定位到画布元素',
+          'data-tooltip': '定位到画布元素',
           'aria-label': '定位到画布',
           dataset: { locateIssue: item.reviewId },
           onClick: (event) => {
@@ -1410,10 +2328,10 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
           },
         });
         const delBtn = item.status === 'draft'
-          ? button(iconEl('close'), {
+          ? button(iconEl('trash'), {
             class: 'c-ghost c-row-delete-btn',
             size: 'sm',
-            title: '删除草稿',
+            'data-tooltip': '删除草稿',
             'aria-label': '删除草稿',
             dataset: { deleteDraft: item.reviewId },
             onClick: (event) => {
@@ -1427,10 +2345,15 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
         list.append(h('div', { class: 'c-issue-row', dataset: { reviewId: item.reviewId } }, [checkWrap, rowBody, rowActions]));
       }
       left.append(list);
-      const note = h('p', { class: 'c-muted c-wb-selection-note', text: chosen.size ? `已选择 ${chosen.size} 条问题` : '尚未选择问题' });
+      const note = h('p', { class: 'c-muted c-wb-selection-note', text: formatSelectionNoteText() });
       left.append(note);
       const hostSelect = hostSelectControl({ value: selectedHost, onChange: (next) => { selectedHost = next; updateSelection(); } });
-      sendButton = button(`交给 ${hostDisplayName(selectedHost)}（${chosen.size}）`, { tone: 'primary', disabled: chosen.size === 0, onClick: async (event) => {
+      const hostTitle = hostSelect?.getAttribute?.('title');
+      if (hostTitle) {
+        hostSelect.setAttribute?.('data-tooltip', hostTitle);
+        hostSelect.removeAttribute?.('title');
+      }
+      sendButton = button(formatSendButtonText(), { tone: 'primary', disabled: chosen.size === 0, onClick: async (event) => {
         const selected = [...chosen].map((id) => found.get(id)).filter(Boolean);
         if (!selected.length) return;
         event.currentTarget.disabled = true;
@@ -1455,6 +2378,24 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
   };
   render();
 
+  const requestedWorkspaceId = ctx.search?.get?.('workspace') || params?.workspaceId || null;
+  if (
+    requestedWorkspaceId
+    && requestedWorkspaceId !== current.workspaceId
+    && typeof window.stonemarkDesktop?.openRegistered === 'function'
+  ) {
+    void Promise.resolve(window.stonemarkDesktop.openRegistered(requestedWorkspaceId))
+      .then(async (opened) => {
+        if (!ctx.isCurrent?.() || !opened) return;
+        await window.stonemarkViewBridge?.adoptWorkspace?.(opened);
+        current = window.stonemarkViewBridge?.snapshot?.() || current;
+        render();
+      })
+      .catch(() => {
+        if (ctx.isCurrent?.()) toast('无法打开目标项目，请检查项目目录是否仍可访问。', { tone: 'error' });
+      });
+  }
+
   const identity = (value) => `${value.context?.kind || ''}|${value.workspaceId || ''}|${value.preview?.pageId || value.preview?.pagePath || ''}|${value.preview?.revisionId || ''}|${value.preview?.scenarioId || ''}|${value.preview?.canGoBack ? 1 : 0}|${value.preview?.canGoForward ? 1 : 0}|${value.history?.revisions?.length || 0}|${value.history?.baseline?.revisionId || ''}|${value.index?.updatedAt || ''}|${value.index?.pages?.length || 0}`;
   let lastIdentity = identity(current), lastWorkspace = current.workspaceId, lastHasWs = isWorkspaceOpen(current);
   const unsubscribe = window.stonemarkViewBridge?.subscribe?.((value) => {
@@ -1462,6 +2403,13 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
     const nextHasWs = isWorkspaceOpen(value);
     const workspaceChanged = value.workspaceId !== lastWorkspace || nextHasWs !== lastHasWs;
     current = value;
+    if (workspaceChanged) {
+      resetRevisionPopoverState();
+      pageSearchQuery = '';
+      pageActiveIdx = 0;
+    } else if (value.history?.baseline?.revisionId) {
+      revBaselineOverride = null;
+    }
     if (workspaceChanged || nextIdentity !== lastIdentity) {
       lastWorkspace = value.workspaceId;
       lastHasWs = nextHasWs;
@@ -1515,7 +2463,7 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
   });
 
   const onStageWheel = (event) => {
-    if (event.target instanceof Element && event.target.closest?.('.c-canvas-bar')) return;
+    if (event.target instanceof Element && (event.target.closest?.('.c-canvas-bar') || event.target.closest?.('.c-rev-popover'))) return;
     if (!Number.isFinite(event.deltaY) || event.deltaY === 0) return;
     const ctrlOrMeta = (event.ctrlKey || event.metaKey) && !event.altKey;
     const altOnly = event.altKey && !event.ctrlKey && !event.metaKey;
@@ -1580,6 +2528,15 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
     void stepZoom('reset');
   };
 
+  const onTabsWheel = (event) => {
+    if (tabs.scrollWidth <= tabs.clientWidth) return;
+    if (Math.abs(event.deltaY) > Math.abs(event.deltaX) && event.deltaY !== 0) {
+      event.preventDefault();
+      tabs.scrollLeft += event.deltaY;
+    }
+  };
+
+  tabs.addEventListener('wheel', onTabsWheel, { passive: false });
   stage.addEventListener('wheel', onStageWheel, { passive: false });
   canvasWrap.addEventListener('pointerdown', onCanvasPointerDown);
   canvasWrap.addEventListener('pointermove', onCanvasPointerMove);
@@ -1600,6 +2557,18 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
   });
   const refreshIssues = () => { if (!internalIssuesUpdate) void renderItems(); };
   window.addEventListener('stonemark:issues-updated', refreshIssues);
+  const unsubLocale = onLocaleChange(() => {
+    if (!ctx.isCurrent?.()) return;
+    if (!isWorkspaceOpen()) {
+      renderEmptyGuide();
+      return;
+    }
+    renderHeader();
+    renderTabs();
+    renderRecent();
+    void renderItems();
+    updateSelection();
+  });
   const bindPromise = isWorkspaceOpen()
     ? (() => { canvasBoundToSlot = true; return Promise.resolve(window.stonemarkViewBridge?.bindCanvas?.(canvasSlot)); })()
     : Promise.resolve();
@@ -1651,6 +2620,7 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
       locatedRowTimer = null;
     }
     stopStagePan();
+    tabs.removeEventListener('wheel', onTabsWheel);
     stage.removeEventListener('wheel', onStageWheel);
     canvasWrap.removeEventListener('pointerdown', onCanvasPointerDown);
     canvasWrap.removeEventListener('pointermove', onCanvasPointerMove);
@@ -1661,6 +2631,7 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
     unsubscribeViewport?.();
     unsubscribePreviewSignal?.();
     unsubscribeCanvasContext?.();
+    unsubLocale?.();
     window.removeEventListener('stonemark:issues-updated', refreshIssues);
     canvasBoundToSlot = false;
     void window.stonemarkViewBridge?.bindCanvas?.(null);
