@@ -123,7 +123,7 @@ test('应用全局偏好向后兼容旧版 app-preferences.json 并严格校验 
   assert.equal(DEFAULT_APP_PREFERENCES.startupPage, 'home');
   assert.equal(DEFAULT_APP_PREFERENCES.defaultExportDir, null);
 
-  // 2) 旧版偏好文件（不含 startupPage 与 defaultExportDir）自动补齐默认值
+  // 2) 旧版偏好文件（不含 startupPage、defaultExportDir 与 update）自动补齐默认值
   const legacy = parseAppPreferences({
     defaultViewport: { mode: 'desktop', width: 1440, height: 900, zoom: 75 },
     defaultAIHost: 'claude-code',
@@ -133,6 +133,13 @@ test('应用全局偏好向后兼容旧版 app-preferences.json 并严格校验 
     defaultAIHost: 'claude-code',
     startupPage: 'home',
     defaultExportDir: null,
+    update: {
+      autoCheckOnStartup: true,
+      channel: 'stable',
+      source: 'github',
+      customFeedUrl: '',
+      skippedVersion: null,
+    },
   });
 
   // 3) 增量更新 startupPage 与 defaultExportDir，保留原有字段
@@ -145,6 +152,13 @@ test('应用全局偏好向后兼容旧版 app-preferences.json 并严格校验 
     defaultAIHost: 'claude-code',
     startupPage: 'projects',
     defaultExportDir: '/Users/demo/Exports',
+    update: {
+      autoCheckOnStartup: true,
+      channel: 'stable',
+      source: 'github',
+      customFeedUrl: '',
+      skippedVersion: null,
+    },
   });
 
   // 4) 未传 defaultExportDir / startupPage 时增量更新其他字段不覆盖既有值

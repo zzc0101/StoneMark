@@ -27,6 +27,7 @@ import { h } from './dom.js';
 import { iconEl, svgIcon } from './icons.js';
 import { brandLogo, closeAllDropdowns, enhanceSelect, toast } from './components.js';
 import { createBootSplashController } from './boot-splash.js';
+import { mountUpdateBanner } from './update-banner.js';
 import { formatProjectDisplayName, moduleLabel, pageLabel, scenarioLabel, scenarioValue } from './labels.js';
 
 const sections = new Map();
@@ -779,9 +780,13 @@ function mountShell() {
     ['[data-close-keys]', closeKeyboardHelp],
   ]) host.querySelector(selector)?.addEventListener('click', action);
   installShortcuts({ onToggleSidebar: () => sidebarCtrl.toggle() });
+  mountUpdateBanner(host, {
+    onOpenSettings: () => navigate('/settings?tab=general&focus=update'),
+  });
   window.stonemarkDesktop?.onWorkbenchShortcut?.((action) => {
     if (action === 'palette') openPalette();
     if (action === 'exit-present' && location.hash.startsWith('#/present')) navigate('/workbench');
+    if (action === 'check-updates') navigate('/settings?tab=general&focus=update');
   });
   window.stonemarkDesktop?.onProductPreviewSignal?.((signal) => {
     if (signal?.type === 'network-blocked') window.stonemarkReviewMessage?.(`原型请求被拦截：${signal.origin}。可在「项目 → 项目管理」中配置外部访问域名白名单。`);

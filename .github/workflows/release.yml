@@ -1,0 +1,232 @@
+name: Release StoneMark
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: '仅构建并上传构建产物，不创建 GitHub Draft Release'
+        type: boolean
+        required: false
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    name: 版本校验与基础测试
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+      should_publish: ${{ steps.meta.outputs.should_publish }}
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 配置 Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.12.0'
+          cache: 'npm'
+
+      - name: 校验 Tag 与 package.json 版本一致性
+        id: meta
+        shell: bash
+        run: |
+          PKG_VERSION=$(node -p "require('./package.json').version")
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            TAG_NAME="${GITHUB_REF_NAME}"
+            EXPECTED_TAG="v${PKG_VERSION}"
+            if [[ "${TAG_NAME}" != "${EXPECTED_TAG}" ]]; then
+              echo "错误：Git Tag (${TAG_NAME}) 与 package.json 版本 (${PKG_VERSION}) 不一致，请先对齐版本号。" >&2
+              exit 1
+            fi
+            SHOULD_PUBLISH="true"
+          else
+            TAG_NAME="v${PKG_VERSION}"
+            if [[ "${{ inputs.dry_run }}" == "false" ]]; then
+              SHOULD_PUBLISH="true"
+            else
+              SHOULD_PUBLISH="false"
+            fi
+          fi
+          IS_PRE="false"
+          if [[ "${PKG_VERSION}" == *-* ]]; then
+            IS_PRE="true"
+          fi
+          echo "version=${PKG_VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "tag=${TAG_NAME}" >> "${GITHUB_OUTPUT}"
+          echo "is_prerelease=${IS_PRE}" >> "${GITHUB_OUTPUT}"
+          echo "should_publish=${SHOULD_PUBLISH}" >> "${GITHUB_OUTPUT}"
+
+      - name: 安装依赖
+        run: npm ci
+
+      - name: 类型检查与 OTA 专项测试
+        run: |
+          npm run typecheck
+          node --experimental-sqlite --import tsx --test tests/ota-updater.test.ts tests/d16-release.test.ts
+
+  build-windows:
+    name: 构建 Windows x64 安装包
+    needs: preflight
+    runs-on: windows-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 配置 Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.12.0'
+          cache: 'npm'
+
+      - name: 安装依赖
+        run: npm ci
+
+      - name: 缓存三平台原型 Node 运行时
+        uses: actions/cache@v4
+        with:
+          path: .artifacts/d14/runtime-cache
+          key: stonemark-node-runtimes-v24.22.3
+
+      - name: 准备并校验官方 Node 运行时
+        run: node scripts/prepare-runtimes.mjs
+
+      - name: 编译与解包 Windows 应用目录
+        shell: pwsh
+        run: |
+          $env:STONEMARK_PACKAGE_ROOT = ".artifacts/d16/ci-win-app"
+          npm.cmd run build
+          npm.cmd run package:win
+
+      - name: 构建 Windows NSIS 安装包与差分更新清单
+        shell: pwsh
+        env:
+          STONEMARK_RELEASE_PUBLISH_OWNER: ${{ github.repository_owner }}
+          STONEMARK_RELEASE_PUBLISH_REPO: ${{ github.event.repository.name }}
+        run: |
+          node scripts/build-release.mjs --windows `
+            --app-root ".artifacts/d16/ci-win-app/StoneMark-win32-x64/resources/app" `
+            --output ".artifacts/d16/ci-win-release"
+          Get-ChildItem ".artifacts/d16/ci-win-release"
+
+      - name: 上传 Windows 发行产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-x64
+          path: |
+            .artifacts/d16/ci-win-release/StoneMark-*-Setup-x64.exe
+            .artifacts/d16/ci-win-release/StoneMark-*-Setup-x64.exe.blockmap
+            .artifacts/d16/ci-win-release/latest.yml
+            .artifacts/d16/ci-win-release/beta.yml
+          if-no-files-found: error
+
+  build-mac:
+    name: 构建 macOS（arm64 + x64）安装包
+    needs: preflight
+    runs-on: macos-14
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 配置 Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.12.0'
+          cache: 'npm'
+
+      - name: 安装依赖
+        run: npm ci
+
+      - name: 缓存三平台原型 Node 运行时
+        uses: actions/cache@v4
+        with:
+          path: .artifacts/d14/runtime-cache
+          key: stonemark-node-runtimes-v24.22.3
+
+      - name: 准备并校验官方 Node 运行时
+        run: node scripts/prepare-runtimes.mjs
+
+      - name: 编译并构建 macOS 双架构 DMG/ZIP 与更新清单
+        env:
+          STONEMARK_RELEASE_PUBLISH_OWNER: ${{ github.repository_owner }}
+          STONEMARK_RELEASE_PUBLISH_REPO: ${{ github.event.repository.name }}
+          # 未来如配置 Apple Developer 签名与公证 Secrets，自动切换为正式公证与 Squirrel.Mac 全自动更新模式：
+          STONEMARK_MAC_SIGN_IDENTITY: ${{ secrets.STONEMARK_MAC_SIGN_IDENTITY }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          npm run build
+          node scripts/build-release.mjs --mac --arch both --output ".artifacts/d16/ci-mac-release"
+          ls -la .artifacts/d16/ci-mac-release
+
+      - name: 上传 macOS 发行产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos-all
+          path: |
+            .artifacts/d16/ci-mac-release/StoneMark-*.dmg
+            .artifacts/d16/ci-mac-release/StoneMark-*.dmg.blockmap
+            .artifacts/d16/ci-mac-release/StoneMark-*.zip
+            .artifacts/d16/ci-mac-release/StoneMark-*.zip.blockmap
+            .artifacts/d16/ci-mac-release/latest-mac.yml
+            .artifacts/d16/ci-mac-release/beta-mac.yml
+          if-no-files-found: error
+
+  publish-draft-release:
+    name: 汇总产物并创建 GitHub Draft Release
+    needs: [preflight, build-windows, build-mac]
+    if: needs.preflight.outputs.should_publish == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 下载 Windows 发行产物
+        uses: actions/download-artifact@v4
+        with:
+          name: release-windows-x64
+          path: release-assets
+
+      - name: 下载 macOS 发行产物
+        uses: actions/download-artifact@v4
+        with:
+          name: release-macos-all
+          path: release-assets
+
+      - name: 生成 SHA256SUMS.txt 校验清单
+        working-directory: release-assets
+        run: |
+          sha256sum StoneMark-* latest*.yml > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: 创建或更新 GitHub Draft Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.preflight.outputs.tag }}
+          IS_PRE: ${{ needs.preflight.outputs.is_prerelease }}
+        run: |
+          PRE_FLAG=""
+          if [[ "${IS_PRE}" == "true" ]]; then
+            PRE_FLAG="--prerelease"
+          fi
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" release-assets/* --clobber
+          else
+            gh release create "${TAG}" release-assets/* \
+              --draft \
+              --title "StoneMark ${TAG}" \
+              --generate-notes \
+              ${PRE_FLAG}
+          fi

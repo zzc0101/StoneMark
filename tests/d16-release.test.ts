@@ -176,9 +176,15 @@ test('Mac 源树暂存器生成独立 app 布局并携带完整依赖与静态�
     makeFile('assets/branding/stonemark-icon.png');
     makeFile('assets/runtimes/v24.22.3/manifest.json');
     for (const file of assetFiles) makeFile(path.join('src/desktop', file));
-    for (const dependency of ['@modelcontextprotocol/server', 'zod', 'yauzl', 'yazl', 'buffer-crc32', 'pend']) {
+    for (const dependency of ['@modelcontextprotocol/server', 'electron-updater', 'zod', 'yauzl', 'yazl', 'buffer-crc32', 'pend']) {
       makeFile(path.join('node_modules', dependency, 'index.js'));
     }
+    makeFile('node_modules/electron-updater/package.json', JSON.stringify({
+      name: 'electron-updater',
+      version: '6.8.11',
+      dependencies: { 'js-yaml': '^4.1.0' },
+    }));
+    makeFile('node_modules/js-yaml/index.js', 'fixture-transitive');
     makeFile('package.json', JSON.stringify(packageMetadata));
 
     const { prepareAppDirectory } = await import('../scripts/prepare-app-directory.mjs');
@@ -198,6 +204,8 @@ test('Mac 源树暂存器生成独立 app 布局并携带完整依赖与静态�
     assert.equal(readFileSync(path.join(appDirectory, 'src/desktop/ui/components.js'), 'utf8'), 'fixture');
     assert.equal(readFileSync(path.join(appDirectory, 'samples/orders-r17/index.html'), 'utf8'), 'fixture');
     assert.equal(readFileSync(path.join(appDirectory, 'node_modules/zod/index.js'), 'utf8'), 'fixture');
+    assert.equal(readFileSync(path.join(appDirectory, 'node_modules/electron-updater/index.js'), 'utf8'), 'fixture');
+    assert.equal(readFileSync(path.join(appDirectory, 'node_modules/js-yaml/index.js'), 'utf8'), 'fixture-transitive');
   } finally {
     rmSync(temporaryRoot, { recursive: true, force: true });
   }

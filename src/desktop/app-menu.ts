@@ -15,6 +15,7 @@ export function normalizeAppLocale(value: unknown): AppLocale {
 export interface ApplicationMenuActions {
   onOpenProject?: () => void;
   onToggleLanguage?: (nextLocale: AppLocale) => void;
+  onCheckForUpdates?: () => void;
   onZoomStep?: (action: 'in' | 'out' | 'reset') => void;
   isMac?: boolean;
 }
@@ -37,6 +38,14 @@ export function buildApplicationMenuTemplate(
       label: isEn ? 'Switch Language: 简体中文' : '切换语言：English',
       click: () => actions.onToggleLanguage?.(isEn ? 'zh-CN' : 'en-US'),
     },
+    ...(!isMac
+      ? [
+          {
+            label: isEn ? 'Check for Updates…' : '检查更新…',
+            click: () => actions.onCheckForUpdates?.(),
+          },
+        ]
+      : []),
     { type: 'separator' },
     isMac
       ? { label: isEn ? 'Close Window' : '关闭窗口', role: 'close' }
@@ -100,6 +109,10 @@ export function buildApplicationMenuTemplate(
       role: 'appMenu',
       submenu: [
         { label: isEn ? 'About StoneMark' : '关于 StoneMark', role: 'about' },
+        {
+          label: isEn ? 'Check for Updates…' : '检查更新…',
+          click: () => actions.onCheckForUpdates?.(),
+        },
         { type: 'separator' },
         { label: isEn ? 'Services' : '服务', role: 'services' },
         { type: 'separator' },

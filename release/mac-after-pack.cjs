@@ -39,6 +39,11 @@ module.exports = async context => {
   if (context.electronPlatformName !== 'darwin') return;
   const identity = process.env.STONEMARK_MAC_SIGN_IDENTITY || '';
   const hasFormalIdentity = Boolean(identity && identity !== '-');
+  const hasApiNotary = Boolean(process.env.APPLE_API_KEY && process.env.APPLE_API_KEY_ID && process.env.APPLE_API_ISSUER);
+  const hasAppleIdNotary = Boolean(process.env.APPLE_ID && process.env.APPLE_APP_SPECIFIC_PASSWORD && process.env.APPLE_TEAM_ID);
+  const hasKeychainNotary = Boolean(process.env.APPLE_KEYCHAIN && process.env.APPLE_KEYCHAIN_PROFILE);
+  const canNotarize = hasApiNotary || hasAppleIdNotary || hasKeychainNotary;
+  const macAutoUpdateCapable = Boolean(hasFormalIdentity && canNotarize);
   const metadataFiles = await findRuntimeMetadata(context.appOutDir);
   if (metadataFiles.length !== 2) throw new Error(`Mac 应用必须包含 arm64/x64 两份 Node 元数据，当前找到 ${metadataFiles.length} 份`);
 
@@ -61,4 +66,18 @@ module.exports = async context => {
     await writeFile(temporary, `${JSON.stringify(metadata, null, 2)}\n`, { flag: 'wx' });
     await rename(temporary, metadataPath);
   }
+
+  // 在外层应用签名前写入平台更新能力声明，供运行时决定走 Squirrel.Mac 全自动替换还是受控 DMG 引导。
+  const appResourcesDir = path.join(context.appOutDir, 'StoneMark.app', 'Contents', 'Resources', 'app');
+  const capabilitiesPath = path.join(appResourcesDir, 'release-capabilities.json');
+  const capabilitiesTemp = `${capabilitiesPath}.${process.pid}.tmp`;
+  await writeFile(capabilitiesTemp, `${JSON.stringify({
+    format: 'stonemark-release-capabilities',
+    version: 1,
+    platform: 'darwin',
+    signed: hasFormalIdentity,
+    notarized: macAutoUpdateCapable,
+    macAutoUpdateCapable,
+  }, null, 2)}\n`, { flag: 'wx' });
+  await rename(capabilitiesTemp, capabilitiesPath);
 };

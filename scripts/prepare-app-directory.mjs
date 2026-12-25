@@ -7,7 +7,46 @@ const desktopAssets = [
   'feedback-panel.js', 'handoff-panel.js', 'delivery-panel.js', 'ai-host-panel.js',
   'replay-panel.js', 'flow-panel.js', 'verification-panel.js', 'settings-panel.js',
 ];
-const productionPackages = ['@modelcontextprotocol', 'zod', 'yauzl', 'yazl', 'buffer-crc32', 'pend'];
+const legacyFallbackPackages = ['buffer-crc32', 'pend'];
+
+function packageDirectory(nodeModulesRoot, packageName) {
+  return path.join(nodeModulesRoot, ...packageName.split('/'));
+}
+
+/** 从 package.json 的 dependencies 递归收集所有已安装的生产依赖（含传递依赖）。 */
+async function collectProductionPackages(root, dependencies) {
+  const nodeModulesRoot = path.join(root, 'node_modules');
+  const queue = Object.keys(dependencies ?? {});
+  for (const fallback of legacyFallbackPackages) {
+    if (existsSync(packageDirectory(nodeModulesRoot, fallback))) queue.push(fallback);
+  }
+  const visited = new Set();
+  const collected = [];
+
+  while (queue.length > 0) {
+    const name = queue.shift();
+    if (!name || visited.has(name)) continue;
+    const dir = packageDirectory(nodeModulesRoot, name);
+    if (!existsSync(dir)) {
+      throw new Error(`缺少必需的生产依赖目录：node_modules/${name}`);
+    }
+    visited.add(name);
+    collected.push(name);
+
+    const manifestPath = path.join(dir, 'package.json');
+    if (!existsSync(manifestPath)) continue;
+    const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+    for (const depName of Object.keys(manifest.dependencies ?? {})) {
+      if (!visited.has(depName)) queue.push(depName);
+    }
+    for (const optName of Object.keys(manifest.optionalDependencies ?? {})) {
+      if (!visited.has(optName) && existsSync(packageDirectory(nodeModulesRoot, optName))) {
+        queue.push(optName);
+      }
+    }
+  }
+  return collected;
+}
 
 export async function prepareAppDirectory(root, appDirectory) {
   await mkdir(appDirectory, { recursive: true });
@@ -39,13 +78,15 @@ export async function prepareAppDirectory(root, appDirectory) {
     await cp(path.join(root, 'assets', asset), destination, { recursive: true });
   }
 
+  const metadata = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
+  const productionPackages = await collectProductionPackages(root, metadata.dependencies);
   for (const name of productionPackages) {
-    const destination = path.join(appDirectory, 'node_modules', name);
+    const source = packageDirectory(path.join(root, 'node_modules'), name);
+    const destination = packageDirectory(path.join(appDirectory, 'node_modules'), name);
     await mkdir(path.dirname(destination), { recursive: true });
-    await cp(path.join(root, 'node_modules', name), destination, { recursive: true });
+    await cp(source, destination, { recursive: true });
   }
 
-  const metadata = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
   await writeFile(path.join(appDirectory, 'package.json'), `${JSON.stringify({
     name: metadata.name,
     productName: metadata.productName,

@@ -853,21 +853,351 @@ export async function mountSettings(root, _params = {}, routeCtx = {}) {
     appCard.append(rowsWrap);
     fragment.append(appCard);
 
-    // 关于 StoneMark 品牌卡（单行水平布局）
-    const about = h('section', { class: 'c-settings-card c-settings-about' }, [
-      h('div', { class: 'c-settings-about-brand' }, [
-        brandMarkSvg({ className: 'c-settings-brand-mark' }),
-        h('div', { class: 'c-settings-about-copy' }, [
-          h('strong', { text: 'StoneMark' }),
-          h('p', { class: 'c-settings-muted', text: '本机 HTML 原型评审与 AI 协同工作台 · 离线本地优先' }),
+    // 关于 StoneMark 与软件更新卡
+    const isEnLocale = () => getLocale() === 'en-US';
+    const formatSize = (bytes) => {
+      const num = Number(bytes);
+      if (!Number.isFinite(num) || num <= 0) return '';
+      if (num < 1024) return `${Math.round(num)} B`;
+      if (num < 1024 * 1024) return `${(num / 1024).toFixed(1)} KB`;
+      return `${(num / (1024 * 1024)).toFixed(1)} MB`;
+    };
+    const installModeLabel = (snap) => {
+      const en = isEnLocale();
+      if (!snap) return '';
+      if (snap.installMode === 'windows_nsis') return en ? 'Windows Differential Update' : 'Windows 差分更新';
+      if (snap.installMode === 'macos_auto') return en ? 'macOS Auto Update' : 'macOS 自动更新';
+      if (snap.installMode === 'macos_dmg_manual') return en ? 'macOS DMG Guided Update' : 'macOS DMG 引导更新';
+      return en ? 'Manual Release' : '手动发行包';
+    };
+
+    const versionPill = h('span', { class: 'c-settings-version-pill', dataset: { settingsVersionPill: '' }, text: 'v0.1.0' });
+    const modeTag = h('span', { class: 'c-update-mode-pill', hidden: true });
+    const checkBtn = button(isEnLocale() ? 'Check for Updates' : '检查更新', {
+      size: 'sm',
+      dataset: { updateCheckBtn: '' },
+      onClick: async () => {
+        if (!window.stonemarkDesktop?.checkForUpdates) return;
+        try {
+          await window.stonemarkDesktop.checkForUpdates();
+        } catch (error) {
+          toast(error?.message || String(error), { tone: 'danger' });
+        }
+      },
+    });
+    const updateBody = h('div', { class: 'c-update-body', dataset: { updateBody: '' } });
+
+    const autoCheckCheckbox = h('input', {
+      type: 'checkbox',
+      checked: true,
+      dataset: { updateAutoCheck: '' },
+    });
+    autoCheckCheckbox.addEventListener('change', async () => {
+      const nextValue = Boolean(autoCheckCheckbox.checked);
+      try {
+        await window.stonemarkDesktop?.setAppPreferences?.({ update: { autoCheckOnStartup: nextValue } });
+        toast(isEnLocale() ? 'Update preference saved.' : '更新偏好已保存。', { tone: 'success' });
+      } catch (error) {
+        autoCheckCheckbox.checked = !nextValue;
+        toast(error?.message || String(error), { tone: 'danger' });
+      }
+    });
+    const autoCheckTitle = h('div', { class: 'c-setting-row-title', text: isEnLocale() ? 'Check for updates on startup' : '启动时自动检查更新' });
+    const autoCheckDesc = h('div', {
+      class: 'c-setting-row-desc',
+      text: isEnLocale()
+        ? 'Checks silently after launch and notifies gently without interrupting active work.'
+        : '打开应用后延迟静默检查一次，发现新版本温和提醒，不自动重启。',
+    });
+    const autoCheckRow = h('label', { class: 'c-update-toggle-row' }, [
+      h('div', { class: 'c-setting-row-meta' }, [autoCheckTitle, autoCheckDesc]),
+      autoCheckCheckbox,
+    ]);
+
+    const sourceSelect = h('select', { class: 'c-input c-update-select', dataset: { updateSourceSelect: '' } }, [
+      h('option', { value: 'github', text: isEnLocale() ? 'GitHub Releases (Default)' : 'GitHub Releases（默认）' }),
+      h('option', { value: 'custom', text: isEnLocale() ? 'Custom HTTPS Mirror' : '自定义 HTTPS 镜像源' }),
+    ]);
+    const channelSelect = h('select', { class: 'c-input c-update-select', dataset: { updateChannelSelect: '' } }, [
+      h('option', { value: 'stable', text: isEnLocale() ? 'Stable' : '正式版（Stable）' }),
+      h('option', { value: 'beta', text: isEnLocale() ? 'Beta' : '测试版（Beta）' }),
+    ]);
+    const customFeedInput = h('input', {
+      type: 'url',
+      class: 'c-input',
+      placeholder: 'https://mirror.example.com/stonemark',
+      dataset: { updateCustomFeed: '' },
+    });
+    const customFeedWrap = h('div', { class: 'c-update-custom-wrap', hidden: true }, [
+      h('label', { class: 'c-update-field-label', text: isEnLocale() ? 'Custom HTTPS Feed URL' : '自定义镜像源地址（仅支持 HTTPS）' }),
+      customFeedInput,
+    ]);
+    sourceSelect.addEventListener('change', () => {
+      customFeedWrap.hidden = sourceSelect.value !== 'custom';
+    });
+    const saveSourceBtn = button(isEnLocale() ? 'Save Source Settings' : '保存更新源配置', {
+      size: 'sm',
+      dataset: { updateSaveSource: '' },
+      onClick: async () => {
+        const source = sourceSelect.value === 'custom' ? 'custom' : 'github';
+        const channel = channelSelect.value === 'beta' ? 'beta' : 'stable';
+        const customFeedUrl = source === 'custom' ? customFeedInput.value.trim() : '';
+        if (source === 'custom' && !/^https:\/\//i.test(customFeedUrl)) {
+          toast(isEnLocale() ? 'Custom feed URL must start with https://' : '自定义更新源必须为有效的 HTTPS 地址。', { tone: 'danger' });
+          return;
+        }
+        try {
+          await window.stonemarkDesktop?.setAppPreferences?.({
+            update: { source, channel, customFeedUrl },
+          });
+          toast(isEnLocale() ? 'Update source settings saved.' : '更新源配置已保存。', { tone: 'success' });
+        } catch (error) {
+          toast(error?.message || String(error), { tone: 'danger' });
+        }
+      },
+    });
+    const advancedDetails = h('details', { class: 'c-update-advanced', dataset: { updateAdvanced: '' } }, [
+      h('summary', { text: isEnLocale() ? 'Advanced Update Source & Channel' : '高级更新源与通道配置' }),
+      h('div', { class: 'c-update-advanced-grid' }, [
+        h('div', { class: 'c-update-field' }, [
+          h('label', { class: 'c-update-field-label', text: isEnLocale() ? 'Update Source' : '更新源' }),
+          sourceSelect,
+        ]),
+        h('div', { class: 'c-update-field' }, [
+          h('label', { class: 'c-update-field-label', text: isEnLocale() ? 'Channel' : '更新通道' }),
+          channelSelect,
         ]),
       ]),
-      h('span', { class: 'c-settings-version-pill', text: 'v0.1.0' }),
+      customFeedWrap,
+      h('div', { class: 'c-update-advanced-actions' }, [saveSourceBtn]),
+    ]);
+
+    let latestUpdateSnap = null;
+    function renderUpdateCard(snap) {
+      latestUpdateSnap = snap;
+      const en = isEnLocale();
+      if (snap?.currentVersion) {
+        versionPill.textContent = `v${String(snap.currentVersion).replace(/^v/i, '')}`;
+      }
+      const modeText = installModeLabel(snap);
+      modeTag.textContent = modeText;
+      modeTag.hidden = !modeText;
+      checkBtn.disabled = !snap || snap.status === 'checking' || snap.status === 'downloading' || snap.status === 'installing';
+      checkBtn.textContent = snap?.status === 'checking'
+        ? (en ? 'Checking…' : '检查中…')
+        : (en ? 'Check for Updates' : '检查更新');
+
+      if (snap) {
+        autoCheckCheckbox.checked = snap.autoCheckOnStartup !== false;
+        sourceSelect.value = snap.source === 'custom' ? 'custom' : 'github';
+        channelSelect.value = snap.channel === 'beta' ? 'beta' : 'stable';
+        if (document.activeElement !== customFeedInput) {
+          customFeedInput.value = snap.customFeedUrl || '';
+        }
+        customFeedWrap.hidden = sourceSelect.value !== 'custom';
+      }
+
+      const nodes = [];
+      if (snap?.lastInstallNotice) {
+        nodes.push(h('div', {
+          class: `c-update-notice ${snap.lastInstallNotice.kind === 'upgraded' ? 'is-ok' : 'is-warn'}`,
+          text: snap.lastInstallNotice.message,
+        }));
+      }
+
+      if (!snap || snap.status === 'idle') {
+        const checkedText = snap?.lastCheckedAt
+          ? (en ? `Last checked: ${new Date(snap.lastCheckedAt).toLocaleString()}` : `上次检查：${new Date(snap.lastCheckedAt).toLocaleString()}`)
+          : (en ? 'Updates are delivered from GitHub Releases.' : '默认从 GitHub Releases 检查并获取官方更新。');
+        nodes.push(h('p', { class: 'c-settings-muted c-update-status-line', text: checkedText }));
+      } else if (snap.status === 'checking') {
+        nodes.push(h('p', { class: 'c-settings-muted c-update-status-line', text: en ? 'Checking GitHub Releases for new versions…' : '正在连接更新源检查新版本…' }));
+      } else if (snap.status === 'not_available') {
+        nodes.push(h('p', {
+          class: 'c-update-status-line is-ok',
+          text: en ? `StoneMark v${snap.currentVersion} is up to date.` : `当前已是最新版本（v${snap.currentVersion}）。`,
+        }));
+      } else if (snap.status === 'available' && snap.available) {
+        const sizeLabel = formatSize(snap.available.artifactSize);
+        const headText = en
+          ? `New version v${snap.available.version} is available${sizeLabel ? ` (${sizeLabel})` : ''}`
+          : `发现新版本 v${snap.available.version}${sizeLabel ? `（约 ${sizeLabel}）` : ''}`;
+        nodes.push(h('div', { class: 'c-update-release-box' }, [
+          h('strong', { text: headText }),
+          snap.available.releaseNotes
+            ? h('pre', { class: 'c-update-notes', text: snap.available.releaseNotes })
+            : h('p', { class: 'c-settings-muted', text: en ? 'Click Download to fetch and verify the installer.' : '点击下载并自动校验安装包完整性，下载完成后再由你确认安装。' }),
+          h('div', { class: 'c-update-actions' }, [
+            button(en ? 'Download Update' : '下载更新', {
+              tone: 'primary',
+              size: 'sm',
+              dataset: { updateDownloadBtn: '' },
+              onClick: () => { void window.stonemarkDesktop?.downloadUpdate?.(); },
+            }),
+            button(en ? 'View on GitHub' : '在 GitHub 查看', {
+              size: 'sm',
+              class: 'c-ghost',
+              onClick: () => { void window.stonemarkDesktop?.openUpdateReleasePage?.(); },
+            }),
+            button(en ? 'Skip This Version' : '跳过此版本', {
+              size: 'sm',
+              class: 'c-ghost',
+              onClick: () => { void window.stonemarkDesktop?.skipUpdateVersion?.(snap.available.version); },
+            }),
+          ]),
+        ]));
+      } else if (snap.status === 'downloading') {
+        const pct = Math.round(snap.progress?.percent ?? 0);
+        const detail = snap.progress?.total
+          ? `${formatSize(snap.progress.transferred)} / ${formatSize(snap.progress.total)}${snap.progress.bytesPerSecond ? ` · ${formatSize(snap.progress.bytesPerSecond)}/s` : ''}`
+          : `${formatSize(snap.progress?.transferred ?? 0)}`;
+        nodes.push(h('div', { class: 'c-update-release-box' }, [
+          h('strong', { text: en ? `Downloading v${snap.available?.version ?? ''}… ${pct}%` : `正在下载 v${snap.available?.version ?? ''}… ${pct}%` }),
+          h('div', { class: 'c-update-progress-track' }, [
+            h('div', { class: 'c-update-progress-fill', style: { width: `${Math.max(2, Math.min(100, pct))}%` } }),
+          ]),
+          h('div', { class: 'c-update-progress-meta' }, [
+            h('span', { class: 'c-settings-muted', text: detail }),
+            button(en ? 'Cancel Download' : '取消下载', {
+              size: 'sm',
+              class: 'c-ghost',
+              dataset: { updateCancelBtn: '' },
+              onClick: () => { void window.stonemarkDesktop?.cancelUpdateDownload?.(); },
+            }),
+          ]),
+        ]));
+      } else if (snap.status === 'downloaded') {
+        const isManualDmg = snap.installMode === 'macos_dmg_manual';
+        nodes.push(h('div', { class: 'c-update-release-box is-ready' }, [
+          h('strong', { text: en ? `v${snap.available?.version ?? ''} is downloaded and verified` : `v${snap.available?.version ?? ''} 已下载并完成 SHA-512 校验` }),
+          h('p', {
+            class: 'c-settings-muted',
+            text: isManualDmg
+              ? (en ? 'StoneMark will check that all workspaces are idle, stop background services, and open the DMG installer.' : '将先确认全部工作区与 AI 宿主空闲、安全停止后台服务，然后自动打开 DMG 映像。')
+              : (en ? 'StoneMark will verify all workspaces are idle before closing and launching the installer.' : '将先确认全部工作区与 AI 宿主空闲、优雅退出后启动安装程序完成升级。'),
+          }),
+          h('div', { class: 'c-update-actions' }, [
+            button(
+              isManualDmg
+                ? (en ? 'Open DMG Installer' : '打开 DMG 安装包')
+                : (en ? 'Restart & Install' : '立即重启并更新'),
+              {
+                tone: 'primary',
+                size: 'sm',
+                dataset: { updateInstallBtn: '' },
+                onClick: () => { void window.stonemarkDesktop?.installUpdate?.(); },
+              },
+            ),
+          ]),
+        ]));
+      } else if (snap.status === 'checking_guard') {
+        nodes.push(h('p', { class: 'c-settings-muted c-update-status-line', text: en ? 'Checking whether workspaces and AI tasks are idle…' : '正在执行升级前安全门禁检查…' }));
+      } else if (snap.status === 'blocked') {
+        nodes.push(h('div', { class: 'c-update-release-box is-blocked' }, [
+          h('strong', { text: en ? 'Update paused due to active tasks:' : '检测到活动任务，已暂缓安装更新：' }),
+          h('ul', { class: 'c-update-blocker-list' }, (snap.blockers || []).map((item) => h('li', { text: item.message }))),
+          h('div', { class: 'c-update-actions' }, [
+            button(en ? 'Re-check & Install' : '重新检查并安装', {
+              tone: 'primary',
+              size: 'sm',
+              dataset: { updateRetryInstallBtn: '' },
+              onClick: () => { void window.stonemarkDesktop?.installUpdate?.(); },
+            }),
+          ]),
+        ]));
+      } else if (snap.status === 'installing') {
+        nodes.push(h('div', { class: 'c-update-release-box is-ready' }, [
+          h('strong', {
+            text: snap.manualInstallOpened
+              ? (en ? 'DMG image opened' : 'DMG 安装映像已打开')
+              : (en ? 'Preparing installer…' : '正在准备重启并安装…'),
+          }),
+          h('p', {
+            class: 'c-settings-muted',
+            text: snap.manualInstallOpened
+              ? (en ? 'Drag StoneMark into Applications to replace the existing version, then relaunch StoneMark.' : '请将 StoneMark 拖入「应用程序」文件夹替换旧版，替换完成后重新启动。')
+              : (en ? 'Closing background services safely before launching the installer.' : '正在安全关闭本地工作区服务并移交安装程序…'),
+          }),
+          snap.manualInstallOpened
+            ? h('div', { class: 'c-update-actions' }, [
+                button(en ? 'Quit StoneMark to Finish' : '退出 StoneMark 以完成替换', {
+                  tone: 'primary',
+                  size: 'sm',
+                  onClick: () => { void window.stonemarkDesktop?.quitForManualUpdate?.(); },
+                }),
+              ])
+            : null,
+        ].filter(Boolean)));
+      } else if (snap.status === 'error') {
+        nodes.push(h('div', { class: 'c-update-release-box is-error' }, [
+          h('strong', { text: en ? 'Update check or download failed' : '更新检查或下载未完成' }),
+          h('p', { class: 'c-settings-muted', text: snap.error || (en ? 'Please check your network or proxy settings and try again.' : '请检查网络连接或系统代理设置后重试。') }),
+          h('div', { class: 'c-update-actions' }, [
+            button(en ? 'Retry' : '重试', {
+              size: 'sm',
+              onClick: () => { void window.stonemarkDesktop?.checkForUpdates?.(); },
+            }),
+            button(en ? 'Open GitHub Releases' : '前往 GitHub Releases', {
+              size: 'sm',
+              class: 'c-ghost',
+              onClick: () => { void window.stonemarkDesktop?.openUpdateReleasePage?.(); },
+            }),
+          ]),
+        ]));
+      }
+
+      updateBody.replaceChildren(...nodes);
+    }
+
+    const about = h('section', { class: 'c-settings-card c-settings-about-card', dataset: { settingsUpdate: 'true' } }, [
+      h('div', { class: 'c-settings-about' }, [
+        h('div', { class: 'c-settings-about-brand' }, [
+          brandMarkSvg({ className: 'c-settings-brand-mark' }),
+          h('div', { class: 'c-settings-about-copy' }, [
+            h('strong', { text: 'StoneMark' }),
+            h('p', { class: 'c-settings-muted', text: '本机 HTML 原型评审与 AI 协同工作台 · 离线本地优先' }),
+          ]),
+        ]),
+        h('div', { class: 'c-update-header-right' }, [
+          modeTag,
+          versionPill,
+          checkBtn,
+        ]),
+      ]),
+      updateBody,
+      h('div', { class: 'c-update-prefs' }, [
+        autoCheckRow,
+        advancedDetails,
+      ]),
     ]);
     fragment.append(about);
 
+    if (typeof window.stonemarkDesktop?.getAppVersion === 'function') {
+      void Promise.resolve(window.stonemarkDesktop.getAppVersion()).then((ver) => {
+        if (!disposed && typeof ver === 'string' && ver.trim()) {
+          versionPill.textContent = `v${ver.trim().replace(/^v/i, '')}`;
+        }
+      }).catch(() => undefined);
+    }
+    if (typeof window.stonemarkDesktop?.getUpdateState === 'function') {
+      const unsubUpdate = window.stonemarkDesktop.onUpdateState?.((snap) => {
+        if (!disposed) renderUpdateCard(snap);
+      });
+      if (typeof unsubUpdate === 'function') tabListeners.push(unsubUpdate);
+      void Promise.resolve(window.stonemarkDesktop.getUpdateState()).then((snap) => {
+        if (!disposed) renderUpdateCard(snap);
+      }).catch(() => undefined);
+    } else {
+      renderUpdateCard(null);
+    }
+    const unsubUpdateLocale = onLocaleChange(() => {
+      if (!disposed) renderUpdateCard(latestUpdateSnap);
+    });
+    tabListeners.push(unsubUpdateLocale);
+
     return {
       fragment,
+      aboutCard: about,
       restoreAppSnapshot,
       syncPrimary: syncDirtyBar,
     };
@@ -1754,6 +2084,14 @@ export async function mountSettings(root, _params = {}, routeCtx = {}) {
       panel.append(general.fragment);
       general.restoreAppSnapshot();
       general.syncPrimary?.();
+      try {
+        const parsed = new URL(location.hash.slice(1) || '/settings', 'https://stonemark.local');
+        if (parsed.searchParams.get('focus') === 'update') {
+          requestAnimationFrame(() => {
+            general.aboutCard?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+          });
+        }
+      } catch { /* ignore */ }
     } else if (tab === 'ai') {
       panel.append(renderAI());
     } else if (tab === 'shortcuts') {

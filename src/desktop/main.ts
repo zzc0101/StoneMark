@@ -53,6 +53,15 @@ import { closeComparisonResources, comparisonScroll, comparisonTarget, compariso
 import { analyzeDependencies, assertTransferDestinationAllowed, createPrototypeBundle, CompletedTransferCache, D14OperationTracker, runRestoreAfterClose, TransferRequestCache } from './prototype-export.js';
 import { prototypeExportInputSchema, type PrototypeDiagnostic, type PrototypeExportInput } from '../contracts/prototype-export.js';
 import type { FrozenRevision } from '../contracts/revisions.js';
+import { createRequire } from 'node:module';
+import {
+  appUpdatePreferencesSchema,
+  DEFAULT_APP_UPDATE_PREFERENCES,
+  type AppUpdatePreferences,
+  type UpdateSnapshot,
+} from '../contracts/updater.js';
+import { checkUpdateInstallReadiness, type UpdateReadinessResult } from './update-guard.js';
+import { UpdateManager, type UpdaterFetchFn } from './updater.js';
 
 type OfflineWorkspaceContext = Omit<WorkspaceContext, 'storage'> & { storage?: WorkspaceContext['storage'] };
 type Preview = Awaited<ReturnType<typeof createPreviewSession>>;
@@ -91,6 +100,7 @@ const appPreferencesSchema = z.object({
   defaultAIHost: feedbackHostSchema.default('codex'),
   startupPage: z.enum(['home', 'projects']).default('home'),
   defaultExportDir: defaultExportDirSchema,
+  update: appUpdatePreferencesSchema.default({ ...DEFAULT_APP_UPDATE_PREFERENCES }),
 });
 export type AppPreferences = z.infer<typeof appPreferencesSchema>;
 export const DEFAULT_APP_PREFERENCES: AppPreferences = {
@@ -98,6 +108,7 @@ export const DEFAULT_APP_PREFERENCES: AppPreferences = {
   defaultAIHost: 'codex',
   startupPage: 'home',
   defaultExportDir: null,
+  update: { ...DEFAULT_APP_UPDATE_PREFERENCES },
 };
 export type WorkspaceServiceStatusWithLatency = WorkspaceServiceStatus & { latencyMs: number };
 export type OpenDataDirectoryResult = { ok: boolean; path: string; error?: string };
@@ -112,6 +123,13 @@ export function mergeAppPreferences(current: AppPreferences, value: unknown): Ap
     throw new Error('应用偏好参数无效');
   }
   const input = (value ?? {}) as Record<string, unknown>;
+  let nextUpdate: unknown = current.update;
+  if (Object.hasOwn(input, 'update') && input.update !== undefined) {
+    if (input.update === null || typeof input.update !== 'object' || Array.isArray(input.update)) {
+      throw new Error('应用更新偏好参数无效');
+    }
+    nextUpdate = { ...current.update, ...(input.update as Record<string, unknown>) };
+  }
   return appPreferencesSchema.parse({
     defaultViewport: input.defaultViewport !== undefined ? input.defaultViewport : current.defaultViewport,
     defaultAIHost: input.defaultAIHost !== undefined ? input.defaultAIHost : current.defaultAIHost,
@@ -119,6 +137,7 @@ export function mergeAppPreferences(current: AppPreferences, value: unknown): Ap
     defaultExportDir: Object.hasOwn(input, 'defaultExportDir') && input.defaultExportDir !== undefined
       ? input.defaultExportDir
       : current.defaultExportDir,
+    update: nextUpdate,
   });
 }
 export type SuggestedParentProject = {
@@ -375,11 +394,147 @@ function applyApplicationMenu(locale: AppLocale): void {
         broadcastLocaleChanged(saved);
       }).catch(() => undefined);
     },
+    onCheckForUpdates: () => {
+      dispatchCheckForUpdates();
+    },
     onZoomStep: (action) => {
       applyCanvasZoomStep(action);
     },
   });
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+let updateManagerInstance: UpdateManager | null = null;
+let startupUpdateCheckTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** 优先通过 Electron net.fetch 发请求以自动继承系统代理，测试 stub 环境下安全回退到 globalThis.fetch。 */
+function resolveElectronNetFetch(): UpdaterFetchFn {
+  try {
+    const req = createRequire(import.meta.url);
+    const electronMod = req('electron') as { net?: { fetch?: UpdaterFetchFn } };
+    if (electronMod?.net && typeof electronMod.net.fetch === 'function') {
+      return (input, init) => electronMod.net!.fetch!(input, init);
+    }
+  } catch {
+    // 非 Electron 测试环境中安全回退
+  }
+  return (input, init) => globalThis.fetch(input, init) as unknown as ReturnType<UpdaterFetchFn>;
+}
+
+function broadcastUpdateState(snapshot: UpdateSnapshot): void {
+  if (windowRef && !windowRef.isDestroyed()) {
+    windowRef.webContents.send('d17:update-state', snapshot);
+  }
+}
+
+async function prepareBeforeUpdateInstall(readiness: UpdateReadinessResult): Promise<void> {
+  if (startupUpdateCheckTimer) {
+    clearTimeout(startupUpdateCheckTimer);
+    startupUpdateCheckTimer = null;
+  }
+  for (const viewer of [...shareWindows]) {
+    if (!viewer.isDestroyed()) viewer.close();
+  }
+  replayStartStopRequested = true;
+  await Promise.race([
+    Promise.allSettled([
+      aiHostRuntime.close(),
+      ...ownedSessions.splice(0).map((preview) => preview.close()),
+      ...externalRevisionSessions.splice(0).map((close) => close()),
+      closeRevisionSession(),
+      closeReplaySession(),
+      cancelReviewComparisons(),
+    ]),
+    new Promise((resolve) => setTimeout(resolve, 6000)),
+  ]);
+
+  if (readiness.serviceRunning) {
+    const stopped = await recoverStaleWorkspaceServiceEndpoint({
+      endpoint: workspaceEndpoint(),
+      reason: 'incompatible-capabilities',
+      status: readiness.serviceStatus,
+      log: logWorkspaceService,
+    });
+    if (!stopped) {
+      throw new Error('未能安全停止本地工作区服务，已取消安装以保护数据完整性。请稍后重试。');
+    }
+  }
+
+  const snapshot = updateManagerInstance?.getSnapshot();
+  if (snapshot && (snapshot.installMode === 'windows_nsis' || snapshot.installMode === 'macos_auto')) {
+    // 即将由 electron-updater 触发 quitAndInstall，提前置位避免 before-quit 再次拦截。
+    quittingCleanly = true;
+    closingWindow = true;
+  }
+}
+
+function ensureUpdateManager(): UpdateManager {
+  if (updateManagerInstance) return updateManagerInstance;
+  updateManagerInstance = new UpdateManager({
+    currentVersion: applicationVersion(),
+    platform: process.platform,
+    arch: process.arch,
+    appRoot,
+    userDataDir: app.getPath('userData'),
+    isPackaged: Boolean((app as { isPackaged?: boolean }).isPackaged),
+    readPreferences: async () => (await readAppPreferences()).update,
+    savePreferences: async (patch: Partial<AppUpdatePreferences>) => {
+      const saved = await saveAppPreferences({ update: patch });
+      return saved.update;
+    },
+    checkReadiness: async () => await checkUpdateInstallReadiness({
+      isRecordingActive: () => recordingIsActive() || recordingStartBusy,
+      isReplayActive: () => Boolean(replaySession) || replayStartBusy,
+      isDeliveryActive: () => d14AbortControllers.size > 0,
+      isComparisonActive: () => Boolean(comparisonSession),
+      workspaceClient: {
+        requestServiceStatus,
+        listProjectWorkspaces,
+        requestWorkspaceContext,
+        listAIHostRuns: (workspaceId, offset) => listAIHostRuns(workspaceId, offset),
+      },
+    }),
+    prepareBeforeInstall: prepareBeforeUpdateInstall,
+    openDownloadedInstaller: async (filePath) => await shell.openPath(filePath),
+    openExternalUrl: async (url) => { await shell.openExternal(url); },
+    quitApplication: () => { app.quit(); },
+    fetchFn: resolveElectronNetFetch(),
+    onStateChange: broadcastUpdateState,
+    log: logWorkspaceService,
+  });
+  return updateManagerInstance;
+}
+
+function dispatchCheckForUpdates(): void {
+  const trigger = () => {
+    if (windowRef && !windowRef.isDestroyed()) {
+      if (windowRef.isMinimized()) windowRef.restore();
+      if (!windowRef.isVisible()) windowRef.show();
+      windowRef.focus();
+      windowRef.webContents.send('d05:shortcut', 'check-updates');
+    }
+    void ensureUpdateManager().checkForUpdates({ silent: false }).catch(() => undefined);
+  };
+  if (windowRef && !windowRef.isDestroyed()) {
+    trigger();
+    return;
+  }
+  if (process.platform === 'darwin' && !quittingCleanly && initialStartupComplete) {
+    void ensureMainWindow().then(trigger).catch(() => undefined);
+  }
+}
+
+function scheduleStartupUpdateCheck(): void {
+  const manager = ensureUpdateManager();
+  void manager.initialize().catch(() => undefined);
+  if (manager.isAutoCheckDisabledByEnv()) return;
+  if (startupUpdateCheckTimer) clearTimeout(startupUpdateCheckTimer);
+  startupUpdateCheckTimer = setTimeout(() => {
+    startupUpdateCheckTimer = null;
+    if (quittingCleanly) return;
+    void manager.runStartupSilentCheck().catch(() => undefined);
+  }, 10_000);
+  startupUpdateCheckTimer.unref?.();
 }
 async function saveThemePreference(value: unknown): Promise<'system' | 'light' | 'dark'> {
   const theme = themePreferenceSchema.parse(value);
@@ -404,7 +559,13 @@ async function saveLocalePreference(value: unknown): Promise<AppLocale> {
 async function readAppPreferences(): Promise<AppPreferences> {
   try {
     return parseAppPreferences(JSON.parse(await readFile(appPreferencesPath(), 'utf8')));
-  } catch { return { ...DEFAULT_APP_PREFERENCES, defaultViewport: { ...DEFAULT_APP_PREFERENCES.defaultViewport } }; }
+  } catch {
+    return {
+      ...DEFAULT_APP_PREFERENCES,
+      defaultViewport: { ...DEFAULT_APP_PREFERENCES.defaultViewport },
+      update: { ...DEFAULT_APP_PREFERENCES.update },
+    };
+  }
 }
 async function saveAppPreferences(value: unknown): Promise<AppPreferences> {
   const current = await readAppPreferences();
@@ -1057,14 +1218,12 @@ type PresentOverlaySyncPayload = {
   locale?: AppLocale;
   pages?: Array<{ pageId: string; name: string; path?: string; moduleName?: string }>;
   currentPageId?: string;
-  scenarios?: Array<{ id: string; name: string; entryPageId?: string }>;
-  currentScenarioId?: string;
-  currentScenarioName?: string;
 };
 let presentOverlayView: WebContentsView | null = null;
 let presentDisplayMode: PresentDisplayMode = 'fill';
 let presentOverlayLayout: PresentOverlayLayoutRequest = { mode: 'collapsed' };
 let presentOverlaySyncPayload: PresentOverlaySyncPayload | null = null;
+let presentOverlayLastApplied: { visible: boolean; x: number; y: number; width: number; height: number } | null = null;
 let presentOverlayThemePreference: 'system' | 'light' | 'dark' = 'system';
 let comparisonGeneration = 0;
 const comparisonOperations = new ComparisonOperationTracker();
@@ -1203,9 +1362,6 @@ function buildPresentOverlayStatePacket() {
     locale: payload.locale ?? currentLocale,
     pages: Array.isArray(payload.pages) ? payload.pages : [],
     currentPageId: typeof payload.currentPageId === 'string' ? payload.currentPageId : (previewState?.pageId ?? ''),
-    scenarios: Array.isArray(payload.scenarios) ? payload.scenarios : [],
-    currentScenarioId: typeof payload.currentScenarioId === 'string' ? payload.currentScenarioId : (previewState?.scenarioId ?? ''),
-    currentScenarioName: typeof payload.currentScenarioName === 'string' ? payload.currentScenarioName : '',
     displayMode: presentDisplayMode,
     canToggleDisplayMode: supportsPresentDeviceToggle(viewportPreference),
   };
@@ -1214,26 +1370,44 @@ function publishPresentOverlayState(): void {
   if (!presentOverlayView || presentOverlayView.webContents.isDestroyed()) return;
   presentOverlayView.webContents.send('d05:present-overlay-state', buildPresentOverlayStatePacket());
 }
-function sendPresentOverlayCommand(command: { type: 'toggle-hidden' | 'close-popover' | 'reset-mode' }): void {
+function sendPresentOverlayCommand(command: { type: 'close-popover' | 'reset-mode' }): void {
   if (!presentOverlayView || presentOverlayView.webContents.isDestroyed()) return;
   presentOverlayView.webContents.send('d05:present-overlay-command', command);
 }
 function updatePresentOverlayBounds(): void {
   if (!presentOverlayView || presentOverlayView.webContents.isDestroyed()) return;
   if (productSurface !== 'present' || !windowRef || windowRef.isDestroyed() || presentOverlaySyncPayload?.visible === false) {
-    presentOverlayView.setVisible(false);
+    if (!presentOverlayLastApplied || presentOverlayLastApplied.visible) {
+      presentOverlayView.setVisible(false);
+      presentOverlayLastApplied = { visible: false, x: 0, y: 0, width: 0, height: 0 };
+    }
     return;
   }
   const size = windowRef.getContentBounds();
   if (size.width <= 0 || size.height <= 0) {
-    presentOverlayView.setVisible(false);
+    if (!presentOverlayLastApplied || presentOverlayLastApplied.visible) {
+      presentOverlayView.setVisible(false);
+      presentOverlayLastApplied = { visible: false, x: 0, y: 0, width: 0, height: 0 };
+    }
     return;
   }
   const rawStage = requestedCanvasBounds ? clippedCanvasBounds(size, requestedCanvasBounds) : { x: 0, y: 0, width: size.width, height: size.height };
   const stageBounds = rawStage.width > 0 && rawStage.height > 0 ? rawStage : { x: 0, y: 0, width: size.width, height: size.height };
   const overlayBounds = computePresentOverlayBounds(stageBounds, presentOverlayLayout);
+  const unchanged = Boolean(
+    presentOverlayLastApplied
+    && presentOverlayLastApplied.visible
+    && presentOverlayLastApplied.x === overlayBounds.x
+    && presentOverlayLastApplied.y === overlayBounds.y
+    && presentOverlayLastApplied.width === overlayBounds.width
+    && presentOverlayLastApplied.height === overlayBounds.height,
+  );
+  if (unchanged) return;
   presentOverlayView.setBounds(overlayBounds);
-  presentOverlayView.setVisible(true);
+  if (!presentOverlayLastApplied || !presentOverlayLastApplied.visible) {
+    presentOverlayView.setVisible(true);
+  }
+  presentOverlayLastApplied = { visible: true, ...overlayBounds };
 }
 function ensurePresentOverlayView(): WebContentsView | null {
   if (!windowRef || windowRef.isDestroyed()) return null;
@@ -1264,11 +1438,13 @@ function ensurePresentOverlayView(): WebContentsView | null {
   contents.on('render-process-gone', () => {
     if (presentOverlayView === overlay) {
       presentOverlayView = null;
+      presentOverlayLastApplied = null;
     }
   });
   ensureCanvasClipView();
   windowRef.contentView.addChildView(overlay);
   presentOverlayView = overlay;
+  presentOverlayLastApplied = null;
   void contents.loadFile(path.join(appRoot, 'src', 'desktop', 'present-overlay.html'), {
     query: { theme: resolvedPresentOverlayTheme(), locale: currentLocale },
   }).catch(() => undefined);
@@ -1280,6 +1456,7 @@ function disposePresentOverlayView(): void {
   presentOverlayView = null;
   presentOverlayLayout = { mode: 'collapsed' };
   presentOverlaySyncPayload = null;
+  presentOverlayLastApplied = null;
   if (!overlay) return;
   try { overlay.setVisible(false); } catch { /* 忽略销毁态异常 */ }
   if (windowRef && !windowRef.isDestroyed()) {
@@ -2359,7 +2536,7 @@ function createView(partition: string, origin: string, allowedOrigins: string[] 
     const key = input.key.toLowerCase();
     if (productSurface === 'present' && key === 'escape' && !input.control && !input.meta && !input.alt && !input.shift) {
       event.preventDefault();
-      if (presentOverlayLayout.mode === 'directory' || presentOverlayLayout.mode === 'scenarios') {
+      if (presentOverlayLayout.mode === 'directory') {
         sendPresentOverlayCommand({ type: 'close-popover' });
       } else {
         windowRef.webContents.send('d05:shortcut', 'exit-present');
@@ -4030,16 +4207,6 @@ function registerIpc(): void {
         };
       }).filter((item) => item.pageId)
       : [];
-    const scenarios = Array.isArray(input.scenarios)
-      ? input.scenarios.slice(0, 100).map((item) => {
-        const record = item && typeof item === 'object' ? item as Record<string, unknown> : {};
-        return {
-          id: typeof record.id === 'string' ? record.id : '',
-          name: typeof record.name === 'string' ? record.name : '',
-          ...(typeof record.entryPageId === 'string' ? { entryPageId: record.entryPageId } : {}),
-        };
-      })
-      : [];
     const theme = input.theme === 'dark' ? 'dark' : (input.theme === 'light' ? 'light' : undefined);
     const locale = input.locale === 'en-US' ? 'en-US' : (input.locale === 'zh-CN' ? 'zh-CN' : undefined);
     presentOverlaySyncPayload = {
@@ -4048,9 +4215,6 @@ function registerIpc(): void {
       ...(locale ? { locale } : {}),
       pages,
       currentPageId: typeof input.currentPageId === 'string' ? input.currentPageId : '',
-      scenarios,
-      currentScenarioId: typeof input.currentScenarioId === 'string' ? input.currentScenarioId : '',
-      currentScenarioName: typeof input.currentScenarioName === 'string' ? input.currentScenarioName : '',
     };
     if (productSurface === 'present') {
       ensurePresentOverlayView();
@@ -4061,12 +4225,6 @@ function registerIpc(): void {
       displayMode: presentDisplayMode,
       canToggleDisplayMode: supportsPresentDeviceToggle(viewportPreference),
     };
-  });
-  ipcMain.handle('d05:present-overlay-toggle-hidden', (event) => {
-    senderIsShell(event);
-    if (productSurface !== 'present') return false;
-    sendPresentOverlayCommand({ type: 'toggle-hidden' });
-    return true;
   });
   ipcMain.handle('d05:present-overlay-ready', (event) => {
     if (!presentOverlayView || presentOverlayView.webContents.isDestroyed() || event.sender !== presentOverlayView.webContents) {
@@ -4079,7 +4237,7 @@ function registerIpc(): void {
     if (!rawLayout || typeof rawLayout !== 'object') return;
     const input = rawLayout as Record<string, unknown>;
     const mode = input.mode;
-    if (mode !== 'hidden' && mode !== 'collapsed' && mode !== 'expanded' && mode !== 'directory' && mode !== 'scenarios') return;
+    if (mode !== 'collapsed' && mode !== 'expanded' && mode !== 'directory') return;
     const width = typeof input.width === 'number' && Number.isFinite(input.width) ? input.width : undefined;
     const height = typeof input.height === 'number' && Number.isFinite(input.height) ? input.height : undefined;
     presentOverlayLayout = {
@@ -4118,10 +4276,6 @@ function registerIpc(): void {
     }
     if (type === 'open-page' && typeof action.pageId === 'string' && action.pageId) {
       windowRef.webContents.send('d05:present-overlay-action', { type: 'open-page', pageId: action.pageId });
-      return true;
-    }
-    if (type === 'select-scenario' && typeof action.scenarioId === 'string') {
-      windowRef.webContents.send('d05:present-overlay-action', { type: 'select-scenario', scenarioId: action.scenarioId });
       return true;
     }
     return false;
@@ -4239,17 +4393,6 @@ function registerIpc(): void {
     if (!rawInput || typeof rawInput !== 'object') return;
     const input = rawInput as Record<string, unknown>;
     const code = input.code;
-    if (code === 'KeyH') {
-      sendPresentOverlayCommand({ type: 'toggle-hidden' });
-      windowRef.webContents.send('d05:product-preview-signal', {
-        type: 'present-key',
-        key: 'h',
-        code: 'KeyH',
-        shiftKey: Boolean(input.shiftKey),
-        direction: 'toggle-hidden',
-      });
-      return;
-    }
     if (code !== 'ArrowLeft' && code !== 'ArrowRight' && code !== 'Space' && code !== 'PageUp' && code !== 'PageDown') return;
     const shiftKey = Boolean(input.shiftKey);
     const key = code === 'Space' ? 'Space' : code;
@@ -4395,6 +4538,7 @@ function registerIpc(): void {
   ipcMain.handle('d15:app-prefs-set', async (event, value) => {
     senderIsShell(event);
     const saved = await saveAppPreferences(value);
+    if (updateManagerInstance) updateManagerInstance.syncPreferences(saved.update);
     if (workspace.kind === 'workspace' && workspaceSettingsState.cached?.workspaceId === workspace.workspaceId && !workspaceSettingsState.cached.settings.viewport && productSurface !== 'present' && !recordingIsActive() && !recordingStartBusy) {
       const next = validateViewport(saved.defaultViewport);
       workspaceSettingsState.setViewportPreference(next);
@@ -4601,6 +4745,46 @@ function registerIpc(): void {
       }
       throw error;
     }
+  });
+  ipcMain.handle('d17:app-version', (event) => {
+    senderIsShellOrViewer(event);
+    return applicationVersion();
+  });
+  ipcMain.handle('d17:update-state', async (event) => {
+    senderIsShell(event);
+    const manager = ensureUpdateManager();
+    return await manager.initialize();
+  });
+  ipcMain.handle('d17:update-check', async (event) => {
+    senderIsShell(event);
+    return await ensureUpdateManager().checkForUpdates({ silent: false });
+  });
+  ipcMain.handle('d17:update-download', async (event) => {
+    senderIsShell(event);
+    return await ensureUpdateManager().downloadUpdate();
+  });
+  ipcMain.handle('d17:update-cancel', (event) => {
+    senderIsShell(event);
+    return ensureUpdateManager().cancelDownload();
+  });
+  ipcMain.handle('d17:update-install', async (event) => {
+    senderIsShell(event);
+    return await ensureUpdateManager().installUpdate();
+  });
+  ipcMain.handle('d17:update-quit-manual', (event) => {
+    senderIsShell(event);
+    ensureUpdateManager().quitForManualInstall();
+    return true;
+  });
+  ipcMain.handle('d17:update-skip', async (event, rawVersion?: unknown) => {
+    senderIsShell(event);
+    const version = rawVersion === undefined || rawVersion === null ? null : String(rawVersion).trim();
+    return await ensureUpdateManager().skipVersion(version);
+  });
+  ipcMain.handle('d17:update-open-release', async (event) => {
+    senderIsShell(event);
+    await ensureUpdateManager().openReleasePage();
+    return true;
   });
   ipcMain.handle('d04:history', async (event, workspaceId, offset) => { senderIsShell(event); return requestRevisionHistory(requireWorkspaceId(workspaceId), Number.isSafeInteger(offset) && offset >= 0 ? offset : 0); });
   ipcMain.handle('d04:info', async (event, workspaceId, revisionId) => { senderIsShell(event); return requestRevisionInfo(requireWorkspaceId(workspaceId), requireRevisionId(revisionId)); });
@@ -5117,7 +5301,7 @@ async function createWindow(): Promise<void> {
     if(handleCanvasZoomKeyInput(event,input,true))return;
     if(input.isAutoRepeat)return;
     if(productSurface==='present' && input.key==='Escape' && !input.control && !input.meta && !input.alt && !input.shift) {
-      if (presentOverlayLayout.mode === 'directory' || presentOverlayLayout.mode === 'scenarios') {
+      if (presentOverlayLayout.mode === 'directory') {
         event.preventDefault();
         sendPresentOverlayCommand({ type: 'close-popover' });
         return;
@@ -5284,6 +5468,7 @@ app.whenReady().then(async () => {
     });
     activeStartupBootstrap = bootstrapPromise;
     await ensureMainWindow();
+    scheduleStartupUpdateCheck();
     return;
   }
 
@@ -5317,6 +5502,9 @@ app.whenReady().then(async () => {
   }
   initialStartupComplete = true;
   await ensureMainWindow();
+  if (!process.argv.includes('--d02-check') && !process.argv.includes('--d01-smoke') && !d03Check) {
+    scheduleStartupUpdateCheck();
+  }
   if (process.argv.includes('--d02-check')) {
     if (workspace.kind !== 'workspace') throw new Error('D02 check 要求 STONEMARK_WORKSPACE_ID 对应已授权的非 demo 工作区');
     process.stdout.write(`D02_CHECK_OK\nworkspaceId=${workspace.workspaceId}\ninstanceId=${workspace.instanceId}\nstorage=${JSON.stringify(workspace.storage)}\n`);
@@ -5344,6 +5532,10 @@ app.on('activate', () => {
 });
 let quittingCleanly = false;
 app.on('before-quit', (event) => {
+  if (startupUpdateCheckTimer) {
+    clearTimeout(startupUpdateCheckTimer);
+    startupUpdateCheckTimer = null;
+  }
   if (quittingCleanly) return;
   event.preventDefault(); quittingCleanly = true; closingWindow = true;
   for (const viewer of [...shareWindows]) { if (!viewer.isDestroyed()) viewer.close(); }

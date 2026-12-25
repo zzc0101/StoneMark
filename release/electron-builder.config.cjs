@@ -46,7 +46,14 @@ module.exports = {
   asar: false,
   npmRebuild: false,
   nodeGypRebuild: false,
-  publish: null,
+  publish: [
+    {
+      provider: 'github',
+      owner: process.env.STONEMARK_RELEASE_PUBLISH_OWNER || 'zzc0101',
+      repo: process.env.STONEMARK_RELEASE_PUBLISH_REPO || 'StoneMark',
+      releaseType: 'release',
+    },
+  ],
   files: ['**/*', 'node_modules/**/*'],
   afterPack: path.join(root, 'release', 'mac-after-pack.cjs'),
   afterSign: path.join(root, 'release', 'mac-after-sign.cjs'),
@@ -75,6 +82,7 @@ module.exports = {
       { target: 'dmg', arch: macArchs },
       { target: 'zip', arch: macArchs },
     ],
+    artifactName: 'StoneMark-${version}-${arch}.${ext}',
     icon: path.join(root, 'assets', 'branding', 'stonemark-icon.png'),
     category: 'public.app-category.developer-tools',
     // Electron 44 及之后版本要求 macOS 13；随包 Node 原型运行时另需 13.5。

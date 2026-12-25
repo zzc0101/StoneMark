@@ -30,7 +30,18 @@ module.exports = async context => {
     if (metadata.nodeSha256 !== await sha256(binary)) throw new Error(`Mac 签名流程改动了 Node 二进制但元数据未同步：${binary}`);
   }
   const identity = process.env.STONEMARK_MAC_SIGN_IDENTITY || '';
-  if (identity && identity !== '-') {
+  const hasFormalIdentity = Boolean(identity && identity !== '-');
+  const hasApiNotary = Boolean(process.env.APPLE_API_KEY && process.env.APPLE_API_KEY_ID && process.env.APPLE_API_ISSUER);
+  const hasAppleIdNotary = Boolean(process.env.APPLE_ID && process.env.APPLE_APP_SPECIFIC_PASSWORD && process.env.APPLE_TEAM_ID);
+  const hasKeychainNotary = Boolean(process.env.APPLE_KEYCHAIN && process.env.APPLE_KEYCHAIN_PROFILE);
+  const expectedAutoUpdateCapable = Boolean(hasFormalIdentity && (hasApiNotary || hasAppleIdNotary || hasKeychainNotary));
+  const capabilitiesPath = path.join(context.appOutDir, 'StoneMark.app', 'Contents', 'Resources', 'app', 'release-capabilities.json');
+  const capabilities = JSON.parse(await readFile(capabilitiesPath, 'utf8'));
+  if (capabilities.format !== 'stonemark-release-capabilities' || capabilities.version !== 1
+    || capabilities.macAutoUpdateCapable !== expectedAutoUpdateCapable) {
+    throw new Error(`Mac 应用更新能力标记与签名公证配置不符：${capabilitiesPath}`);
+  }
+  if (hasFormalIdentity) {
     const appPath = path.join(context.appOutDir, 'StoneMark.app');
     const result = spawnSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', appPath], {
       encoding: 'utf8', windowsHide: true, shell: false,
