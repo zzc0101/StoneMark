@@ -3,7 +3,8 @@
 .c-ui .c-export-tabs{display:inline-flex;align-items:center;gap:3px;padding:3px;border:1px solid var(--line);border-radius:9px;background:var(--paper-2);margin-bottom:16px}
 .c-ui .c-export-tabs .c-btn{border:0;background:transparent;color:var(--ink-2);height:28px;padding:0 13px;box-shadow:none}
 .c-ui .c-export-tabs .c-btn.c-on{background:var(--card);color:var(--ink);font-weight:600;box-shadow:var(--shadow-sm)}
-.c-ui .c-export-layout{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(260px,.75fr);gap:16px;max-width:1120px;align-items:start}
+.c-ui .c-export-layout{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(280px,.75fr);gap:18px;width:100%;max-width:var(--container-export, 1360px);margin:0 auto;align-items:start}
+.c-ui .c-export-layout.c-export-layout-single,.c-ui .c-export-layout:has(> :only-child){grid-template-columns:minmax(0,1fr);max-width:min(760px, var(--container-form, 1080px))}
 .c-ui .c-export-card{padding:20px 22px;max-width:none}
 .c-ui .c-export-card h2{font-size:14px;margin:0 0 6px}
 .c-ui .c-export-card label{display:block;font-size:12px;color:var(--ink-2);margin:12px 0 5px;font-weight:500}

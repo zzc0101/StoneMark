@@ -490,7 +490,7 @@ export async function mountExport(root, params = {}, ctx = {}) {
     content.append(tabs);
 
     if (globalTab === 'import') {
-      content.append(h('div', { class: 'c-export-layout' }, [buildImportCard()]));
+      content.append(h('div', { class: 'c-export-layout c-export-layout-single' }, [buildImportCard()]));
       return;
     }
 

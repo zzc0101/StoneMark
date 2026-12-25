@@ -854,3 +854,81 @@ test('首页自定义起止日期浮层：非法校验、就地清错不重建�
     restore();
   }
 });
+
+test('宽屏响应式容器体系与图表防变形契约：三级容器 Token、1680px 居中、首行 5:7 拆分与 SVG/热力图比例约束', async () => {
+  const appCss = readFileSync('src/desktop/styles/app.css', 'utf8');
+
+  // 1. :root 全站三级容器 Token
+  assert.match(appCss, /:root\{[\s\S]*--container-dashboard:\s*1680px;[\s\S]*--container-export:\s*1360px;[\s\S]*--container-form:\s*1080px;/u);
+
+  // 2. 首页页头、主栈、加载骨架统一 1680px 水平居中并启用 home-stack 容器查询
+  assert.match(appCss, /\.c-ui \.c-home-head-main\{[^}]*width:100%;max-width:var\(--container-dashboard\);margin:0 auto/u);
+  assert.match(appCss, /\.c-ui \.c-home-stack\{[^}]*width:100%;max-width:var\(--container-dashboard\);margin:0 auto;[^}]*container-type:inline-size;container-name:home-stack/u);
+  assert.match(appCss, /\.c-ui \.c-home-loading\{[^}]*width:100%;max-width:var\(--container-dashboard\);margin:0 auto/u);
+
+  // 3. 容器查询宽屏首行 5:7 非对称栅格与 SVG/热力图防变形约束
+  assert.match(appCss, /@container home-stack \(min-width:1280px\)\{[\s\S]*\.c-ui \.c-home-charts-grid\.c-home-charts-primary\{grid-template-columns:minmax\(360px,5fr\) minmax\(0,7fr\)\}/u);
+  assert.match(appCss, /\.c-ui \.c-home-trend-svg\{[^}]*max-height:236px/u);
+  assert.match(appCss, /\.c-ui \.c-home-hist-svg\{[^}]*max-height:176px/u);
+  assert.match(appCss, /\.c-ui \.c-home-heat-grid\{[^}]*max-width:336px;margin:0 auto/u);
+
+  // 4. 运行时 DOM 结构与 SVG viewBox 基准校验
+  const env = createDomEnv();
+  const restore = installGlobals(env);
+  try {
+    const sample = makeSampleOverview();
+    env.win.stonemarkDesktop = {
+      getGlobalOverview: async () => sample,
+      listProjects: async () => sample.projects,
+      getServiceStatus: async () => ({ ready: true, platform: 'win32' }),
+    };
+    env.win.stonemarkViewBridge = { snapshot: () => ({}) };
+
+    const homeMod = await import(pathToFileURL(path.resolve('src/desktop/views/home.js')).href);
+    const i18nMod = await import(pathToFileURL(path.resolve('src/desktop/ui/i18n.js')).href);
+    i18nMod.setLocale('zh-CN', { persist: false, syncIpc: false });
+
+    const root = new MiniNode('section');
+    env.body.append(root);
+    const cleanups: Array<() => void> = [];
+    await homeMod.mountHome(root, {}, {
+      isCurrent: () => true,
+      signal: { aborted: false },
+      cleanup: (fn: () => void) => cleanups.push(fn),
+    });
+    await tick();
+
+    // 首行与次行图表拆分容器
+    const primaryGrid = root.querySelector('.c-home-charts-primary');
+    const secondaryGrid = root.querySelector('.c-home-charts-secondary');
+    assert.ok(primaryGrid && primaryGrid.classList.contains('c-home-charts-grid'), '首行图表应使用 .c-home-charts-grid.c-home-charts-primary');
+    assert.ok(secondaryGrid && secondaryGrid.classList.contains('c-home-charts-grid'), '次行图表应使用 .c-home-charts-grid.c-home-charts-secondary');
+    assert.ok(primaryGrid!.querySelector('[data-chart="status-donut"]'));
+    assert.ok(primaryGrid!.querySelector('[data-chart="trend"]'));
+    assert.ok(secondaryGrid!.querySelector('[data-chart="project-progress"]'));
+    assert.ok(secondaryGrid!.querySelector('[data-chart="flow-health"]'));
+
+    // 趋势图与直方图基准 viewBox 与专用类名
+    const trendSvg = root.querySelector('[data-chart="trend"]')!.querySelector('svg')!;
+    assert.equal(trendSvg.getAttribute('viewBox'), '0 0 600 176');
+    assert.ok(trendSvg.classList.contains('c-home-trend-svg'));
+    assert.equal(trendSvg.getAttribute('preserveAspectRatio'), 'xMidYMid meet');
+
+    const histSvg = root.querySelector('[data-chart="histogram"]')!.querySelector('svg')!;
+    assert.equal(histSvg.getAttribute('viewBox'), '0 0 360 138');
+    assert.ok(histSvg.classList.contains('c-home-hist-svg'));
+    assert.equal(histSvg.getAttribute('preserveAspectRatio'), 'xMidYMid meet');
+
+    // Hero 宽屏指标摘要区
+    const heroStats = root.querySelector('[data-home-hero-stats]');
+    assert.ok(heroStats, 'Hero 卡片应包含宽屏摘要指标带 .c-home-hero-stats');
+    assert.equal(heroStats!.querySelectorAll('.c-home-hero-stat').length, 3);
+    assert.match(heroStats!.textContent, /40/u);
+    assert.match(heroStats!.textContent, /8\/10/u);
+    assert.match(heroStats!.textContent, /5 天/u);
+
+    for (const fn of cleanups) fn();
+  } finally {
+    restore();
+  }
+});

@@ -3,6 +3,8 @@
 .c-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .c-toolbar2{display:flex;gap:8px;margin-bottom:14px}
 .c-project-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+@media(min-width:1680px){.c-project-grid{grid-template-columns:repeat(4,minmax(0,1fr))}}
+@media(min-width:2200px){.c-project-grid{grid-template-columns:repeat(5,minmax(0,1fr))}}
 .c-project-card{min-height:164px;padding:16px 18px;display:flex;flex-direction:column;gap:12px;transition:border-color var(--dur) var(--ease),box-shadow var(--dur) var(--ease),transform var(--dur) var(--ease)}
 .c-project-card:hover{border-color:var(--accent-border);box-shadow:var(--shadow-md),var(--card-top-highlight);transform:translateY(-2px)}
 .c-ui .c-project-cover-card{min-height:0;padding:0;gap:0;overflow:hidden;cursor:pointer}

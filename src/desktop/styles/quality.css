@@ -86,7 +86,6 @@
 .c-ui .c-settings-card-head { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:10px; }
 .c-ui .c-settings-card-head h2 { margin:0; }
 .c-ui .c-settings-subhead { font-size:13px; font-weight:600; margin:16px 0 8px; color:var(--ink); }
-.c-ui .c-settings-layout { display:grid; grid-template-columns:190px minmax(0,1fr); gap:20px; max-width:1120px; padding:18px 26px 30px; }
 .c-ui .c-settings-tabs { display:flex; flex-direction:column; gap:4px; }
 .c-ui .c-settings-tab { width:100%; text-align:left; border:1px solid transparent; border-radius:8px; background:transparent; color:var(--ink-2); padding:8px 11px; cursor:pointer; transition:background var(--dur) var(--ease),color var(--dur) var(--ease),box-shadow var(--dur) var(--ease); }
 .c-ui .c-settings-tab:hover { background:var(--hover-row); color:var(--ink); }
@@ -129,7 +128,6 @@
 .c-ui .c-problem-tab.c-open { border-color:var(--accent); background:var(--accent-soft); color:var(--accent-ink); font-weight:600; box-shadow:0 6px 18px -8px rgba(37,99,235,.42); }
 @media (max-width:1280px) {
   .c-ui .c-workbench-view { overflow-x:hidden; }
-  .c-ui .c-settings-layout { grid-template-columns:170px minmax(0,1fr); }
 }
 .c-ui .c-issues .c-board { grid-template-columns:repeat(4,minmax(0,1fr)); }
 @media (max-width:1280px) { .c-ui .c-issues { overflow-x:hidden; } .c-ui .c-issues .c-board { grid-template-columns:repeat(2,minmax(0,1fr)); } .c-ui .c-issues .c-qd { width:100vw; max-width:none; } }
@@ -146,7 +144,6 @@
   .c-ui .c-atelier-grid { grid-template-columns:1fr; }
 }
 @media (max-width:800px) {
-  .c-ui .c-settings-layout { grid-template-columns:1fr; padding:16px 14px 24px; }
   .c-ui .c-settings-tabs { flex-direction:row; overflow:auto; }
   .c-ui .c-settings-tab { width:auto; white-space:nowrap; }
   .c-ui .c-home-head { padding:14px 14px 12px; }

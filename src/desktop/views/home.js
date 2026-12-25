@@ -719,15 +719,15 @@ function shouldShowTrendXLabel(index, count) {
   return index % labelStep === 0 && (count - 1 - index) >= Math.ceil(labelStep * 0.6);
 }
 
-function renderTrendChart(trendSeries, currentRange, customRange, locale, tooltip, height = 166, seriesOpts = {}) {
+function renderTrendChart(trendSeries, currentRange, customRange, locale, tooltip, height = 176, seriesOpts = {}) {
   const en = isEnglish(locale);
   const showCreated = seriesOpts.showCreated !== false;
   const showPassed = seriesOpts.showPassed !== false;
   const series = Array.isArray(trendSeries) ? trendSeries : [];
   const count = series.length;
-  const w = 440;
+  const w = 600;
   const hgt = height;
-  const padL = 30;
+  const padL = 32;
   const padR = 14;
   const padT = 14;
   const padB = 26;
@@ -738,18 +738,19 @@ function renderTrendChart(trendSeries, currentRange, customRange, locale, toolti
   const maxVal = niceUpperBound(maxRaw);
   const step = count ? plotW / count : plotW;
   const barW = count <= 14
-    ? Math.min(18, Math.max(6, step * 0.44))
+    ? Math.min(22, Math.max(6, step * 0.42))
     : count <= 35
-      ? Math.min(11, Math.max(3.5, step * 0.56))
-      : Math.min(8, Math.max(1.6, step * 0.64));
+      ? Math.min(12, Math.max(3.5, step * 0.56))
+      : Math.min(8, Math.max(1.8, step * 0.64));
   const barRadius = count <= 14 ? '4' : count <= 35 ? '2.5' : '1.2';
   const dotRadius = count <= 14 ? '3.2' : count <= 35 ? '2.3' : '2';
   const gradId = `c-home-area-grad-${++gradientSeed}`;
   const ariaLabel = formatTrendChartTitle(currentRange, customRange, locale);
 
   const svg = svgEl('svg', {
-    class: 'c-home-svg-fluid',
+    class: 'c-home-svg-fluid c-home-trend-svg',
     viewBox: `0 0 ${w} ${hgt}`,
+    preserveAspectRatio: 'xMidYMid meet',
     role: 'img',
     'data-range': String(currentRange),
     'data-range-days': String(count),
@@ -877,20 +878,21 @@ function renderHistogramChart(closeHistogram, locale, tooltip) {
   const totalClosed = items.reduce((sum, item) => sum + toNonNegInt(item.count), 0);
 
   const maxCount = items.reduce((acc, item) => Math.max(acc, toNonNegInt(item.count)), 1);
-  const w = 296;
+  const w = 360;
   const hgt = 138;
-  const padL = 8;
-  const padR = 8;
+  const padL = 10;
+  const padR = 10;
   const padT = 20;
   const padB = 26;
   const plotW = w - padL - padR;
   const plotH = hgt - padT - padB;
   const step = plotW / items.length;
-  const bw = step * 0.56;
+  const bw = Math.min(42, step * 0.52);
 
   const svg = svgEl('svg', {
-    class: 'c-home-svg-fluid',
+    class: 'c-home-svg-fluid c-home-hist-svg',
     viewBox: `0 0 ${w} ${hgt}`,
+    preserveAspectRatio: 'xMidYMid meet',
     role: 'img',
     'aria-label': en ? 'Close time histogram' : '闭环耗时分布直方图',
   });
@@ -1710,6 +1712,21 @@ export async function mountHome(root, _params = {}, ctx = {}) {
       ])
       : null;
 
+    const heroStats = h('div', { class: 'c-home-hero-stats', dataset: { homeHeroStats: '' } }, [
+      h('div', { class: 'c-home-hero-stat' }, [
+        h('span', { class: 'c-home-hero-stat-label', text: en ? 'Total Issues' : '累计问题' }),
+        h('strong', { class: 'c-home-hero-stat-val', text: String(s.issuesTotal) }),
+      ]),
+      h('div', { class: 'c-home-hero-stat' }, [
+        h('span', { class: 'c-home-hero-stat-label', text: en ? 'Flows Passed' : '流程通过' }),
+        h('strong', { class: 'c-home-hero-stat-val', text: `${s.flowsPass}/${s.flowsTotal}` }),
+      ]),
+      h('div', { class: 'c-home-hero-stat' }, [
+        h('span', { class: 'c-home-hero-stat-label', text: en ? 'Active Streak' : '连续活跃' }),
+        h('strong', { class: 'c-home-hero-stat-val', text: en ? `${streak}d` : `${streak} 天` }),
+      ]),
+    ]);
+
     const heroBanner = h('section', { class: 'c-card c-home-hero c-home-hero-compact', dataset: { homeInsightsHero: '' } }, [
       h('div', { class: 'c-home-hero-left' }, [
         renderDonutChart(s, locale, tooltip, 96),
@@ -1722,7 +1739,10 @@ export async function mountHome(root, _params = {}, ctx = {}) {
           heroMetaText ? h('p', { class: 'c-muted c-tabular-nums', text: heroMetaText }) : null,
         ]),
       ]),
-      heroActions,
+      h('div', { class: 'c-home-hero-right' }, [
+        heroStats,
+        heroActions,
+      ]),
     ]);
 
     // 图 1：状态分布环形图（单行标题 + ⓘ 悬停口径 + 可点图例）
@@ -1796,7 +1816,7 @@ export async function mountHome(root, _params = {}, ctx = {}) {
           ]),
         ]),
       ]),
-      renderTrendChart(trendSlice, currentRange, customRange, locale, tooltip, 174, {
+      renderTrendChart(trendSlice, currentRange, customRange, locale, tooltip, 176, {
         showCreated: trendShowCreated,
         showPassed: trendShowPassed,
       }),
@@ -1938,9 +1958,12 @@ export async function mountHome(root, _params = {}, ctx = {}) {
       ]),
     ]);
 
-    const coreChartsGrid = h('div', { class: 'c-home-charts-grid' }, [
+    const primaryChartsGrid = h('div', { class: 'c-home-charts-grid c-home-charts-primary' }, [
       donutCard,
       trendPanel,
+    ]);
+
+    const secondaryChartsGrid = h('div', { class: 'c-home-charts-grid c-home-charts-secondary' }, [
       progressCard,
       flowPriorityCard,
     ]);
@@ -2093,7 +2116,8 @@ export async function mountHome(root, _params = {}, ctx = {}) {
       overviewError && hasProjects ? renderOverviewWarningBanner(locale) : null,
       heroBanner,
       kpiGrid,
-      coreChartsGrid,
+      primaryChartsGrid,
+      secondaryChartsGrid,
       midRow,
       reviewQueueCard,
       quickBar,
