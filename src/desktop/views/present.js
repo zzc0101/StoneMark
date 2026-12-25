@@ -1,8 +1,8 @@
 import { h, button } from '../ui/components.js';
 import { iconEl } from '../ui/icons.js';
 import { navigate } from '../ui/router.js';
-import { moduleLabel, pageLabel, scenarioCatalog, scenarioLabel, scenarioValue } from '../ui/labels.js';
-import { getLocale, isEnglish } from '../ui/i18n.js';
+import { moduleLabel, pageLabel, scenarioValue } from '../ui/labels.js';
+import { getLocale } from '../ui/i18n.js';
 
 function resolveCurrentTheme() {
   const fromApi = window.stonemarkTheme?.get?.();
@@ -21,35 +21,12 @@ function buildOverlayPayload(snapshot, locale) {
     moduleName: page.moduleId ? (moduleMap.get(page.moduleId) || '') : '',
   }));
 
-  const rawScenarios = scenarioCatalog(snapshot.index).length
-    ? scenarioCatalog(snapshot.index)
-    : scenarioCatalog(snapshot.index?.project);
-  const defaultScenarioText = isEnglish(locale) ? 'Default Scenario' : '默认场景';
-  const scenarios = rawScenarios.length > 0
-    ? [
-      { id: '', name: defaultScenarioText, entryPageId: snapshot.index?.project?.entryPageId || '' },
-      ...rawScenarios.map((item) => ({
-        id: String(item.scenarioId ?? item.id ?? ''),
-        name: String(item.name || item.scenarioId || item.id || defaultScenarioText),
-        entryPageId: item.entryPageId || '',
-      })).filter((item) => item.id),
-    ]
-    : [];
-
-  const currentScenarioId = scenarioValue(snapshot.preview) || '';
-  const currentScenarioName = currentScenarioId
-    ? scenarioLabel(snapshot.preview, snapshot.index, locale)
-    : defaultScenarioText;
-
   return {
     visible: Boolean(snapshot.preview && presentPages.length > 0),
     theme: resolveCurrentTheme(),
     locale,
     pages,
     currentPageId: snapshot.preview?.pageId || '',
-    scenarios,
-    currentScenarioId,
-    currentScenarioName,
   };
 }
 
@@ -175,38 +152,6 @@ export async function mountPresent(root, params, ctx) {
     }
   };
 
-  const openScenario = (scenarioId) => {
-    const snapshot = window.stonemarkViewBridge?.snapshot?.() || {};
-    const targetScenario = scenarioId || null;
-    if (!snapshot.preview?.revisionId) return;
-    const rawScenarios = scenarioCatalog(snapshot.index).length
-      ? scenarioCatalog(snapshot.index)
-      : scenarioCatalog(snapshot.index?.project);
-    const matchedScenario = targetScenario
-      ? rawScenarios.find((item) => (item.scenarioId ?? item.id) === targetScenario)
-      : null;
-    const targetPageId = matchedScenario?.entryPageId
-      || snapshot.preview.pageId
-      || snapshot.index?.project?.entryPageId
-      || currentPages[0]?.pageId;
-    if (snapshot.workspaceId && targetPageId) {
-      void window.stonemarkDesktop?.openPage?.(
-        snapshot.workspaceId,
-        snapshot.preview.revisionId,
-        targetScenario,
-        targetPageId,
-      );
-    } else if (snapshot.workspaceId && typeof window.stonemarkDesktop?.openRevision === 'function') {
-      void window.stonemarkDesktop.openRevision(
-        snapshot.workspaceId,
-        snapshot.preview.revisionId,
-        targetScenario,
-        false,
-        targetPageId,
-      );
-    }
-  };
-
   const move = (delta) => {
     const snapshot = window.stonemarkViewBridge?.snapshot?.() || {};
     const list = snapshot.index?.pages?.filter((item) => item.status === 'present') || [];
@@ -227,16 +172,6 @@ export async function mountPresent(root, params, ctx) {
       return;
     }
     if (editing || event.metaKey || event.ctrlKey || event.altKey) return;
-    const lower = String(event.key || '').toLowerCase();
-    if (lower === 'h') {
-      event.preventDefault();
-      if (useNativeOverlay) {
-        void window.stonemarkDesktop?.togglePresentOverlayHidden?.();
-      } else if (fallbackChrome) {
-        fallbackChrome.classList.toggle('c-hide');
-      }
-      return;
-    }
     if (event.key === 'ArrowLeft' || event.key === 'PageUp') {
       event.preventDefault();
       move(-1);
@@ -258,7 +193,6 @@ export async function mountPresent(root, params, ctx) {
 
   const unsubscribeSignal = window.stonemarkDesktop?.onProductPreviewSignal?.((signal) => {
     if (!ctx.isCurrent?.() || signal?.type !== 'present-key') return;
-    if (signal.direction === 'toggle-hidden' || signal.code === 'KeyH') return;
     if (signal.direction === 'prev' || signal.key === 'ArrowLeft' || signal.key === 'PageUp' || (signal.shiftKey && (signal.key === 'Space' || signal.key === ' '))) {
       move(-1);
     } else if (signal.direction === 'next' || signal.key === 'ArrowRight' || signal.key === 'PageDown' || signal.key === 'Space' || signal.key === ' ') {
@@ -271,7 +205,6 @@ export async function mountPresent(root, params, ctx) {
     if (action.type === 'prev') move(-1);
     else if (action.type === 'next') move(1);
     else if (action.type === 'open-page') openPageById(action.pageId);
-    else if (action.type === 'select-scenario') openScenario(action.scenarioId);
     else if (action.type === 'annotate') navigate('/workbench/annotate');
     else if (action.type === 'exit') navigate('/workbench');
     else if (action.type === 'display-mode-changed') {

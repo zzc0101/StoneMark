@@ -1,7 +1,6 @@
 import { iconEl } from '../ui/icons.js';
 
 const AUTO_COLLAPSE_DELAY_MS = 2000;
-const SVG_NS = 'http://www.w3.org/2000/svg';
 
 const COPY = Object.freeze({
   'zh-CN': {
@@ -9,7 +8,6 @@ const COPY = Object.freeze({
     nextPage: '下一页 (→ / 空格)',
     openDirectory: '页面目录',
     expandControls: '展开演示控制栏',
-    wakeControls: '唤出演示控制栏 (H)',
     pagesTitle: '页面目录',
     searchPlaceholder: '搜索页面名称、模块或路径…',
     searchAria: '搜索演示页面',
@@ -18,13 +16,9 @@ const COPY = Object.freeze({
     noPages: '暂无可演示页面',
     otherPages: '其他页面',
     directoryHint: '↑↓ 选择 · ↵ 跳转 · Esc 关闭',
-    scenarioTitle: '切换演示场景',
-    switchScenario: '切换演示场景',
-    defaultScenario: '默认场景',
     switchToFill: '铺满视口展示',
     switchToDevice: '按设备尺寸展示',
     annotatePage: '标注当前页',
-    hideBar: '隐藏悬浮条 (H)',
     exitPresent: '退出演示',
     exitPresentTip: '退出演示 (Esc)',
     close: '关闭',
@@ -34,7 +28,6 @@ const COPY = Object.freeze({
     nextPage: 'Next Page (→ / Space)',
     openDirectory: 'Page Directory',
     expandControls: 'Expand presentation controls',
-    wakeControls: 'Show presentation controls (H)',
     pagesTitle: 'Pages',
     searchPlaceholder: 'Search page, module, or path…',
     searchAria: 'Search presentation pages',
@@ -43,45 +36,14 @@ const COPY = Object.freeze({
     noPages: 'No pages available',
     otherPages: 'Other Pages',
     directoryHint: '↑↓ Select · ↵ Jump · Esc Close',
-    scenarioTitle: 'Switch Scenario',
-    switchScenario: 'Switch Scenario',
-    defaultScenario: 'Default Scenario',
     switchToFill: 'Fill Viewport',
     switchToDevice: 'Device Size',
     annotatePage: 'Annotate Page',
-    hideBar: 'Hide Bar (H)',
     exitPresent: 'Exit',
     exitPresentTip: 'Exit Presentation (Esc)',
     close: 'Close',
   },
 });
-
-function createEyeOffIcon(doc) {
-  const create = (tag) => (typeof doc?.createElementNS === 'function' ? doc.createElementNS(SVG_NS, tag) : doc.createElement(tag));
-  const svg = create('svg');
-  svg.setAttribute('class', 'c-svg-icon');
-  svg.setAttribute('data-icon', 'eye-off');
-  svg.setAttribute('width', '15');
-  svg.setAttribute('height', '15');
-  svg.setAttribute('viewBox', '0 0 16 16');
-  svg.setAttribute('fill', 'none');
-  svg.setAttribute('stroke', 'currentColor');
-  svg.setAttribute('stroke-width', '1.5');
-  svg.setAttribute('stroke-linecap', 'round');
-  svg.setAttribute('stroke-linejoin', 'round');
-  svg.setAttribute('aria-hidden', 'true');
-  for (const d of [
-    'M2.2 2.2 13.8 13.8',
-    'M6.6 6.7a1.9 1.9 0 0 0 2.7 2.7',
-    'M5.2 4.3A6.8 6.8 0 0 1 8 3.8c3.9 0 6.2 4.2 6.2 4.2a10.4 10.4 0 0 1-1.9 2.4',
-    'M9.9 11.9A6.6 6.6 0 0 1 8 12.2C4.1 12.2 1.8 8 1.8 8a10.7 10.7 0 0 1 2.2-2.6',
-  ]) {
-    const path = create('path');
-    path.setAttribute('d', d);
-    svg.append(path);
-  }
-  return svg;
-}
 
 function el(doc, tag, attrs = {}, children = []) {
   const node = doc.createElement(tag);
@@ -114,15 +76,11 @@ function el(doc, tag, attrs = {}, children = []) {
 function normalizeState(raw) {
   const input = raw && typeof raw === 'object' ? raw : {};
   const pages = Array.isArray(input.pages) ? input.pages : [];
-  const scenarios = Array.isArray(input.scenarios) ? input.scenarios : [];
   return {
     theme: input.theme === 'dark' ? 'dark' : 'light',
     locale: input.locale === 'en-US' ? 'en-US' : 'zh-CN',
     pages,
     currentPageId: typeof input.currentPageId === 'string' ? input.currentPageId : '',
-    scenarios,
-    currentScenarioId: typeof input.currentScenarioId === 'string' ? input.currentScenarioId : '',
-    currentScenarioName: typeof input.currentScenarioName === 'string' ? input.currentScenarioName : '',
     displayMode: input.displayMode === 'device' ? 'device' : 'fill',
     canToggleDisplayMode: Boolean(input.canToggleDisplayMode),
   };
@@ -180,14 +138,33 @@ export function createPresentOverlayController(root, bridge, options = {}) {
   const collapseDelayMs = Number(options.collapseDelayMs) > 0 ? Number(options.collapseDelayMs) : AUTO_COLLAPSE_DELAY_MS;
 
   let state = normalizeState(options.initialState);
-  let mode = 'collapsed'; // 'hidden' | 'collapsed' | 'expanded' | 'directory' | 'scenarios'
+  let mode = 'collapsed'; // 'collapsed' | 'expanded' | 'directory'
   let hovering = false;
   let searchQuery = '';
   let activeResultIndex = 0;
   let collapseTimer = null;
+  let layoutRafId = null;
   let lastLayoutKey = '';
+  let lastStateSignature = '';
+  let lastEnterPos = null;
+  let lastExpandLayoutAt = 0;
+  let lastResizeAt = 0;
+  let lastCollapseResizeAt = 0;
+  let shouldAnimateDockIn = false;
   let flatFilteredPages = [];
   let disposed = false;
+
+  const isDockMode = (m) => m === 'expanded' || m === 'directory';
+
+  const serializeStateSignature = (s) => JSON.stringify([
+    s.theme,
+    s.locale,
+    s.currentPageId,
+    s.displayMode,
+    s.canToggleDisplayMode,
+    s.pages.map((p) => [p.pageId, p.name, p.path, p.moduleName]),
+  ]);
+  lastStateSignature = serializeStateSignature(state);
 
   const t = (key) => (COPY[state.locale] || COPY['zh-CN'])[key] || COPY['zh-CN'][key] || key;
 
@@ -227,51 +204,63 @@ export function createPresentOverlayController(root, bridge, options = {}) {
     return `${currentNum} / ${total}`;
   };
 
-  const hasMultiScenarios = () => state.scenarios.length > 1;
+  const measureNaturalWidth = (node) => {
+    if (!node) return 0;
+    const scrollW = typeof node.scrollWidth === 'number' && Number.isFinite(node.scrollWidth) ? node.scrollWidth : 0;
+    const offsetW = typeof node.offsetWidth === 'number' && Number.isFinite(node.offsetWidth) ? node.offsetWidth : 0;
+    const rectW = typeof node.getBoundingClientRect === 'function' ? node.getBoundingClientRect().width : 0;
+    // scrollWidth 不含左右 1px 边框，且不受入场动画和旧视口收窄影响
+    const contentBoxW = scrollW > 0 ? scrollW + 2 : 0;
+    return Math.ceil(Math.max(contentBoxW, offsetW, rectW));
+  };
 
   const estimateOverlaySize = () => {
     const ratioLen = pageRatioText().length;
-    if (mode === 'hidden') {
-      return { width: 168, height: 10 };
-    }
     if (mode === 'collapsed') {
-      const pillEl = root.querySelector('.po-pill');
-      const rectW = pillEl && typeof pillEl.getBoundingClientRect === 'function' ? pillEl.getBoundingClientRect().width : 0;
-      const estimatedW = rectW > 10 ? Math.ceil(rectW) + 28 : Math.max(108, 66 + ratioLen * 8);
+      const pillW = measureNaturalWidth(root.querySelector('.po-pill'));
+      const estimatedW = pillW > 10 ? pillW + 36 : Math.max(108, 72 + ratioLen * 8);
       return { width: estimatedW, height: 56 };
     }
-    const dockEl = root.querySelector('.po-dock');
-    const dockRectW = dockEl && typeof dockEl.getBoundingClientRect === 'function' ? dockEl.getBoundingClientRect().width : 0;
-    const baseDockW = dockRectW > 40
-      ? Math.ceil(dockRectW) + 36
-      : 280
-        + ratioLen * 7
-        + (hasMultiScenarios() ? 124 : 0)
-        + (state.canToggleDisplayMode ? 36 : 0)
-        + (state.locale === 'en-US' ? 8 : 16);
+    const dockW = measureNaturalWidth(root.querySelector('.po-dock'));
+    const fallbackDockW = 264
+      + ratioLen * 8
+      + (state.canToggleDisplayMode ? 36 : 0)
+      + (state.locale === 'en-US' ? 8 : 20);
+    // 左右预留足够边距以完整承载 .po-stage padding 与阴影，避免按钮及边缘阴影被裁切
+    const baseDockW = dockW > 40 ? dockW + 44 : fallbackDockW + 44;
 
     if (mode === 'expanded') {
-      return { width: Math.max(260, baseDockW), height: 102 };
-    }
-    if (mode === 'scenarios') {
-      const itemCount = Math.max(1, state.scenarios.length);
-      const listH = Math.min(220, itemCount * 38 + 16);
-      return { width: Math.max(320, baseDockW), height: Math.min(360, 128 + listH) };
+      return { width: Math.max(280, baseDockW), height: 104 };
     }
     // directory
     const visibleCount = Math.max(1, flatFilteredPages.length);
     const groupBonus = state.pages.some((p) => p.moduleName) ? 44 : 0;
     const listH = Math.min(288, visibleCount * 42 + groupBonus + 16);
-    return { width: Math.max(400, baseDockW), height: Math.min(480, 178 + listH) };
+    return { width: Math.max(420, baseDockW), height: Math.min(480, 178 + listH) };
   };
 
-  const reportLayout = (force = false) => {
+  const cancelScheduledLayoutSync = () => {
+    if (layoutRafId !== null && typeof win?.cancelAnimationFrame === 'function') {
+      win.cancelAnimationFrame(layoutRafId);
+    }
+    layoutRafId = null;
+  };
+
+  const reportLayout = (force = false, scheduleRefine = false) => {
     if (disposed) return;
     const { width, height } = estimateOverlaySize();
     const key = `${mode}:${width}:${height}`;
-    if (!force && key === lastLayoutKey) return;
-    lastLayoutKey = key;
-    bridge?.setLayout?.({ mode, width, height });
+    if (force || key !== lastLayoutKey) {
+      lastLayoutKey = key;
+      bridge?.setLayout?.({ mode, width, height });
+    }
+    if (scheduleRefine && typeof win?.requestAnimationFrame === 'function') {
+      cancelScheduledLayoutSync();
+      layoutRafId = win.requestAnimationFrame(() => {
+        layoutRafId = null;
+        if (!disposed) reportLayout(false, false);
+      });
+    }
   };
 
   const dispatchAction = (action) => {
@@ -279,7 +268,8 @@ export function createPresentOverlayController(root, bridge, options = {}) {
   };
 
   const setMode = (nextMode, opts = {}) => {
-    const changed = mode !== nextMode;
+    const prevMode = mode;
+    const changed = prevMode !== nextMode;
     mode = nextMode;
     if (mode !== 'expanded') clearCollapseTimer();
     if (mode !== 'directory') {
@@ -287,8 +277,13 @@ export function createPresentOverlayController(root, bridge, options = {}) {
       activeResultIndex = 0;
     }
     if (changed || opts.forceRender) {
+      shouldAnimateDockIn = changed && !isDockMode(prevMode) && isDockMode(mode);
+      if (shouldAnimateDockIn) {
+        lastExpandLayoutAt = Date.now();
+      }
       render();
-      reportLayout(true);
+      shouldAnimateDockIn = false;
+      reportLayout(true, true);
     }
     if (mode === 'directory' && opts.focusSearch !== false) {
       const input = root.querySelector('.po-search-input');
@@ -304,11 +299,6 @@ export function createPresentOverlayController(root, bridge, options = {}) {
   const selectPage = (pageId) => {
     if (!pageId) return;
     dispatchAction({ type: 'open-page', pageId });
-    setMode('expanded', { autoCollapse: true });
-  };
-
-  const selectScenario = (scenarioId) => {
-    dispatchAction({ type: 'select-scenario', scenarioId: scenarioId || '' });
     setMode('expanded', { autoCollapse: true });
   };
 
@@ -446,48 +436,6 @@ export function createPresentOverlayController(root, bridge, options = {}) {
     ]);
   };
 
-  const buildScenarioPopover = () => {
-    const closeBtn = el(doc, 'button', {
-      type: 'button',
-      class: 'po-btn po-pop-close',
-      'aria-label': t('close'),
-      onClick: () => setMode('expanded'),
-    }, [iconEl('close', { size: 13, doc })]);
-
-    const items = state.scenarios.map((scenario) => {
-      const id = String(scenario.id ?? '');
-      const isCurrent = id === state.currentScenarioId;
-      return el(doc, 'button', {
-        type: 'button',
-        class: `po-item${isCurrent ? ' po-current' : ''}`,
-        role: 'option',
-        'aria-selected': String(isCurrent),
-        dataset: { scenarioId: id },
-        onClick: () => selectScenario(id),
-      }, [
-        el(doc, 'span', { class: 'po-item-main' }, [
-          el(doc, 'span', { class: 'po-item-name', text: scenario.name || t('defaultScenario') }),
-        ]),
-        isCurrent ? iconEl('check', { className: 'po-item-check', size: 14, doc }) : null,
-      ]);
-    });
-
-    return el(doc, 'section', {
-      class: 'po-popover po-popover-scenarios',
-      role: 'dialog',
-      'aria-label': t('scenarioTitle'),
-      dataset: { presentScenarioMenu: '' },
-    }, [
-      el(doc, 'div', { class: 'po-pop-head' }, [
-        el(doc, 'div', { class: 'po-pop-head-row' }, [
-          el(doc, 'span', { class: 'po-pop-title', text: t('scenarioTitle') }),
-          closeBtn,
-        ]),
-      ]),
-      el(doc, 'div', { class: 'po-list', role: 'listbox', 'aria-label': t('scenarioTitle') }, items),
-    ]);
-  };
-
   const buildDock = () => {
     const total = state.pages.length;
     const currentIndex = state.pages.findIndex((item) => item.pageId === state.currentPageId);
@@ -527,29 +475,7 @@ export function createPresentOverlayController(root, bridge, options = {}) {
       onClick: () => dispatchAction({ type: 'next' }),
     }, [iconEl('chevron-right', { size: 15, doc })]);
 
-    const controls = [prevBtn, pagesBtn, nextBtn];
-
-    if (hasMultiScenarios()) {
-      const scenarioLabelText = state.currentScenarioName || t('defaultScenario');
-      controls.push(
-        el(doc, 'span', { class: 'po-sep', 'aria-hidden': 'true' }),
-        el(doc, 'button', {
-          type: 'button',
-          class: `po-btn po-btn-scenario${mode === 'scenarios' ? ' po-active' : ''}`,
-          'aria-label': t('switchScenario'),
-          'aria-expanded': String(mode === 'scenarios'),
-          'data-tip': t('switchScenario'),
-          dataset: { action: 'scenarios' },
-          onClick: () => setMode(mode === 'scenarios' ? 'expanded' : 'scenarios'),
-        }, [
-          iconEl('layers', { size: 14, doc }),
-          el(doc, 'span', { class: 'po-scenario-label', text: scenarioLabelText }),
-          iconEl('chevron-down', { className: 'po-caret', size: 11, doc }),
-        ]),
-      );
-    }
-
-    controls.push(el(doc, 'span', { class: 'po-sep', 'aria-hidden': 'true' }));
+    const controls = [prevBtn, pagesBtn, nextBtn, el(doc, 'span', { class: 'po-sep', 'aria-hidden': 'true' })];
 
     if (state.canToggleDisplayMode) {
       const isDevice = state.displayMode === 'device';
@@ -576,17 +502,6 @@ export function createPresentOverlayController(root, bridge, options = {}) {
       }, [iconEl('annotate', { size: 15, doc })]),
       el(doc, 'button', {
         type: 'button',
-        class: 'po-btn po-btn-icon',
-        'aria-label': t('hideBar'),
-        'data-tip': t('hideBar'),
-        dataset: { action: 'hide' },
-        onClick: () => {
-          hovering = false;
-          setMode('hidden');
-        },
-      }, [createEyeOffIcon(doc)]),
-      el(doc, 'button', {
-        type: 'button',
         class: 'po-btn po-btn-exit',
         'aria-label': t('exitPresentTip'),
         'data-tip': t('exitPresentTip'),
@@ -596,26 +511,63 @@ export function createPresentOverlayController(root, bridge, options = {}) {
     );
 
     return el(doc, 'nav', {
-      class: 'po-dock',
+      class: shouldAnimateDockIn ? 'po-dock po-dock-enter' : 'po-dock',
       role: 'toolbar',
       'aria-label': t('expandControls'),
       dataset: { presentDock: '' },
       onPointerenter: onSurfaceEnter,
       onMouseenter: onSurfaceEnter,
+      onPointermove: onDockPointerMove,
+      onMousemove: onDockPointerMove,
       onPointerleave: onSurfaceLeave,
       onMouseleave: onSurfaceLeave,
     }, controls);
   };
 
-  const onSurfaceEnter = () => {
+  const hasValidPoint = (event) => (
+    event
+    && typeof event.clientX === 'number'
+    && Number.isFinite(event.clientX)
+    && typeof event.clientY === 'number'
+    && Number.isFinite(event.clientY)
+  );
+
+  const isSyntheticResizeLeave = (event) => {
+    const now = Date.now();
+    // 窗口刚扩大时，Chromium 会用旧局部坐标对新 Dock 位置重新 hit-test，误发 pointerleave/mouseleave
+    if (now - lastResizeAt < 180) return true;
+    if (now - lastExpandLayoutAt < 350 && hasValidPoint(event) && lastEnterPos) {
+      const samePos = Math.abs(event.clientX - lastEnterPos.x) <= 1 && Math.abs(event.clientY - lastEnterPos.y) <= 1;
+      if (samePos) return true;
+    }
+    return false;
+  };
+
+  const onDockPointerMove = () => {
+    if (mode === 'expanded') {
+      hovering = true;
+      clearCollapseTimer();
+    }
+  };
+
+  const onSurfaceEnter = (event) => {
+    const now = Date.now();
+    // 防止自动收起缩小窗口瞬间，由 resize 重算 hit-test 误触发再次展开造成死循环
+    if (mode === 'collapsed' && now - lastCollapseResizeAt < 220) {
+      return;
+    }
+    if (hasValidPoint(event)) {
+      lastEnterPos = { x: event.clientX, y: event.clientY };
+    }
     hovering = true;
     clearCollapseTimer();
-    if (mode === 'collapsed' || mode === 'hidden') {
+    if (mode === 'collapsed') {
       setMode('expanded', { autoCollapse: false });
     }
   };
 
-  const onSurfaceLeave = () => {
+  const onSurfaceLeave = (event) => {
+    if (isSyntheticResizeLeave(event)) return;
     hovering = false;
     if (mode === 'expanded') {
       scheduleAutoCollapse(collapseDelayMs);
@@ -626,23 +578,6 @@ export function createPresentOverlayController(root, bridge, options = {}) {
     if (disposed) return;
     applyDocumentThemeAndLocale();
     root.dataset.mode = mode;
-
-    if (mode === 'hidden') {
-      const wakeBtn = el(doc, 'button', {
-        type: 'button',
-        class: 'po-wake-strip',
-        'aria-label': t('wakeControls'),
-        dataset: { presentWake: '' },
-        onPointerenter: onSurfaceEnter,
-        onMouseenter: onSurfaceEnter,
-        onClick: () => {
-          hovering = true;
-          setMode('expanded', { autoCollapse: false });
-        },
-      }, [el(doc, 'span', { class: 'po-wake-indicator', 'aria-hidden': 'true' })]);
-      root.replaceChildren(wakeBtn);
-      return;
-    }
 
     if (mode === 'collapsed') {
       const pillBtn = el(doc, 'button', {
@@ -666,21 +601,53 @@ export function createPresentOverlayController(root, bridge, options = {}) {
 
     const nodes = [];
     if (mode === 'directory') nodes.push(buildDirectoryPopover());
-    else if (mode === 'scenarios') nodes.push(buildScenarioPopover());
     nodes.push(buildDock());
     root.replaceChildren(...nodes);
   };
 
   const onRootMouseDown = (event) => {
-    if (event.target === root && (mode === 'directory' || mode === 'scenarios')) {
+    if (event.target === root && mode === 'directory') {
       setMode('expanded');
     }
   };
 
-  const onWindowBlur = () => {
+  const onRootPointerMove = (event) => {
+    if (mode !== 'expanded') return;
+    const now = Date.now();
+    if (now - lastResizeAt < 180 || now - lastExpandLayoutAt < 220) return;
+    if (event.target === root) {
+      if (hovering) {
+        hovering = false;
+        scheduleAutoCollapse(collapseDelayMs);
+      }
+    }
+  };
+
+  const onRootMouseLeave = () => {
+    if (Date.now() - lastResizeAt < 180) return;
     hovering = false;
-    if (mode === 'directory' || mode === 'scenarios' || mode === 'expanded') {
+    if (mode === 'expanded') {
+      scheduleAutoCollapse(collapseDelayMs);
+    }
+  };
+
+  const onWindowResize = () => {
+    const now = Date.now();
+    lastResizeAt = now;
+    if (mode === 'collapsed') {
+      lastCollapseResizeAt = now;
+    }
+  };
+
+  const onWindowBlur = () => {
+    if (mode === 'directory') {
+      hovering = false;
       setMode('collapsed');
+      return;
+    }
+    if (mode === 'expanded') {
+      hovering = false;
+      scheduleAutoCollapse(collapseDelayMs);
     }
   };
 
@@ -690,7 +657,7 @@ export function createPresentOverlayController(root, bridge, options = {}) {
 
     if (event.key === 'Escape') {
       event.preventDefault();
-      if (mode === 'directory' || mode === 'scenarios') {
+      if (mode === 'directory') {
         setMode('expanded');
       } else {
         dispatchAction({ type: 'exit' });
@@ -731,19 +698,6 @@ export function createPresentOverlayController(root, bridge, options = {}) {
 
     if (isInput || event.metaKey || event.ctrlKey || event.altKey) return;
 
-    const lower = String(event.key || '').toLowerCase();
-    if (lower === 'h') {
-      event.preventDefault();
-      if (mode === 'hidden') {
-        hovering = false;
-        setMode('expanded', { autoCollapse: true });
-      } else {
-        hovering = false;
-        setMode('hidden');
-      }
-      return;
-    }
-
     if (event.key === 'ArrowLeft' || event.key === 'PageUp') {
       event.preventDefault();
       dispatchAction({ type: 'prev' });
@@ -758,25 +712,20 @@ export function createPresentOverlayController(root, bridge, options = {}) {
   };
 
   const applyState = (nextRaw) => {
-    state = normalizeState(nextRaw);
-    if (mode === 'scenarios' && !hasMultiScenarios()) {
-      mode = 'expanded';
-    }
+    const nextState = normalizeState(nextRaw);
+    const nextSig = serializeStateSignature(nextState);
+    if (nextSig === lastStateSignature) return;
+    state = nextState;
+    lastStateSignature = nextSig;
+    shouldAnimateDockIn = false;
     render();
-    reportLayout(false);
+    reportLayout(false, true);
   };
 
   const handleCommand = (command) => {
     if (!command || typeof command !== 'object') return;
-    if (command.type === 'toggle-hidden') {
-      hovering = false;
-      if (mode === 'hidden') {
-        setMode('expanded', { autoCollapse: true });
-      } else {
-        setMode('hidden');
-      }
-    } else if (command.type === 'close-popover') {
-      if (mode === 'directory' || mode === 'scenarios') {
+    if (command.type === 'close-popover') {
+      if (mode === 'directory') {
         setMode('expanded', { autoCollapse: !hovering });
       }
     } else if (command.type === 'reset-mode') {
@@ -786,6 +735,9 @@ export function createPresentOverlayController(root, bridge, options = {}) {
   };
 
   root.addEventListener('mousedown', onRootMouseDown);
+  root.addEventListener('mousemove', onRootPointerMove);
+  root.addEventListener('mouseleave', onRootMouseLeave);
+  win?.addEventListener?.('resize', onWindowResize);
   win?.addEventListener?.('blur', onWindowBlur);
   doc?.addEventListener?.('keydown', onKeyDown);
 
@@ -793,7 +745,7 @@ export function createPresentOverlayController(root, bridge, options = {}) {
   const unsubCommand = bridge?.onCommand?.((cmd) => handleCommand(cmd));
 
   render();
-  reportLayout(true);
+  reportLayout(true, true);
 
   if (typeof bridge?.ready === 'function') {
     void Promise.resolve(bridge.ready()).then((initial) => {
@@ -810,7 +762,11 @@ export function createPresentOverlayController(root, bridge, options = {}) {
     destroy: () => {
       disposed = true;
       clearCollapseTimer();
+      cancelScheduledLayoutSync();
       root.removeEventListener('mousedown', onRootMouseDown);
+      root.removeEventListener('mousemove', onRootPointerMove);
+      root.removeEventListener('mouseleave', onRootMouseLeave);
+      win?.removeEventListener?.('resize', onWindowResize);
       win?.removeEventListener?.('blur', onWindowBlur);
       doc?.removeEventListener?.('keydown', onKeyDown);
       unsubState?.();

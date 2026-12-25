@@ -561,20 +561,10 @@ window.addEventListener('keydown', (event) => {
     || event.code === 'Space'
     || event.code === 'PageUp'
     || event.code === 'PageDown'
-    || event.code === 'KeyH'
   )) {
     if (isEditableTarget(event.target) || isEditableTarget(document?.activeElement)) return;
     event.preventDefault();
     if (!event.repeat) {
-      if (event.code === 'KeyH') {
-        ipcRenderer.send('d05:present-key', {
-          key: 'h',
-          code: 'KeyH',
-          shiftKey: Boolean(event.shiftKey),
-          direction: 'toggle-hidden',
-        });
-        return;
-      }
       const direction = (
         event.code === 'ArrowLeft'
         || event.code === 'PageUp'

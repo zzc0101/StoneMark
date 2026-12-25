@@ -302,13 +302,6 @@ test('演示模式画布布局：桌面/响应式默认 100% 全屏铺满，移�
 test('透明悬浮控制栏 WebContentsView bounds 计算：底部居中精准收敛且小窗安全夹紧', () => {
   const stage = { x: 0, y: 0, width: 1440, height: 900 };
 
-  // 隐形底边居中唤醒条（面积占比极小）
-  const hiddenRect = computePresentOverlayBounds(stage, { mode: 'hidden' });
-  assert.equal(hiddenRect.y + hiddenRect.height, 900);
-  assert.ok(hiddenRect.height <= 12 && hiddenRect.height >= 8);
-  assert.equal(hiddenRect.x, Math.floor((1440 - hiddenRect.width) / 2));
-  assert.ok((hiddenRect.width * hiddenRect.height) / (1440 * 900) < 0.002);
-
   // 默认收起态微缩胶囊（精准收敛在底部居中）
   const collapsedRect = computePresentOverlayBounds(stage, { mode: 'collapsed', width: 118, height: 54 });
   assert.equal(collapsedRect.width, 118);
@@ -333,7 +326,7 @@ test('透明悬浮控制栏 WebContentsView bounds 计算：底部居中精准�
 
   // 极窄小窗边界夹紧（永不越界）
   const tinyStage = { x: 10, y: 20, width: 320, height: 240 };
-  for (const mode of ['hidden', 'collapsed', 'expanded', 'directory', 'scenarios'] as const) {
+  for (const mode of ['collapsed', 'expanded', 'directory'] as const) {
     const r = computePresentOverlayBounds(tinyStage, { mode, width: 800, height: 800 });
     assert.ok(r.x >= tinyStage.x, `${mode} x 不得小于舞台左边界`);
     assert.ok(r.y >= tinyStage.y, `${mode} y 不得小于舞台顶边界`);
@@ -342,7 +335,7 @@ test('透明悬浮控制栏 WebContentsView bounds 计算：底部居中精准�
   }
 });
 
-test('独立悬浮控制栏 present-overlay.js：默认收起态、悬停展开、可搜索模块目录、多场景/设备切换、H 隐藏与中英文/暗色同步', async () => {
+test('独立悬浮控制栏 present-overlay.js：默认收起态、悬停展开、可搜索模块目录、设备切换与中英文/暗色同步', async () => {
   const { createPresentOverlayController } = await import(
     pathToFileURL(path.resolve('src/desktop/views/present-overlay.js')).href
   ) as any;
@@ -370,12 +363,6 @@ test('独立悬浮控制栏 present-overlay.js：默认收起态、悬停展开�
     locale: 'zh-CN',
     pages: samplePages,
     currentPageId: 'p2',
-    scenarios: [
-      { id: '', name: '默认场景' },
-      { id: 'review-failure', name: '审核失败' },
-    ],
-    currentScenarioId: 'review-failure',
-    currentScenarioName: '审核失败',
     displayMode: 'device',
     canToggleDisplayMode: true,
   };
@@ -403,17 +390,17 @@ test('独立悬浮控制栏 present-overlay.js：默认收起态、悬停展开�
     assert.equal(root.querySelector('.c-dots'), null);
     assert.equal(layouts.at(-1)?.mode, 'collapsed');
 
-    // 2. 鼠标悬停微缩胶囊 -> 展开底部居中 Dock
+    // 2. 鼠标悬停微缩胶囊 -> 展开底部居中 Dock（精简掉场景切换与隐藏悬浮条按钮）
     root.querySelector('[data-present-pill]')!.dispatchEvent({ type: 'mouseenter' });
     assert.equal(controller.getMode(), 'expanded');
     assert.equal(layouts.at(-1)?.mode, 'expanded');
     assert.ok(root.querySelector('[data-action="prev"]'), '应有上一页图标按钮');
     assert.ok(root.querySelector('[data-action="next"]'), '应有下一页图标按钮');
     assert.ok(root.querySelector('[data-action="directory"]'), '应有页面目录触发器');
-    assert.ok(root.querySelector('[data-action="scenarios"]'), '多场景项目应显示场景切换按钮');
+    assert.equal(root.querySelector('[data-action="scenarios"]'), null, '已移除场景切换按钮');
     assert.ok(root.querySelector('[data-action="toggle-display-mode"]'), '窄屏/设备原型应显示铺满/设备尺寸切换按钮');
     assert.ok(root.querySelector('[data-action="annotate"]'), '应有标注当前页按钮');
-    assert.ok(root.querySelector('[data-action="hide"]'), '应有隐藏悬浮条按钮');
+    assert.equal(root.querySelector('[data-action="hide"]'), null, '已移除隐藏悬浮条按钮');
     assert.ok(root.querySelector('[data-action="exit"]'), '应有退出演示按钮');
     assert.equal(root.textContent.includes('演示模式'), false, '展开态也不应包含无意义的静态文字「演示模式」');
 
@@ -449,48 +436,192 @@ test('独立悬浮控制栏 present-overlay.js：默认收起态、悬停展开�
     doc.dispatchEvent({ type: 'keydown', key: 'Escape', target: doc.body });
     assert.deepEqual(actions.at(-1), { type: 'exit' }, '无弹层时 Esc 应退出演示');
 
-    // 5. 多场景切换与单场景自动隐藏
-    root.querySelector('[data-action="scenarios"]')!.click();
-    assert.equal(controller.getMode(), 'scenarios');
-    root.querySelector('[data-scenario-id=""]')!.click();
-    assert.deepEqual(actions.at(-1), { type: 'select-scenario', scenarioId: '' });
-
-    // 单场景 + 桌面原生铺满：场景按钮与设备切换按钮自动隐藏
+    // 5. 暗色主题、英文与无设备切换时自动隐藏设备按钮
     hooks.stateCb?.({
       ...initialState,
       theme: 'dark',
       locale: 'en-US',
-      scenarios: [],
       canToggleDisplayMode: false,
       displayMode: 'fill',
     });
     assert.equal(doc.documentElement.dataset.theme, 'dark', '应实时同步暗色主题');
     assert.equal(doc.documentElement.dataset.locale, 'en-US', '应实时同步英文语言');
-    assert.equal(root.querySelector('[data-action="scenarios"]'), null, '单场景项目不显示场景切换');
     assert.equal(root.querySelector('[data-action="toggle-display-mode"]'), null, '无设备切换需求时不显示切换按钮');
     assert.equal(root.querySelector('[data-action="exit"]')?.textContent, 'Exit');
 
-    // 6. H 键与隐藏按钮：切到极薄隐形底边唤醒条，移入唤醒条再唤出
-    doc.dispatchEvent({ type: 'keydown', key: 'h', target: doc.body });
-    assert.equal(controller.getMode(), 'hidden');
-    assert.equal(layouts.at(-1)?.mode, 'hidden');
-    assert.ok(root.querySelector('[data-present-wake]'), '隐藏态应仅保留底边居中唤醒条');
-
-    root.querySelector('[data-present-wake]')!.dispatchEvent({ type: 'mouseenter' });
-    assert.equal(controller.getMode(), 'expanded');
-
-    // 7. 离开 Dock 后自动柔和收拢回微缩胶囊
+    // 6. 离开 Dock 后自动柔和收拢回微缩胶囊
     root.querySelector('[data-present-dock]')!.dispatchEvent({ type: 'mouseleave' });
     await new Promise((resolve) => setTimeout(resolve, 60));
     assert.equal(controller.getMode(), 'collapsed', '离开控制栏后应自动收拢回微缩胶囊');
 
-    // 8. 外部命令 toggle-hidden 与翻页快捷键
-    hooks.cmdCb?.({ type: 'toggle-hidden' });
-    assert.equal(controller.getMode(), 'hidden');
+    // 7. 翻页快捷键
     doc.dispatchEvent({ type: 'keydown', key: 'PageUp', target: doc.body });
     assert.deepEqual(actions.at(-1), { type: 'prev' });
     doc.dispatchEvent({ type: 'keydown', key: 'PageDown', target: doc.body });
     assert.deepEqual(actions.at(-1), { type: 'next' });
+  } finally {
+    controller.destroy();
+  }
+});
+
+test('演示悬浮控制栏回归：收起态悬停展开时按自然内容宽度上报尺寸且首尾提示框不越界裁切', async () => {
+  const { createPresentOverlayController } = await import(
+    pathToFileURL(path.resolve('src/desktop/views/present-overlay.js')).href
+  ) as any;
+
+  const doc = createMockDocument();
+  const rafQueue: Array<() => void> = [];
+  const win = {
+    ...createMockWindow(),
+    requestAnimationFrame: (cb: () => void) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    },
+    cancelAnimationFrame: () => undefined,
+  };
+  const root = doc.createElement('div');
+  root.className = 'po-stage';
+  doc.body.append(root);
+
+  // 模拟从收起态窄视口（约 120px）展开瞬间：getBoundingClientRect 被旧视口与入场 scale 夹小，而 scrollWidth 反映真实内容宽
+  let simulatedDockScrollW = 314;
+  const origCreateElement = doc.createElement;
+  doc.createElement = (tag: string) => {
+    const node = origCreateElement(tag);
+    node.getBoundingClientRect = () => {
+      if (node.classList.contains('po-dock')) return { width: 108, height: 44 };
+      if (node.classList.contains('po-pill')) return { width: 76, height: 32 };
+      return { width: 0, height: 0 };
+    };
+    Object.defineProperty(node, 'scrollWidth', {
+      get: () => (node.classList.contains('po-dock') ? simulatedDockScrollW : (node.classList.contains('po-pill') ? 76 : 0)),
+    });
+    Object.defineProperty(node, 'offsetWidth', {
+      get: () => (node.classList.contains('po-dock') ? 108 : (node.classList.contains('po-pill') ? 78 : 0)),
+    });
+    return node;
+  };
+
+  const layouts: Array<{ mode: string; width?: number; height?: number }> = [];
+  const bridge = {
+    setLayout: (layout: any) => { layouts.push(layout); },
+    sendAction: () => undefined,
+    onState: () => () => undefined,
+    onCommand: () => () => undefined,
+  };
+
+  const controller = createPresentOverlayController(root, bridge, {
+    doc,
+    win,
+    initialState: {
+      theme: 'light',
+      locale: 'zh-CN',
+      pages: Array.from({ length: 24 }, (_, idx) => ({
+        pageId: `p${idx + 1}`,
+        name: `页面 ${idx + 1}`,
+        path: `page-${idx + 1}.html`,
+      })),
+      currentPageId: 'p19',
+      scenarios: [],
+      displayMode: 'fill',
+      canToggleDisplayMode: false,
+    },
+  });
+
+  try {
+    assert.equal(controller.getMode(), 'collapsed');
+    root.querySelector('[data-present-pill]')!.dispatchEvent({ type: 'mouseenter' });
+    assert.equal(controller.getMode(), 'expanded');
+    const expandedLayout = layouts.at(-1);
+    assert.equal(expandedLayout?.mode, 'expanded');
+    assert.ok(
+      (expandedLayout?.width ?? 0) >= 360,
+      `展开态宽度应完整包含 Dock 自然内容宽与阴影余量，实际为 ${expandedLayout?.width}`,
+    );
+
+    // 下一帧字体排版完成后内容略微变宽，应通过 rAF 二次校准同步最新宽度
+    simulatedDockScrollW = 328;
+    while (rafQueue.length) rafQueue.shift()?.();
+    assert.equal(layouts.at(-1)?.width, 328 + 2 + 44);
+  } finally {
+    controller.destroy();
+  }
+
+  const overlayCss = readFileSync('src/desktop/styles/present-overlay.css', 'utf8');
+  assert.match(overlayCss, /\.po-dock\s*\{[^}]*width:\s*max-content;/u, '.po-dock 应使用 width: max-content 防止被旧视口夹扁');
+  assert.doesNotMatch(overlayCss, /\.po-dock\s*\{[^}]*max-width:\s*100%;/u, '.po-dock 不得使用 max-width: 100% 导致按钮冲出背景框');
+  assert.match(overlayCss, /\.po-dock\s*>\s*\.po-btn:first-child\[data-tip\]::after\s*\{[^}]*left:\s*0;/u, '左侧首个按钮提示框应左对齐防止越界');
+  assert.match(overlayCss, /\.po-dock\s*>\s*\.po-btn:last-child\[data-tip\]::after\s*\{[^}]*right:\s*0;/u, '右侧末尾按钮提示框应右对齐防止越界');
+  assert.doesNotMatch(overlayCss, /backdrop-filter:/u, '独立透明 WebContentsView 中不得使用无效且易致 macOS 合成闪烁的 backdrop-filter');
+});
+
+test('演示悬浮控制栏回归：展开扩容 resize 引发的同坐标假 mouseleave 不触发收起闪烁，且重复状态不重播入场动画', async () => {
+  const { createPresentOverlayController } = await import(
+    pathToFileURL(path.resolve('src/desktop/views/present-overlay.js')).href
+  ) as any;
+
+  const doc = createMockDocument();
+  const win = createMockWindow();
+  const root = doc.createElement('div');
+  root.className = 'po-stage';
+  doc.body.append(root);
+
+  const statePayload = {
+    theme: 'light',
+    locale: 'zh-CN',
+    pages: [
+      { pageId: 'p1', name: '首页', path: 'index.html' },
+      { pageId: 'p2', name: '详情', path: 'detail.html' },
+    ],
+    currentPageId: 'p1',
+    scenarios: [],
+    displayMode: 'fill',
+    canToggleDisplayMode: false,
+  };
+
+  const bridge = {
+    setLayout: () => undefined,
+    sendAction: () => undefined,
+    onState: () => () => undefined,
+    onCommand: () => () => undefined,
+  };
+
+  const controller = createPresentOverlayController(root, bridge, {
+    doc,
+    win,
+    collapseDelayMs: 40,
+    initialState: statePayload,
+  });
+
+  try {
+    // 1. 鼠标移入胶囊展开成 Dock
+    root.querySelector('[data-present-pill]')!.dispatchEvent({ type: 'pointerenter', clientX: 64, clientY: 26 });
+    assert.equal(controller.getMode(), 'expanded');
+    const initialDock = root.querySelector('[data-present-dock]')!;
+    assert.ok(initialDock.classList.contains('po-dock-enter'), '首次从胶囊展开应播放入场过渡');
+
+    // 2. 模拟 setBounds 触发窗口 resize，紧接着 Chromium 以相同旧局部坐标 (64, 26) 派发假 pointerleave/mouseleave
+    win.dispatchEvent({ type: 'resize' });
+    initialDock.dispatchEvent({ type: 'pointerleave', clientX: 64, clientY: 26 });
+    initialDock.dispatchEvent({ type: 'mouseleave', clientX: 64, clientY: 26 });
+
+    // 等待超过自动收起时间，控制栏必须稳稳保持展开，不得来回闪收
+    await new Promise((resolve) => setTimeout(resolve, 90));
+    assert.equal(controller.getMode(), 'expanded', 'resize 引发的假 mouseleave 不应导致悬浮栏自动收起闪烁');
+
+    // 3. 收到相同状态推送不重建 DOM；翻页更新状态时不重播 po-dock-enter 入场动画
+    controller.applyState({ ...statePayload });
+    assert.strictEqual(root.querySelector('[data-present-dock]'), initialDock, '相同状态推送不应销毁重建 Dock');
+
+    controller.applyState({ ...statePayload, currentPageId: 'p2' });
+    const updatedDock = root.querySelector('[data-present-dock]')!;
+    assert.equal(updatedDock.classList.contains('po-dock-enter'), false, '展开态翻页更新不应重播入场动画');
+
+    // 4. 过了 resize 保护期后，用户真实将鼠标移出 Dock，正常自动收起
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    updatedDock.dispatchEvent({ type: 'mouseleave', clientX: 12, clientY: 8 });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    assert.equal(controller.getMode(), 'collapsed', '真实离开悬浮栏后应正常收拢回微缩胶囊');
   } finally {
     controller.destroy();
   }
@@ -519,10 +650,10 @@ test('演示模式源码与桥接契约：全屏 inset:0、透明 WebContentsVie
   assert.match(mainSrc, /d05:present-overlay-layout/u);
   assert.match(mainSrc, /d05:present-overlay-action/u);
 
-  // 3. preview-input.cjs 支持 PageUp / PageDown / KeyH 透传
+  // 3. preview-input.cjs 支持 PageUp / PageDown 透传（不再透传 KeyH 隐藏浮层）
   assert.match(previewInputSrc, /event\.code === 'PageUp'/u);
   assert.match(previewInputSrc, /event\.code === 'PageDown'/u);
-  assert.match(previewInputSrc, /event\.code === 'KeyH'/u);
+  assert.doesNotMatch(previewInputSrc, /event\.code === 'KeyH'/u);
 
   // 4. present-overlay-preload.cjs 正确暴露最小权限 API
   let exposedName = '';
@@ -555,14 +686,14 @@ test('演示模式源码与桥接契约：全屏 inset:0、透明 WebContentsVie
   // 5. preload.cjs 暴露主壳浮层同步桥接
   assert.match(preloadSrc, /syncPresentOverlayState:/u);
   assert.match(preloadSrc, /onPresentOverlayAction:/u);
-  assert.match(preloadSrc, /togglePresentOverlayHidden:/u);
+  assert.doesNotMatch(preloadSrc, /togglePresentOverlayHidden:/u);
 
   // 6. 浮层 HTML 引用正确的相对样式与模块脚本
   assert.match(presentHtml, /href="\.\/styles\/present-overlay\.css"/u);
   assert.match(presentHtml, /src="\.\/views\/present-overlay\.js"/u);
 });
 
-test('mountPresent 视图：全屏挂载、同步页面与多场景到透明浮层、响应浮层动作及设备阴影幕布更新', async () => {
+test('mountPresent 视图：全屏挂载、同步页面到透明浮层、响应浮层动作及设备阴影幕布更新', async () => {
   const prevDoc = globalThis.document;
   const prevWin = globalThis.window;
   const prevLoc = (globalThis as any).location;
@@ -587,7 +718,6 @@ test('mountPresent 视图：全屏挂载、同步页面与多场景到透明浮�
     overlayActionCb: ((a: any) => void) | null;
     viewportCb: ((vp: any) => void) | null;
   } = { overlayActionCb: null, viewportCb: null };
-  let hiddenToggleCount = 0;
 
   const snapshot = {
     workspaceId: 'ws-present',
@@ -630,7 +760,6 @@ test('mountPresent 视图：全屏挂载、同步页面与多场景到透明浮�
     onPresentOverlayAction: (cb: any) => { hooks.overlayActionCb = cb; return () => { hooks.overlayActionCb = null; }; },
     onPreviewViewport: (cb: any) => { hooks.viewportCb = cb; return () => { hooks.viewportCb = null; }; },
     onProductPreviewSignal: () => () => undefined,
-    togglePresentOverlayHidden: async () => { hiddenToggleCount += 1; return true; },
     openPage: async (...args: any[]) => { openedPages.push(args); return true; },
   };
 
@@ -664,17 +793,14 @@ test('mountPresent 视图：全屏挂载、同步页面与多场景到透明浮�
     assert.equal(lastPayload.pages.length, 2);
     assert.equal(lastPayload.pages[0].moduleName, '订单');
     assert.equal(lastPayload.pages[1].moduleName, '运营');
-    assert.equal(lastPayload.scenarios.length, 3, '多场景项目应包含默认场景 + 2 个命名场景');
+    assert.equal('scenarios' in lastPayload, false, '演示浮层已移除场景切换负载');
 
-    // 浮层触发选页、下一页、切场景
+    // 浮层触发选页、下一页
     hooks.overlayActionCb?.({ type: 'next' });
     assert.deepEqual(openedPages.at(-1), ['ws-present', 'R18', 'review-failure', 'p2']);
 
     hooks.overlayActionCb?.({ type: 'open-page', pageId: 'p1' });
     assert.deepEqual(openedPages.at(-1), ['ws-present', 'R18', 'review-failure', 'p1']);
-
-    hooks.overlayActionCb?.({ type: 'select-scenario', scenarioId: 'review-success' });
-    assert.deepEqual(openedPages.at(-1), ['ws-present', 'R18', 'review-success', 'p2']);
 
     // 移动端设备尺寸下同步幕布与阴影外框
     hooks.viewportCb?.({
@@ -690,10 +816,6 @@ test('mountPresent 视图：全屏挂载、同步页面与多场景到透明浮�
     assert.equal(frameEl.hidden, false);
     assert.equal(frameEl.style.left, '525px');
     assert.equal(frameEl.style.width, '390px');
-
-    // 按 H 键切换浮层隐藏
-    doc.dispatchEvent({ type: 'keydown', key: 'h', target: doc.body });
-    assert.equal(hiddenToggleCount, 1);
 
     // 卸载清理
     for (const fn of cleanups) fn();

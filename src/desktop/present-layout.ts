@@ -2,7 +2,7 @@ import { computeCanvasLayout, computeFitScale, type CanvasBounds, type CanvasLay
 import type { ViewportMode, ViewportPreference } from './viewport.js';
 
 export type PresentDisplayMode = 'fill' | 'device';
-export type PresentOverlayMode = 'hidden' | 'collapsed' | 'expanded' | 'directory' | 'scenarios';
+export type PresentOverlayMode = 'collapsed' | 'expanded' | 'directory';
 
 export type PresentOverlayLayoutRequest = {
   mode: PresentOverlayMode;
@@ -174,12 +174,6 @@ export function computePresentOverlayBounds(
   let height: number;
 
   switch (request.mode) {
-    case 'hidden': {
-      // 底边居中极薄隐形唤醒条（约 10px 高，仅占底边极小居中区域）
-      width = clampInt(measuredW ?? 168, Math.min(96, stageW), Math.min(220, stageW));
-      height = clampInt(measuredH ?? 10, Math.min(8, stageH), Math.min(14, stageH));
-      break;
-    }
     case 'collapsed': {
       // 默认收起态微缩胶囊（精准收敛到胶囊自身加少量阴影留白，底边留 14px 呼吸距）
       width = clampInt(measuredW ?? 128, Math.min(88, maxW), Math.min(240, maxW));
@@ -196,12 +190,6 @@ export function computePresentOverlayBounds(
       // 页面目录向上展开态：包裹底部 Dock + 上方居中搜索目录弹层
       width = clampInt(measuredW ?? 440, Math.min(320, maxW), Math.min(720, maxW));
       height = clampInt(measuredH ?? 460, Math.min(220, maxH), Math.min(540, maxH));
-      break;
-    }
-    case 'scenarios': {
-      // 场景选择弹层向上展开态：包裹底部 Dock + 上方场景列表
-      width = clampInt(measuredW ?? 440, Math.min(280, maxW), Math.min(720, maxW));
-      height = clampInt(measuredH ?? 290, Math.min(180, maxH), Math.min(400, maxH));
       break;
     }
   }
