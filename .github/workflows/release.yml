@@ -93,6 +93,9 @@ jobs:
       - name: 安装依赖
         run: npm ci
 
+      - name: 下载 Electron 运行时二进制（Electron 45 需显式执行）
+        run: node node_modules/electron/install.js
+
       - name: 缓存三平台原型 Node 运行时
         uses: actions/cache@v4
         with:
@@ -106,7 +109,6 @@ jobs:
         shell: pwsh
         run: |
           $env:STONEMARK_PACKAGE_ROOT = ".artifacts/d16/ci-win-app"
-          npm.cmd run build
           npm.cmd run package:win
 
       - name: 构建 Windows NSIS 安装包与差分更新清单
@@ -147,6 +149,9 @@ jobs:
 
       - name: 安装依赖
         run: npm ci
+
+      - name: 下载 Electron 运行时二进制（Electron 45 需显式执行）
+        run: node node_modules/electron/install.js
 
       - name: 缓存三平台原型 Node 运行时
         uses: actions/cache@v4
@@ -206,9 +211,11 @@ jobs:
           path: release-assets
 
       - name: 生成 SHA256SUMS.txt 校验清单
+        shell: bash
         working-directory: release-assets
         run: |
-          sha256sum StoneMark-* latest*.yml > SHA256SUMS.txt
+          shopt -s nullglob
+          sha256sum StoneMark-* latest*.yml beta*.yml > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: 创建或更新 GitHub Draft Release
