@@ -136,7 +136,7 @@ jobs:
   build-mac:
     name: 构建 macOS（arm64 + x64）安装包
     needs: preflight
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - name: 检出代码
         uses: actions/checkout@v4
