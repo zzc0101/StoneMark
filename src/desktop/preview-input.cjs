@@ -7,6 +7,16 @@ let recordingPaused = true;
 let previewInputNotified = false;
 let handMode = false;
 let presentMode = false;
+const ANNOTATE_DRAG_THRESHOLD = 5;
+let annotateAdjustActive = false;
+let annotateDragScroll = false;
+let annotateDragPending = false;
+let annotateDragging = false;
+let annotateStartX = 0;
+let annotateStartY = 0;
+let annotateLastX = 0;
+let annotateLastY = 0;
+let annotateDragTarget = null;
 let cropOffsetX = 0;
 let cropOffsetY = 0;
 let spaceHeld = false;
@@ -33,11 +43,25 @@ ipcRenderer.on('d06:configure-canvas', (_event, state) => {
   if (presentMode) {
     spaceHeld = false;
     endPan();
+    endAnnotateDrag();
   } else if (!handMode && panning && panButton === 0 && !spaceHeld) {
     endPan();
   }
   syncPanCursor();
   syncCanvasCrop();
+});
+
+ipcRenderer.on('d06:annotate-adjust-mode', (_event, state) => {
+  annotateAdjustActive = Boolean(state && state.active);
+  annotateDragScroll = annotateAdjustActive && Boolean(state && state.dragScroll);
+  if (annotateAdjustActive) {
+    spaceHeld = false;
+    endPan();
+  }
+  if (!annotateDragScroll) {
+    endAnnotateDrag();
+  }
+  syncPanCursor();
 });
 
 function normalizedText(value) {
@@ -87,13 +111,17 @@ function syncPanCursor() {
   if (typeof document === 'undefined' || !document || typeof document.getElementById !== 'function') return;
   const styleId = '__stonemark_canvas_pan_style';
   const existing = document.getElementById(styleId);
-  const active = panning || handMode || spaceHeld;
-  if (!active) {
+  const annotateActive = annotateDragScroll || annotateDragging;
+  const workbenchActive = !annotateAdjustActive && (panning || handMode || spaceHeld);
+  if (!annotateActive && !workbenchActive) {
     existing?.remove?.();
     return;
   }
-  const cursor = panning ? 'grabbing' : 'grab';
-  const css = `html,body,body *{cursor:${cursor}!important;user-select:none!important;-webkit-user-select:none!important;}`;
+  const cursor = (annotateDragging || (!annotateAdjustActive && panning)) ? 'grabbing' : 'grab';
+  const lockSelect = annotateDragging || workbenchActive;
+  const css = lockSelect
+    ? `html,body,body *{cursor:${cursor}!important;user-select:none!important;-webkit-user-select:none!important;}`
+    : `html,body,body *{cursor:${cursor}!important;}`;
   if (existing) {
     if (existing.textContent !== css) existing.textContent = css;
     return;
@@ -104,6 +132,129 @@ function syncPanCursor() {
   style.id = styleId;
   style.textContent = css;
   parent.appendChild(style);
+}
+
+const SCROLLABLE_OVERFLOW_RE = /^(?:auto|scroll|overlay)$/i;
+
+function getComputedOverflow(el, axis) {
+  if (!el) return '';
+  try {
+    const cs = typeof window !== 'undefined' && typeof window.getComputedStyle === 'function'
+      ? window.getComputedStyle(el)
+      : el.style;
+    if (!cs) return '';
+    const prop = axis === 'x' ? 'overflowX' : 'overflowY';
+    return String(cs[prop] || cs.overflow || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+function isRootScrollElement(el) {
+  if (!el || typeof document === 'undefined' || !document) return false;
+  const root = document.scrollingElement || document.documentElement;
+  return Boolean(root && el === root);
+}
+
+function canElementScrollAxis(el, axis) {
+  if (!el) return false;
+  const scrollSize = axis === 'x' ? Number(el.scrollWidth) || 0 : Number(el.scrollHeight) || 0;
+  const clientSize = axis === 'x' ? Number(el.clientWidth) || 0 : Number(el.clientHeight) || 0;
+  if (!(scrollSize > clientSize + 1)) return false;
+  if (isRootScrollElement(el)) return true;
+  return SCROLLABLE_OVERFLOW_RE.test(getComputedOverflow(el, axis));
+}
+
+function findScrollableChain(startNode, axis) {
+  const chain = [];
+  const seen = new Set();
+  const rootScroller = typeof document !== 'undefined' && document
+    ? (document.scrollingElement || document.documentElement || null)
+    : null;
+  let cur = startNode;
+  if (cur && typeof Element !== 'undefined' && !(cur instanceof Element)) {
+    cur = cur.parentElement || cur.parentNode || null;
+  }
+  while (cur) {
+    if (typeof document !== 'undefined' && cur === document) break;
+    if (!seen.has(cur) && !isRootScrollElement(cur) && canElementScrollAxis(cur, axis)) {
+      seen.add(cur);
+      chain.push(cur);
+    }
+    cur = cur.parentElement || cur.parentNode || null;
+  }
+  if (rootScroller && !seen.has(rootScroller)) {
+    chain.push(rootScroller);
+  }
+  return chain;
+}
+
+function applyDragScrollAxis(startNode, deltaScroll, axis) {
+  let remaining = Number(deltaScroll) || 0;
+  if (remaining === 0) return 0;
+  const chain = findScrollableChain(startNode, axis);
+  let totalConsumed = 0;
+  const prop = axis === 'x' ? 'scrollLeft' : 'scrollTop';
+  const scrollSizeProp = axis === 'x' ? 'scrollWidth' : 'scrollHeight';
+  const clientSizeProp = axis === 'x' ? 'clientWidth' : 'clientHeight';
+
+  for (const container of chain) {
+    if (Math.abs(remaining) < 0.01) break;
+    if (isRootScrollElement(container)) {
+      const prevWinPos = axis === 'x' ? (Number(window.scrollX) || 0) : (Number(window.scrollY) || 0);
+      const prevElPos = Number(container[prop]) || 0;
+      if (typeof window.scrollBy === 'function') {
+        window.scrollBy(axis === 'x' ? remaining : 0, axis === 'y' ? remaining : 0);
+        const nextWinPos = axis === 'x' ? (Number(window.scrollX) || 0) : (Number(window.scrollY) || 0);
+        const deltaWin = nextWinPos - prevWinPos;
+        if (Math.abs(deltaWin) > 0.01) {
+          totalConsumed += deltaWin;
+          remaining -= deltaWin;
+          continue;
+        }
+      }
+      const maxScroll = Math.max(0, (Number(container[scrollSizeProp]) || 0) - (Number(container[clientSizeProp]) || 0));
+      const nextPos = Math.max(0, Math.min(maxScroll, prevElPos + remaining));
+      const applied = nextPos - prevElPos;
+      if (Math.abs(applied) > 0.01) {
+        container[prop] = nextPos;
+        totalConsumed += applied;
+        remaining -= applied;
+      }
+      continue;
+    }
+
+    const before = Number(container[prop]) || 0;
+    const maxScroll = Math.max(0, (Number(container[scrollSizeProp]) || 0) - (Number(container[clientSizeProp]) || 0));
+    if (maxScroll <= 0) continue;
+    const target = Math.max(0, Math.min(maxScroll, before + remaining));
+    if (Math.abs(target - before) < 0.01) continue;
+    container[prop] = target;
+    const after = Number(container[prop]);
+    const applied = Number.isFinite(after) ? (after - before) : (target - before);
+    if (Math.abs(applied) > 0.01) {
+      totalConsumed += applied;
+      remaining -= applied;
+    }
+  }
+
+  if (Math.abs(remaining) >= 0.01 && chain.every((el) => !isRootScrollElement(el)) && typeof window.scrollBy === 'function') {
+    const prev = axis === 'x' ? (Number(window.scrollX) || 0) : (Number(window.scrollY) || 0);
+    window.scrollBy(axis === 'x' ? remaining : 0, axis === 'y' ? remaining : 0);
+    const next = axis === 'x' ? (Number(window.scrollX) || 0) : (Number(window.scrollY) || 0);
+    totalConsumed += (next - prev);
+  }
+
+  return totalConsumed;
+}
+
+function endAnnotateDrag() {
+  if (!annotateDragging && !annotateDragPending) return;
+  const wasDragging = annotateDragging;
+  annotateDragPending = false;
+  annotateDragging = false;
+  annotateDragTarget = null;
+  if (wasDragging) syncPanCursor();
 }
 
 function endPan() {
@@ -269,7 +420,7 @@ function report(type, fields = {}, coords = null) {
 }
 
 window.addEventListener('click', (event) => {
-  if (suppressNextClick || handMode || spaceHeld) {
+  if (suppressNextClick || (!annotateAdjustActive && (handMode || spaceHeld))) {
     suppressNextClick = false;
     event.preventDefault();
     event.stopPropagation();
@@ -390,11 +541,45 @@ window.addEventListener('scroll', (event) => {
 
 window.addEventListener('keydown', (event) => {
   if (!event.isTrusted || event.ctrlKey || event.metaKey || event.altKey) return;
-  if (presentMode && (event.code === 'ArrowLeft' || event.code === 'ArrowRight' || event.code === 'Space')) {
+  if (annotateAdjustActive && !event.shiftKey) {
+    const adjustCode = event.code === 'Enter' || event.key === 'Enter'
+      ? 'Enter'
+      : (event.code === 'Escape' || event.key === 'Escape' ? 'Escape' : null);
+    if (adjustCode) {
+      if (isEditableTarget(event.target) || isEditableTarget(document?.activeElement)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) {
+        ipcRenderer.send('d06:annotate-adjust-key', { code: adjustCode });
+      }
+      return;
+    }
+  }
+  if (presentMode && (
+    event.code === 'ArrowLeft'
+    || event.code === 'ArrowRight'
+    || event.code === 'Space'
+    || event.code === 'PageUp'
+    || event.code === 'PageDown'
+    || event.code === 'KeyH'
+  )) {
     if (isEditableTarget(event.target) || isEditableTarget(document?.activeElement)) return;
     event.preventDefault();
     if (!event.repeat) {
-      const direction = event.code === 'ArrowLeft' || (event.code === 'Space' && event.shiftKey) ? 'prev' : 'next';
+      if (event.code === 'KeyH') {
+        ipcRenderer.send('d05:present-key', {
+          key: 'h',
+          code: 'KeyH',
+          shiftKey: Boolean(event.shiftKey),
+          direction: 'toggle-hidden',
+        });
+        return;
+      }
+      const direction = (
+        event.code === 'ArrowLeft'
+        || event.code === 'PageUp'
+        || (event.code === 'Space' && event.shiftKey)
+      ) ? 'prev' : 'next';
       ipcRenderer.send('d05:present-key', {
         key: event.code === 'Space' ? 'Space' : event.code,
         code: event.code,
@@ -404,7 +589,7 @@ window.addEventListener('keydown', (event) => {
     }
     return;
   }
-  if (event.code !== 'Space') return;
+  if (annotateAdjustActive || event.code !== 'Space') return;
   if (isEditableTarget(event.target) || isEditableTarget(document?.activeElement)) return;
   event.preventDefault();
   if (!spaceHeld) {
@@ -423,6 +608,19 @@ window.addEventListener('keyup', (event) => {
 
 window.addEventListener('mousedown', (event) => {
   if (!event.isTrusted) return;
+  if (annotateDragScroll && event.button === 0) {
+    // 不提前阻断 mousedown，保留对按钮、弹窗、下拉框、输入框的正常单击与聚焦能力；
+    // 仅在位移达到拖拽阈值后再切换为抓手拖拽滚动
+    annotateDragPending = true;
+    annotateDragging = false;
+    annotateStartX = Number(event.clientX) || 0;
+    annotateStartY = Number(event.clientY) || 0;
+    annotateLastX = annotateStartX;
+    annotateLastY = annotateStartY;
+    annotateDragTarget = event.target || null;
+    return;
+  }
+  if (annotateAdjustActive) return;
   const isMiddle = event.button === 1;
   const isLeftPan = event.button === 0 && (handMode || spaceHeld);
   if (!isMiddle && !isLeftPan) return;
@@ -436,6 +634,46 @@ window.addEventListener('mousedown', (event) => {
 }, true);
 
 window.addEventListener('mousemove', (event) => {
+  if (annotateDragPending || annotateDragging) {
+    if (typeof event.buttons === 'number' && (event.buttons & 1) === 0) {
+      const wasDragging = annotateDragging;
+      endAnnotateDrag();
+      if (wasDragging) scheduleClearSuppressedClick();
+      return;
+    }
+    const curX = Number(event.clientX) || 0;
+    const curY = Number(event.clientY) || 0;
+    if (!annotateDragging) {
+      const totalDx = curX - annotateStartX;
+      const totalDy = curY - annotateStartY;
+      if (Math.hypot(totalDx, totalDy) < ANNOTATE_DRAG_THRESHOLD) {
+        return;
+      }
+      annotateDragging = true;
+      annotateDragPending = false;
+      suppressNextClick = true;
+      try { window.getSelection?.()?.removeAllRanges?.(); } catch { /* ignore */ }
+      syncPanCursor();
+      annotateLastX = curX;
+      annotateLastY = curY;
+      event.preventDefault();
+      event.stopPropagation();
+      const target = annotateDragTarget || event.target || null;
+      if (totalDx !== 0) applyDragScrollAxis(target, -totalDx, 'x');
+      if (totalDy !== 0) applyDragScrollAxis(target, -totalDy, 'y');
+      return;
+    }
+    const dx = curX - annotateLastX;
+    const dy = curY - annotateLastY;
+    annotateLastX = curX;
+    annotateLastY = curY;
+    event.preventDefault();
+    event.stopPropagation();
+    const target = annotateDragTarget || event.target || null;
+    if (dx !== 0) applyDragScrollAxis(target, -dx, 'x');
+    if (dy !== 0) applyDragScrollAxis(target, -dy, 'y');
+    return;
+  }
   if (!panning) return;
   if (typeof event.buttons === 'number') {
     const stillPressed = panButton === 1 ? (event.buttons & 4) !== 0 : (event.buttons & 1) !== 0;
@@ -451,6 +689,17 @@ window.addEventListener('mousemove', (event) => {
 }, true);
 
 window.addEventListener('mouseup', (event) => {
+  if (annotateDragging) {
+    event.preventDefault();
+    event.stopPropagation();
+    endAnnotateDrag();
+    scheduleClearSuppressedClick();
+    return;
+  }
+  if (annotateDragPending) {
+    endAnnotateDrag();
+    return;
+  }
   if (!panning) return;
   event.preventDefault();
   event.stopPropagation();
@@ -460,12 +709,15 @@ window.addEventListener('mouseup', (event) => {
 
 window.addEventListener('blur', () => {
   spaceHeld = false;
+  if (annotateDragging) scheduleClearSuppressedClick();
+  endAnnotateDrag();
   endPan();
   syncPanCursor();
 }, true);
 
 window.addEventListener('wheel', (event) => {
   if (!event.isTrusted) return;
+  if (annotateAdjustActive || annotateDragScroll) return;
   if (!Number.isFinite(event.deltaY) || event.deltaY === 0) return;
   const ctrlOrMeta = (event.ctrlKey || event.metaKey) && !event.altKey;
   const altOnly = event.altKey && !event.ctrlKey && !event.metaKey;
@@ -481,3 +733,11 @@ window.addEventListener('wheel', (event) => {
     fromPreview: true,
   });
 }, { passive: false, capture: true });
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = {
+    canElementScrollAxis,
+    findScrollableChain,
+    applyDragScrollAxis,
+  };
+}

@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>StoneMark Presentation Overlay</title>
+  <script>
+    (function () {
+      var r = document.documentElement;
+      var q = '';
+      var lq = '';
+      try {
+        var params = new URLSearchParams(location.search || '');
+        q = params.get('theme') || '';
+        lq = params.get('locale') || '';
+      } catch (e) {}
+      var theme = q === 'dark' ? 'dark' : 'light';
+      r.dataset.theme = theme;
+      r.style.colorScheme = theme;
+      var lc = lq.toLowerCase().indexOf('en') === 0 ? 'en-US' : 'zh-CN';
+      r.dataset.locale = lc;
+      r.lang = lc === 'en-US' ? 'en' : 'zh-CN';
+    })();
+  </script>
+  <link rel="stylesheet" href="./styles/present-overlay.css">
+</head>
+<body>
+  <div id="present-overlay-root" class="po-stage" data-mode="collapsed"></div>
+  <script type="module" src="./views/present-overlay.js"></script>
+</body>
+</html>

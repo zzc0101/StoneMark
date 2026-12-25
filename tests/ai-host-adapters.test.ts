@@ -11,22 +11,24 @@ import {
   launchAIHost,
   resolveKnownNpmShim,
   spawnJsonHost,
+  syncAntigravityMcpConfig,
   type AIHostLaunchInput,
 } from '../src/desktop/ai-host-adapters.js';
 import { handoffServer } from '../src/desktop/handoff-runtime.js';
 import type { HostApproval } from '../src/desktop/ai-host-runtime.js';
 
-async function makeInput(host: AIHostLaunchInput['host'], script: string): Promise<{ input: AIHostLaunchInput; tracePath: string; cleanup: () => Promise<void> }> {
+async function makeInput(host: AIHostLaunchInput['host'], script: string): Promise<{ input: AIHostLaunchInput; tracePath: string; directory: string; antigravityMcpConfigPath: string; cleanup: () => Promise<void> }> {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'stonemark-ai-host-'));
   const scriptPath = path.join(directory, 'fixture.js');
   const tracePath = path.join(directory, 'trace.jsonl');
+  const antigravityMcpConfigPath = path.join(directory, 'antigravity-mcp-config.json');
   await writeFile(scriptPath, script, 'utf8');
   return { input: {
     host,
     command: process.execPath,
     args: [scriptPath],
     cwd: process.cwd(),
-    env: { ...process.env, STONEMARK_TEST_TRACE: tracePath },
+    env: { ...process.env, STONEMARK_TEST_TRACE: tracePath, STONEMARK_ANTIGRAVITY_MCP_CONFIG_PATH: antigravityMcpConfigPath },
     instruction: '处理测试批次并先领取批次。',
     mcpConfigPath: 'C:\\临时目录\\stonemark.json',
     mcpServer: handoffServer({ execPath: process.execPath, appRoot: 'C:\\应用目录', workspaceId: 'workspace-fixture', pipe: 'pipe-fixture', dataDirectory: 'data-fixture' }),
@@ -34,7 +36,7 @@ async function makeInput(host: AIHostLaunchInput['host'], script: string): Promi
     provider: '测试路由',
     model: '测试模型',
     onApproval: () => undefined,
-  }, tracePath, cleanup: async () => await rm(directory, { recursive: true, force: true }) };
+  }, tracePath, directory, antigravityMcpConfigPath, cleanup: async () => await rm(directory, { recursive: true, force: true }) };
 }
 
 const codexFixture = String.raw`
@@ -216,7 +218,7 @@ test('Codex 仅展示当前 stonemark 工具表单审批，并按 FIFO 精确回
   const script = String.raw`
 const fs=require('node:fs');const rl=require('node:readline').createInterface({input:process.stdin});
 function send(value){fs.appendFileSync(process.env.STONEMARK_TEST_TRACE,JSON.stringify(value)+'\n');process.stdout.write(JSON.stringify(value)+'\n')}
-rl.on('line',line=>{const m=JSON.parse(line);fs.appendFileSync(process.env.STONEMARK_TEST_TRACE,JSON.stringify(m)+'\n');if(m.method==='initialize')send({id:m.id,result:{}});else if(m.method==='thread/start')send({id:m.id,result:{thread:{id:'thread-elicitation'}}});else if(m.method==='turn/start'){send({method:'turn/started',params:{threadId:'thread-elicitation',turn:{id:'turn-elicitation'}}});send({id:m.id,result:{turn:{id:'turn-elicitation'}}});send({id:'elicitation-1',method:'mcpServer/elicitation/request',params:{serverName:'stonemark',threadId:'thread-elicitation',turnId:'turn-elicitation',mode:'form',message:'请确认读取项目契约',requestedSchema:{type:'object',properties:{}},_meta:{codex_approval_kind:'mcp_tool_call',tool_name:'project_get_contract',tool_params:{path:'中文目录/订单.html',api_key:'fixture-secret'}}}});send({id:'elicitation-2',method:'mcpServer/elicitation/request',params:{serverName:'stonemark',threadId:'thread-elicitation',turnId:'turn-elicitation',mode:'form',message:'请确认读取上下文',requestedSchema:{type:'object',properties:{}},_meta:{codex_approval_kind:'mcp_tool_call',tool_name:'project_get_context',tool_params:{path:'订单.html'}}}});send({id:'wrong-thread',method:'mcpServer/elicitation/request',params:{serverName:'stonemark',threadId:'other-thread',turnId:'turn-elicitation',mode:'form',message:'wrong thread',_meta:{codex_approval_kind:'mcp_tool_call',tool_name:'x'}}});send({id:'wrong-turn',method:'mcpServer/elicitation/request',params:{serverName:'stonemark',threadId:'thread-elicitation',turnId:'old-turn',mode:'form',message:'wrong turn',_meta:{codex_approval_kind:'mcp_tool_call',tool_name:'x'}}});send({id:'missing-turn',method:'mcpServer/elicitation/request',params:{serverName:'stonemark',threadId:'thread-elicitation',mode:'form',message:'missing turn',_meta:{codex_approval_kind:'mcp_tool_call',tool_name:'x'}}});send({id:'other-server',method:'mcpServer/elicitation/request',params:{serverName:'other',threadId:'thread-elicitation',turnId:'turn-elicitation',mode:'form',message:'other server',_meta:{codex_approval_kind:'mcp_tool_call',tool_name:'x'}}});send({id:'ordinary-form',method:'mcpServer/elicitation/request',params:{serverName:'stonemark',threadId:'thread-elicitation',turnId:'turn-elicitation',mode:'url',message:'ordinary request',url:'https://example.invalid',_meta:{codex_approval_kind:'mcp_tool_call',tool_name:'x'}}});send({id:'ordinary-form-no-meta',method:'mcpServer/elicitation/request',params:{serverName:'stonemark',threadId:'thread-elicitation',turnId:'turn-elicitation',mode:'form',message:'ordinary form',requestedSchema:{type:'object',properties:{}}}});send({id:'unknown-tool',method:'mcpServer/elicitation/request',params:{serverName:'stonemark',threadId:'thread-elicitation',turnId:'turn-elicitation',mode:'form',message:'unknown tool',requestedSchema:{type:'object',properties:{}},_meta:{codex_approval_kind:'mcp_tool_call',tool_name:'other_tool',tool_params:{}}}});}else if(m.id==='elicitation-2'){send({method:'turn/completed',params:{threadId:'thread-elicitation',turn:{id:'turn-elicitation',status:'completed'}}});send({id:'terminal-request',method:'mcpServer/elicitation/request',params:{serverName:'stonemark',threadId:'thread-elicitation',turnId:'turn-elicitation',mode:'form',message:'after terminal',_meta:{codex_approval_kind:'mcp_tool_call',tool_name:'x'}}});setTimeout(()=>process.exit(0),30);}else if(m.method==='turn/interrupt'){send({id:m.id,result:{}});setImmediate(()=>process.exit(0));}});
+rl.on('line',line=>{const m=JSON.parse(line);fs.appendFileSync(process.env.STONEMARK_TEST_TRACE,JSON.stringify(m)+'\n');if(m.method==='initialize')send({id:m.id,result:{}});else if(m.method==='thread/start')send({id:m.id,result:{thread:{id:'thread-elicitation'}}});else if(m.method==='turn/start'){send({method:'turn/started',params:{threadId:'thread-elicitation',turn:{id:'turn-elicitation'}}});send({id:m.id,result:{turn:{id:'turn-elicitation'}}});send({id:'elicitation-1',method:'mcpServer/elicitation/request',params:{serverName:'stonemark',threadId:'thread-elicitation',turnId:'turn-elicitation',mode:'form',message:'请确认读取项目契约',requestedSchema:{type:'object',properties:{}},_meta:{codex_approval_kind:'mcp_tool_call',tool_name:'project_get_contract',tool_params:{path:'中文目录/订单.html',api_key:'fixture-secret'}}}});send({id:'elicitation-2',method:'mcpServer/elicitation/request',params:{serverName:'stonemark',threadId:'thread-elicitation',turnId:null,mode:'openai/form',message:'请确认读取上下文',requestedSchema:{type:'object',properties:{}},_meta:{codex_approval_kind:'mcp_tool_call',tool_name:'project_get_context',tool_params:{path:'订单.html'}}}});send({id:'elicitation-3',method:'mcpServer/elicitation/request',params:{serverName:'stonemark',threadId:'thread-elicitation',mode:'openaiForm',message:'请确认领取批次',requestedSchema:{type:'object',properties:{}},_meta:{codex_approval_kind:'mcp_tool_call',tool_name:'review_claim_batch',tool_params:{batchId:'b1'}}}});send({id:'wrong-thread',method:'mcpServer/elicitation/request',params:{serverName:'stonemark',threadId:'other-thread',turnId:'turn-elicitation',mode:'form',message:'wrong thread',_meta:{codex_approval_kind:'mcp_tool_call',tool_name:'x'}}});send({id:'wrong-turn',method:'mcpServer/elicitation/request',params:{serverName:'stonemark',threadId:'thread-elicitation',turnId:'old-turn',mode:'form',message:'wrong turn',_meta:{codex_approval_kind:'mcp_tool_call',tool_name:'x'}}});send({id:'other-server',method:'mcpServer/elicitation/request',params:{serverName:'other',threadId:'thread-elicitation',turnId:'turn-elicitation',mode:'form',message:'other server',_meta:{codex_approval_kind:'mcp_tool_call',tool_name:'x'}}});send({id:'ordinary-form',method:'mcpServer/elicitation/request',params:{serverName:'stonemark',threadId:'thread-elicitation',turnId:'turn-elicitation',mode:'url',message:'ordinary request',url:'https://example.invalid',_meta:{codex_approval_kind:'mcp_tool_call',tool_name:'x'}}});send({id:'ordinary-form-no-meta',method:'mcpServer/elicitation/request',params:{serverName:'stonemark',threadId:'thread-elicitation',turnId:'turn-elicitation',mode:'form',message:'ordinary form',requestedSchema:{type:'object',properties:{}}}});send({id:'unknown-tool',method:'mcpServer/elicitation/request',params:{serverName:'stonemark',threadId:'thread-elicitation',turnId:'turn-elicitation',mode:'form',message:'unknown tool',requestedSchema:{type:'object',properties:{}},_meta:{codex_approval_kind:'mcp_tool_call',tool_name:'other_tool',tool_params:{}}}});}else if(m.id==='elicitation-3'){send({method:'turn/completed',params:{threadId:'thread-elicitation',turn:{id:'turn-elicitation',status:'completed'}}});send({id:'terminal-request',method:'mcpServer/elicitation/request',params:{serverName:'stonemark',threadId:'thread-elicitation',turnId:'turn-elicitation',mode:'form',message:'after terminal',_meta:{codex_approval_kind:'mcp_tool_call',tool_name:'x'}}});setTimeout(()=>process.exit(0),30);}else if(m.method==='turn/interrupt'){send({id:m.id,result:{}});setImmediate(()=>process.exit(0));}});
 `;
   const fixture = await makeInput('codex', script);
   const approvals: HostApproval[] = [];
@@ -245,15 +247,18 @@ rl.on('line',line=>{const m=JSON.parse(line);fs.appendFileSync(process.env.STONE
     const second = await withApprovalTimeout(nextApproval());
     assert.match(second.title, /project_get_context/);
     await session.respondApproval(second.approvalId, 'deny');
+    const third = await withApprovalTimeout(nextApproval());
+    assert.match(third.title, /review_claim_batch/);
+    await session.respondApproval(third.approvalId, 'allow');
     const exit = await withExitTimeout(session);
     assert.equal(exit.status, 'succeeded');
     const trace = (await readFile(fixture.tracePath, 'utf8')).split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line) as Record<string, unknown>);
     const responseFor = (id: string) => trace.find(message => message.id === id && (message.result || message.error));
     assert.deepEqual(responseFor('elicitation-1')?.result, { action: 'accept' });
     assert.deepEqual(responseFor('elicitation-2')?.result, { action: 'decline' });
+    assert.deepEqual(responseFor('elicitation-3')?.result, { action: 'accept' });
     assert.deepEqual(responseFor('wrong-thread')?.result, { action: 'decline' });
     assert.deepEqual(responseFor('wrong-turn')?.result, { action: 'decline' });
-    assert.deepEqual(responseFor('missing-turn')?.result, { action: 'decline' });
     assert.deepEqual(responseFor('other-server')?.error, { code: -32601, message: '石标仅支持当前运行中 stonemark 工具的表单审批请求' });
     assert.deepEqual(responseFor('ordinary-form')?.error, { code: -32601, message: '石标仅支持当前运行中 stonemark 工具的表单审批请求' });
     assert.deepEqual(responseFor('ordinary-form-no-meta')?.error, { code: -32601, message: '石标仅支持当前运行中 stonemark 工具的表单审批请求' });
@@ -513,5 +518,429 @@ test('POSIX 停止 owned 宿主时通过独立进程组一并清理派生的子�
   } finally {
     await host.session.stop().catch(() => undefined);
     await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('syncAntigravityMcpConfig 支持创建、合并、空文件与损坏文件保护，且 launchAntigravity 支持跳过开关', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'stonemark-agy-mcp-'));
+  const mcpServer = handoffServer({ execPath: process.execPath, appRoot: '/app', workspaceId: 'ws-agy', pipe: 'pipe-agy', dataDirectory: '/data' });
+  try {
+    // 1. 不存在时自动创建父目录并写入合法 JSON
+    const createdPath = path.join(directory, 'nested', 'config', 'mcp_config.json');
+    const writtenPath = syncAntigravityMcpConfig(mcpServer, { configPath: createdPath });
+    assert.equal(writtenPath, createdPath);
+    const created = JSON.parse(await readFile(createdPath, 'utf8')) as { mcpServers: Record<string, unknown> };
+    assert.deepEqual(created.mcpServers.stonemark, mcpServer);
+
+    // 2. 空文件时创建合法 JSON
+    const emptyPath = path.join(directory, 'empty.json');
+    await writeFile(emptyPath, '   \n', 'utf8');
+    syncAntigravityMcpConfig(mcpServer, { configPath: emptyPath });
+    const fromEmpty = JSON.parse(await readFile(emptyPath, 'utf8')) as { mcpServers: Record<string, unknown> };
+    assert.deepEqual(fromEmpty.mcpServers.stonemark, mcpServer);
+
+    // 3. 保留已有顶层字段及其他 mcpServers，仅更新 stonemark
+    const mergePath = path.join(directory, 'merge.json');
+    await writeFile(mergePath, JSON.stringify({
+      customFlag: true,
+      mcpServers: {
+        other: { command: 'other-bin', args: ['--serve'] },
+        stonemark: { command: 'old', args: [] },
+      },
+    }), 'utf8');
+    syncAntigravityMcpConfig(mcpServer, { env: { STONEMARK_ANTIGRAVITY_MCP_CONFIG_PATH: mergePath } });
+    const merged = JSON.parse(await readFile(mergePath, 'utf8')) as { customFlag: boolean; mcpServers: Record<string, unknown> };
+    assert.equal(merged.customFlag, true);
+    assert.deepEqual(merged.mcpServers.other, { command: 'other-bin', args: ['--serve'] });
+    assert.deepEqual(merged.mcpServers.stonemark, mcpServer);
+
+    // 4. 损坏的 JSON 文件必须抛明确中文错误且绝不覆盖原文件
+    const brokenPath = path.join(directory, 'broken.json');
+    const brokenRaw = '{ "mcpServers": [broken';
+    await writeFile(brokenPath, brokenRaw, 'utf8');
+    assert.throws(() => syncAntigravityMcpConfig(mcpServer, { configPath: brokenPath }), /格式损坏/);
+    assert.equal(await readFile(brokenPath, 'utf8'), brokenRaw, '损坏的原文件不得被覆盖');
+
+    // 5. mcpServers 非对象时同样拒绝且不覆盖原文件
+    const badServersPath = path.join(directory, 'bad-servers.json');
+    const badServersRaw = JSON.stringify({ mcpServers: ['invalid'] });
+    await writeFile(badServersPath, badServersRaw, 'utf8');
+    assert.throws(() => syncAntigravityMcpConfig(mcpServer, { configPath: badServersPath }), /mcpServers 必须是 JSON 对象/);
+    assert.equal(await readFile(badServersPath, 'utf8'), badServersRaw);
+
+    // 6. launchAntigravity 自动同步，设置 STONEMARK_SKIP_ANTIGRAVITY_MCP_SYNC=1 时跳过
+    const quickScript = `process.stdout.write(JSON.stringify({type:'result',is_error:false,result:'ok'})+'\\n');process.exit(0);`;
+    const fixture = await makeInput('antigravity', quickScript);
+    try {
+      const skippedConfigPath = path.join(fixture.directory, 'skipped-mcp.json');
+      const skippedSession = launchAIHost({
+        ...fixture.input,
+        env: { ...fixture.input.env, STONEMARK_ANTIGRAVITY_MCP_CONFIG_PATH: skippedConfigPath, STONEMARK_SKIP_ANTIGRAVITY_MCP_SYNC: '1' },
+      });
+      await withExitTimeout(skippedSession);
+      await assert.rejects(readFile(skippedConfigPath, 'utf8'), /ENOENT/);
+
+      const syncedSession = launchAIHost(fixture.input);
+      await withExitTimeout(syncedSession);
+      const synced = JSON.parse(await readFile(fixture.antigravityMcpConfigPath, 'utf8')) as { mcpServers: Record<string, unknown> };
+      assert.deepEqual(synced.mcpServers.stonemark, fixture.input.mcpServer);
+    } finally {
+      await fixture.cleanup();
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('Antigravity 退出码 0 时透传脱敏后的文本回复摘要，并按 FIFO 队列化并发审批', async () => {
+  const summaryScript = String.raw`
+process.stdout.write(JSON.stringify({type:'init',session_id:'agy-summary-session'})+'\n');
+process.stdout.write(JSON.stringify({type:'message',role:'user',content:'不应采集用户输入'})+'\n');
+process.stdout.write(JSON.stringify({type:'assistant',message:{role:'assistant',content:[{type:'text',text:'无法调用 review_claim_batch：MCP 连接失败 Bearer secret-token-123 api_key=leak456'}]}})+'\n');
+process.exit(0);
+`;
+  const summaryFixture = await makeInput('antigravity', summaryScript);
+  let summarySession: Awaited<ReturnType<typeof launchAIHost>> | undefined;
+  try {
+    summarySession = launchAIHost(summaryFixture.input);
+    const exit = await withExitTimeout(summarySession);
+    assert.equal(exit.status, 'succeeded');
+    assert.match(exit.message, /Antigravity 已完成任务；输出摘要：/);
+    assert.match(exit.message, /无法调用 review_claim_batch/);
+    assert.doesNotMatch(exit.message, /secret-token-123/);
+    assert.doesNotMatch(exit.message, /leak456/);
+    assert.doesNotMatch(exit.message, /不应采集用户输入/);
+  } finally {
+    await cleanupSession(summarySession);
+    await summaryFixture.cleanup();
+  }
+
+  const queueScript = String.raw`
+const fs=require('node:fs');const rl=require('node:readline').createInterface({input:process.stdin});
+function send(v){process.stdout.write(JSON.stringify(v)+'\n')}
+send({type:'init',session_id:'agy-queue-session'});
+send({type:'control_request',request_id:'agy-c1',request:{subtype:'can_use_tool',tool_name:'write_file',input:{path:'a.html'}}});
+send({id:402,method:'approval/request',params:{toolName:'edit_file',reason:'第二条并发审批',input:{path:'b.html'}}});
+rl.on('line',line=>{const m=JSON.parse(line);fs.appendFileSync(process.env.STONEMARK_TEST_TRACE,JSON.stringify(m)+'\n');if(m.id===402){send({type:'step_update',step:{text:'全部队列审批已完成'}});setTimeout(()=>process.exit(0),20);}});
+`;
+  const queueFixture = await makeInput('antigravity', queueScript);
+  const approvals: HostApproval[] = [];
+  const waiters: Array<(approval: HostApproval) => void> = [];
+  const nextApproval = () => new Promise<HostApproval>((resolve) => {
+    const existing = approvals.shift();
+    if (existing) resolve(existing);
+    else waiters.push(resolve);
+  });
+  let queueSession: Awaited<ReturnType<typeof launchAIHost>> | undefined;
+  try {
+    queueSession = launchAIHost({
+      ...queueFixture.input,
+      onApproval: (approval) => {
+        const waiter = waiters.shift();
+        if (waiter) waiter(approval);
+        else approvals.push(approval);
+      },
+    });
+    await withReadyTimeout(queueSession);
+    const first = await withApprovalTimeout(nextApproval());
+    assert.match(first.title, /write_file/);
+    assert.equal(approvals.length, 0, '并发第二条审批在首条决策前不应覆盖当前审批');
+    await queueSession.respondApproval(first.approvalId, 'allow');
+    const second = await withApprovalTimeout(nextApproval());
+    assert.match(second.title, /edit_file/);
+    await queueSession.respondApproval(second.approvalId, 'deny');
+    const exit = await withExitTimeout(queueSession);
+    assert.equal(exit.status, 'succeeded');
+    assert.match(exit.message, /全部队列审批已完成/);
+    const trace = (await readFile(queueFixture.tracePath, 'utf8')).trim().split('\n').map(line => JSON.parse(line) as Record<string, unknown>);
+    assert.ok(trace.some(item => item.type === 'control_response' && (item.response as Record<string, unknown>).request_id === 'agy-c1'));
+    assert.ok(trace.some(item => item.id === 402 && (item.result as Record<string, unknown>).outcome === 'rejected'));
+  } finally {
+    await cleanupSession(queueSession);
+    await queueFixture.cleanup();
+  }
+});
+
+test('Codex 兼容可选字段的 fileChange/commandExecution、item/permissions/requestApproval 与 failed 失败原因透传', async () => {
+  const script = String.raw`
+const fs=require('node:fs');const rl=require('node:readline').createInterface({input:process.stdin});
+function send(v){fs.appendFileSync(process.env.STONEMARK_TEST_TRACE,JSON.stringify(v)+'\n');process.stdout.write(JSON.stringify(v)+'\n')}
+rl.on('line',line=>{
+  const m=JSON.parse(line);
+  fs.appendFileSync(process.env.STONEMARK_TEST_TRACE,JSON.stringify(m)+'\n');
+  if(m.method==='initialize')send({id:m.id,result:{}});
+  else if(m.method==='thread/start')send({id:m.id,result:{thread:{id:'thread-v2'}}});
+  else if(m.method==='turn/start'){
+    send({method:'turn/started',params:{threadId:'thread-v2',turn:{id:'turn-v2'}}});
+    send({id:m.id,result:{turn:{id:'turn-v2'}}});
+    // 1. fileChange 无 reason 也无 grantRoot
+    send({id:501,method:'item/fileChange/requestApproval',params:{itemId:'fc-1',startedAtMs:100,threadId:'thread-v2',turnId:'turn-v2'}});
+    // 2. commandExecution 无 cwd
+    send({id:502,method:'item/commandExecution/requestApproval',params:{itemId:'cmd-1',startedAtMs:101,threadId:'thread-v2',turnId:'turn-v2',command:'npm test'}});
+    // 3. item/permissions/requestApproval 批准
+    send({id:503,method:'item/permissions/requestApproval',params:{itemId:'perm-1',startedAtMs:102,threadId:'thread-v2',turnId:'turn-v2',environmentId:null,cwd:'/workspace',reason:'需要读取依赖目录',permissions:{network:{enabled:true},fileSystem:{read:['/workspace/deps'],write:null}}}});
+    // 4. item/permissions/requestApproval 拒绝
+    send({id:504,method:'item/permissions/requestApproval',params:{itemId:'perm-2',startedAtMs:103,threadId:'thread-v2',turnId:'turn-v2',environmentId:null,cwd:'/workspace',reason:'需要额外写入权限',permissions:{network:null,fileSystem:{read:null,write:['/tmp/out']}}}});
+    // 5. item/permissions/requestApproval 错 turn 自动回空权限
+    send({id:505,method:'item/permissions/requestApproval',params:{itemId:'perm-bad',startedAtMs:104,threadId:'thread-v2',turnId:'wrong-turn',environmentId:null,cwd:'/workspace',reason:'wrong turn',permissions:{network:{enabled:true},fileSystem:null}}});
+  } else if(m.id===504){
+    send({method:'turn/completed',params:{threadId:'thread-v2',turn:{id:'turn-v2',status:'failed',error:{message:'模型配额耗尽 api_key=codex-secret-999',codexErrorInfo:null,additionalDetails:null,misalignment:null}}}});
+    setTimeout(()=>process.exit(0),30);
+  }
+});
+`;
+  const fixture = await makeInput('codex', script);
+  const approvals: HostApproval[] = [];
+  const waiters: Array<(approval: HostApproval) => void> = [];
+  const nextApproval = () => new Promise<HostApproval>((resolve) => {
+    const existing = approvals.shift();
+    if (existing) resolve(existing);
+    else waiters.push(resolve);
+  });
+  let session: Awaited<ReturnType<typeof launchAIHost>> | undefined;
+  try {
+    session = launchAIHost({
+      ...fixture.input,
+      onApproval: (approval) => {
+        const waiter = waiters.shift();
+        if (waiter) waiter(approval);
+        else approvals.push(approval);
+      },
+    });
+    await withReadyTimeout(session);
+    const fc = await withApprovalTimeout(nextApproval());
+    assert.equal(fc.canAllow, true, '无 reason/grantRoot 的 fileChange 应允许批准');
+    assert.match(fc.detail, /申请应用工作区文件更改/);
+    await session.respondApproval(fc.approvalId, 'allow');
+
+    const cmd = await withApprovalTimeout(nextApproval());
+    assert.equal(cmd.canAllow, true, '无 cwd 的 commandExecution 应允许批准');
+    assert.match(cmd.detail, /npm test/);
+    await session.respondApproval(cmd.approvalId, 'allow');
+
+    const permAllow = await withApprovalTimeout(nextApproval());
+    assert.equal(permAllow.canAllow, true);
+    assert.match(permAllow.title, /额外权限/);
+    await session.respondApproval(permAllow.approvalId, 'allow');
+
+    const permDeny = await withApprovalTimeout(nextApproval());
+    assert.equal(permDeny.canAllow, true);
+    await session.respondApproval(permDeny.approvalId, 'deny');
+
+    const exit = await withExitTimeout(session);
+    assert.equal(exit.status, 'failed');
+    assert.match(exit.message, /Codex 未能完成任务：模型配额耗尽/);
+    assert.doesNotMatch(exit.message, /codex-secret-999/);
+
+    const trace = (await readFile(fixture.tracePath, 'utf8')).trim().split('\n').map(line => JSON.parse(line) as Record<string, unknown>);
+    const responseFor = (id: number) => trace.find(item => item.id === id && ('result' in item || 'error' in item));
+    assert.deepEqual(responseFor(501)?.result, { decision: 'accept' });
+    assert.deepEqual(responseFor(502)?.result, { decision: 'accept' });
+    assert.deepEqual(responseFor(503)?.result, {
+      permissions: { network: { enabled: true }, fileSystem: { read: ['/workspace/deps'], write: null } },
+      scope: 'turn',
+    });
+    assert.deepEqual(responseFor(504)?.result, { permissions: {}, scope: 'turn' });
+    assert.deepEqual(responseFor(505)?.result, { permissions: {}, scope: 'turn' });
+  } finally {
+    await cleanupSession(session);
+    await fixture.cleanup();
+  }
+});
+
+test('Claude Code 参数去重、大字段编辑折叠不锁死 canAllow，且并发审批队列化与取消清理正常', async () => {
+  const discovered = await discoverHostCommand({
+    host: 'claude-code',
+    command: process.execPath,
+    args: ['-p', '--input-format', 'stream-json', '--output-format=stream-json', '--verbose', '--permission-mode', 'manual', '--permission-prompts=host', '--model', 'custom-model'],
+    provider: null,
+    model: 'ignored-because-custom',
+  });
+  assert.equal(discovered.available, true);
+  assert.equal(discovered.args.filter(arg => arg === '-p' || arg === '--print').length, 1);
+  assert.equal(discovered.args.filter(arg => arg === '--input-format' || arg.startsWith('--input-format=')).length, 1);
+  assert.equal(discovered.args.filter(arg => arg === '--output-format' || arg.startsWith('--output-format=')).length, 1);
+  assert.equal(discovered.args.filter(arg => arg === '--verbose').length, 1);
+  assert.equal(discovered.args.filter(arg => arg === '--permission-mode' || arg.startsWith('--permission-mode=')).length, 1);
+  assert.equal(discovered.args.filter(arg => arg === '--permission-prompts' || arg.startsWith('--permission-prompts=')).length, 1);
+  assert.equal(discovered.args.filter(arg => arg === '--model' || arg.startsWith('--model=')).length, 1);
+
+  const largeHtmlOld = `<div>${'A'.repeat(2400)}</div>`;
+  const largeHtmlNew = `<div>${'B'.repeat(2500)}</div>`;
+  const script = String.raw`
+const fs=require('node:fs');const rl=require('node:readline').createInterface({input:process.stdin});
+function send(v){process.stdout.write(JSON.stringify(v)+'\n')}
+send({type:'system',subtype:'init',session_id:'claude-queue-session'});
+rl.on('line',line=>{
+  const m=JSON.parse(line);
+  fs.appendFileSync(process.env.STONEMARK_TEST_TRACE,JSON.stringify(m)+'\n');
+  if(m.type==='control_request'&&m.request.subtype==='initialize'){
+    send({type:'control_response',response:{subtype:'success',request_id:m.request_id,response:{}}});
+  } else if(m.type==='user'){
+    process.stdout.write([
+      {type:'control_request',request_id:'c-req-1',request:{subtype:'can_use_tool',tool_name:'Edit',input:{file_path:'orders.html',old_string:${JSON.stringify(largeHtmlOld)},new_string:${JSON.stringify(largeHtmlNew)}}}},
+      {type:'control_request',request_id:'c-req-2',request:{subtype:'can_use_tool',tool_name:'Edit',input:{file_path:'cancel-me.html',patch:${JSON.stringify('+'.repeat(1200))}}}},
+      {type:'control_request',request_id:'c-req-3',request:{subtype:'can_use_tool',tool_name:'Edit',input:{file_path:'third.html',oldText:'old',newText:'new'}}},
+      {type:'control_cancel_request',request_id:'c-req-2'},
+    ].map(v=>JSON.stringify(v)).join('\n')+'\n');
+  } else if(m.type==='control_response'&&m.response.request_id==='c-req-3'){
+    send({type:'result',is_error:false});
+  }
+});
+rl.on('close',()=>process.exit(0));
+`;
+  const fixture = await makeInput('claude-code', script);
+  const approvals: HostApproval[] = [];
+  const waiters: Array<(approval: HostApproval) => void> = [];
+  const nextApproval = () => new Promise<HostApproval>((resolve) => {
+    const existing = approvals.shift();
+    if (existing) resolve(existing);
+    else waiters.push(resolve);
+  });
+  let session: Awaited<ReturnType<typeof launchAIHost>> | undefined;
+  try {
+    session = launchAIHost({
+      ...fixture.input,
+      onApproval: (approval) => {
+        const waiter = waiters.shift();
+        if (waiter) waiter(approval);
+        else approvals.push(approval);
+      },
+    });
+    await withReadyTimeout(session);
+    const first = await withApprovalTimeout(nextApproval());
+    assert.equal(first.canAllow, true, '大 HTML 编辑字段折叠后应允许批准');
+    assert.match(first.detail, /\[内容 2411 字符已折叠\]/);
+    assert.match(first.detail, /\[内容 2511 字符已折叠\]/);
+    assert.equal(approvals.length, 0);
+    await session.respondApproval(first.approvalId, 'allow');
+
+    // c-req-2 已被 control_cancel_request 取消，下一条应当直接是 c-req-3
+    const third = await withApprovalTimeout(nextApproval());
+    assert.match(third.detail, /third\.html/);
+    assert.equal(third.canAllow, true);
+    await session.respondApproval(third.approvalId, 'deny');
+
+    const exit = await withExitTimeout(session);
+    assert.equal(exit.status, 'succeeded');
+    const trace = (await readFile(fixture.tracePath, 'utf8')).trim().split('\n').map(line => JSON.parse(line) as Record<string, unknown>);
+    const resp1 = trace.find(item => item.type === 'control_response' && (item.response as Record<string, unknown>).request_id === 'c-req-1');
+    assert.ok(resp1, '必须回传首条审批结果');
+    const updatedInput = ((resp1.response as Record<string, unknown>).response as Record<string, unknown>).updatedInput as Record<string, unknown>;
+    assert.equal(updatedInput.old_string, largeHtmlOld, '批准回传的 updatedInput 必须保留未折叠的原始文本');
+    assert.equal(updatedInput.new_string, largeHtmlNew);
+    assert.equal(trace.some(item => item.type === 'control_response' && (item.response as Record<string, unknown>).request_id === 'c-req-2'), false, '被取消的排队审批不应再发送响应');
+  } finally {
+    await cleanupSession(session);
+    await fixture.cleanup();
+  }
+});
+
+test('DSH 审批队列化、大字段折叠、无 callId 审批允许批准，且 shutdown 传空对象参数', async () => {
+  const bigPatch = '--- a/index.html\n+++ b/index.html\n' + '+<p>line</p>\n'.repeat(1500);
+  const script = String.raw`
+const fs=require('node:fs');const rl=require('node:readline').createInterface({input:process.stdin});
+let waitRequest=null,sessionId=null;
+function send(v){process.stdout.write(JSON.stringify(v)+'\n')}
+rl.on('line',line=>{
+  const m=JSON.parse(line);
+  fs.appendFileSync(process.env.STONEMARK_TEST_TRACE,JSON.stringify(m)+'\n');
+  if(m.method==='initialize')send({id:m.id,result:{serverInfo:{name:'dsh',version:'fixture'}}});
+  else if(m.method==='session/prompt'){
+    sessionId=m.params.sessionId;
+    send({id:m.id,result:{messageId:'msg-1'}});
+    send({method:'session.event',params:{sessionId,event:{type:'tool/call',data:{callId:'call-big',name:'apply_patch',arguments:JSON.stringify({file:'index.html',patch:${JSON.stringify(bigPatch)}})}}}});
+    // 并发发出三条：大文件编辑带 callId、合法无 callId、callId 工具名不匹配
+    send({id:601,method:'approval/request',params:{sessionId,toolName:'apply_patch',callId:'call-big',reason:'应用补丁'}});
+    send({id:602,method:'approval/request',params:{sessionId,toolName:'run_shell',reason:'不带 callId 的合法请求'}});
+    send({id:603,method:'approval/request',params:{sessionId,toolName:'wrong_tool',callId:'call-big',reason:'工具名不匹配'}});
+  } else if(m.method==='session/wait'){
+    waitRequest=m.id;
+  } else if(m.id===602){
+    if(waitRequest!==null)send({id:waitRequest,result:{}});
+  } else if(m.method==='shutdown'){
+    send({id:m.id,result:{}});
+    setTimeout(()=>process.exit(0),20);
+  }
+});
+`;
+  const fixture = await makeInput('dsh', script);
+  const approvals: HostApproval[] = [];
+  const waiters: Array<(approval: HostApproval) => void> = [];
+  const nextApproval = () => new Promise<HostApproval>((resolve) => {
+    const existing = approvals.shift();
+    if (existing) resolve(existing);
+    else waiters.push(resolve);
+  });
+  let session: Awaited<ReturnType<typeof launchAIHost>> | undefined;
+  try {
+    session = launchAIHost({
+      ...fixture.input,
+      onApproval: (approval) => {
+        const waiter = waiters.shift();
+        if (waiter) waiter(approval);
+        else approvals.push(approval);
+      },
+    });
+    await withReadyTimeout(session);
+    const first = await withApprovalTimeout(nextApproval());
+    assert.equal(first.canAllow, true, '大 patch 字段折叠后且在放宽上限内应允许批准');
+    assert.match(first.detail, /字符已折叠/);
+    assert.equal(approvals.length, 0);
+    await session.respondApproval(first.approvalId, 'allow');
+
+    const second = await withApprovalTimeout(nextApproval());
+    assert.equal(second.canAllow, true, '合法但未附带 callId 的审批请求应允许批准');
+    assert.match(second.title, /run_shell/);
+    await session.respondApproval(second.approvalId, 'allow');
+
+    const exit = await withExitTimeout(session);
+    assert.equal(exit.status, 'succeeded');
+    const trace = (await readFile(fixture.tracePath, 'utf8')).trim().split('\n').map(line => JSON.parse(line) as Record<string, unknown>);
+    const shutdownReq = trace.find(item => item.method === 'shutdown');
+    assert.ok(shutdownReq, '退出时必须发送 shutdown 请求');
+    assert.deepEqual(shutdownReq.params, {}, 'shutdown 请求必须携带空对象 params');
+    const mismatchResp = trace.find(item => item.id === 603);
+    assert.deepEqual(mismatchResp?.result, { outcome: 'rejected' });
+    assert.deepEqual(trace.find(item => item.id === 601)?.result, { outcome: 'allowed-once' });
+    assert.deepEqual(trace.find(item => item.id === 602)?.result, { outcome: 'allowed-once' });
+  } finally {
+    await cleanupSession(session);
+    await fixture.cleanup();
+  }
+});
+
+test('Antigravity 启动自动注入 auto 模式、stonemark MCP 允许与高危命令拒绝白名单，并解析 step_update 与 result 事件摘要', async () => {
+  const script = String.raw`
+const fs=require('node:fs');
+fs.writeFileSync(process.env.STONEMARK_TEST_TRACE, JSON.stringify({ argv: process.argv.slice(2) }) + '\n');
+process.stdout.write(JSON.stringify({ event: 'init', conversation_id: 'agy-real-conv-1', init: { permission_mode: 'auto' } }) + '\n');
+process.stdout.write(JSON.stringify({ event: 'step_update', step_update: { conversation_id: 'agy-real-conv-1', step_index: 5, state: 'ACTIVE', step_type: 'agent_response', text_delta: '已完成修复：' } }) + '\n');
+process.stdout.write(JSON.stringify({ event: 'step_update', step_update: { conversation_id: 'agy-real-conv-1', step_index: 5, state: 'DONE', step_type: 'agent_response', text_delta: '2 条问题均已回报。' } }) + '\n');
+process.stdout.write(JSON.stringify({ event: 'result', result: { conversation_id: 'agy-real-conv-1', status: 'SUCCESS', response: '已完成修复：2 条问题均已回报。' } }) + '\n');
+setTimeout(() => process.exit(0), 20);
+`;
+  const fixture = await makeInput('antigravity', script);
+  let session: Awaited<ReturnType<typeof launchAIHost>> | undefined;
+  try {
+    session = launchAIHost({ ...fixture.input, onApproval: () => undefined });
+    await withReadyTimeout(session);
+    const exit = await withExitTimeout(session);
+    assert.equal(exit.status, 'succeeded');
+    assert.equal(session.sessionId, 'agy-real-conv-1');
+    assert.match(exit.message, /输出摘要：已完成修复：2 条问题均已回报。/);
+
+    const trace = JSON.parse((await readFile(fixture.tracePath, 'utf8')).trim()) as { argv: string[] };
+    const modeIdx = trace.argv.indexOf('--mode');
+    assert.ok(modeIdx >= 0 && trace.argv[modeIdx + 1] === 'auto', '应自动注入 --mode auto');
+    const settingsIdx = trace.argv.indexOf('--settings');
+    assert.ok(settingsIdx >= 0, '应自动注入 --settings 权限策略');
+    const parsedSettings = JSON.parse(trace.argv[settingsIdx + 1]!) as { permissions?: { allow?: string[]; deny?: string[] } };
+    assert.ok(parsedSettings.permissions?.allow?.includes('mcp(stonemark/*)'), '白名单必须包含 mcp(stonemark/*)');
+    assert.ok(parsedSettings.permissions?.deny?.includes('command(git push)'), '拒绝列表应拦截高危提交/推送命令');
+    assert.ok(!trace.argv.includes('--dangerously-skip-permissions'), '严禁注入全局跳过权限参数');
+  } finally {
+    await cleanupSession(session);
+    await fixture.cleanup();
   }
 });

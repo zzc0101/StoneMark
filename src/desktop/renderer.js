@@ -731,6 +731,8 @@ window.stonemarkViewBridge = Object.freeze({
     return flushCanvasBounds();
   },
   flushCanvasBounds,
+  setAnnotateAdjustMode(opts) { return desktop.setAnnotateAdjustMode?.(opts); },
+  onAnnotateAdjustKey(handler) { return desktop.onAnnotateAdjustKey?.(handler) || (() => {}); },
   openProject() { query('#choose-project').click(); },
   saveCurrent() {
     if (typeof window.stonemarkSaveCurrent === 'function') return window.stonemarkSaveCurrent();

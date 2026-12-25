@@ -4,6 +4,7 @@ import {readFileSync} from 'node:fs';
 import {mkdtemp, mkdir, readFile, rm, writeFile} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import {pathToFileURL} from 'node:url';
 import {runInNewContext} from 'node:vm';
 import {prepareAppDirectory} from '../scripts/prepare-app-directory.mjs';
 
@@ -453,4 +454,439 @@ test('面板关闭与重开只保留一份状态订阅，页面销毁时解除�
   assert.equal(harness.listenerCount(),1);
   harness.unload();
   assert.equal(harness.listenerCount(),0);
+});
+
+class SettingsDomNode {
+  nodeType = 1;
+  tagName: string;
+  parentNode: SettingsDomNode | null = null;
+  childNodes: SettingsDomNode[] = [];
+  attrs = new Map<string, string>();
+  style: Record<string, string> = {};
+  listeners = new Map<string, Array<(ev: any) => void>>();
+  _text = '';
+  id = '';
+  name = '';
+  type = '';
+  value = '';
+  title = '';
+  placeholder = '';
+  disabled = false;
+  checked = false;
+  selected = false;
+  hidden = false;
+  open = false;
+  rows = 0;
+  dataset: Record<string, string>;
+
+  constructor(tagName: string, nodeType = 1) {
+    this.tagName = tagName.toUpperCase();
+    this.nodeType = nodeType;
+    this.dataset = new Proxy({} as Record<string, string>, {
+      get: (_target, prop: string) => this.attrs.get(`data-${prop.replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`)}`),
+      set: (_target, prop: string, val: string) => {
+        this.attrs.set(`data-${prop.replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`)}`, String(val));
+        return true;
+      },
+      deleteProperty: (_target, prop: string) => {
+        this.attrs.delete(`data-${prop.replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`)}`);
+        return true;
+      },
+    });
+  }
+
+  get children(): SettingsDomNode[] { return this.childNodes.filter((n) => n.nodeType === 1); }
+  get isConnected(): boolean {
+    let cur: SettingsDomNode | null = this;
+    while (cur) { if (cur.tagName === 'BODY' || cur.tagName === 'HTML') return true; cur = cur.parentNode; }
+    return false;
+  }
+  get className(): string { return this.attrs.get('class') || ''; }
+  set className(value: string) { this.attrs.set('class', String(value || '')); }
+  get classList() {
+    const getSet = () => new Set(this.className.split(/\s+/).filter(Boolean));
+    return {
+      add: (...names: string[]) => { const s = getSet(); for (const n of names) if (n) s.add(n); this.className = [...s].join(' '); },
+      remove: (...names: string[]) => { const s = getSet(); for (const n of names) s.delete(n); this.className = [...s].join(' '); },
+      contains: (name: string) => getSet().has(name),
+      toggle: (name: string, force?: boolean) => {
+        const s = getSet();
+        const next = force === undefined ? !s.has(name) : Boolean(force);
+        if (next) s.add(name); else s.delete(name);
+        this.className = [...s].join(' ');
+        return next;
+      },
+    };
+  }
+  get textContent(): string {
+    if (this.nodeType === 3) return this._text;
+    if (!this.childNodes.length) return this._text;
+    return this.childNodes.map((c) => c.textContent).join('');
+  }
+  set textContent(value: string) {
+    this._text = String(value ?? '');
+    if (this.nodeType !== 3) {
+      for (const child of this.childNodes) child.parentNode = null;
+      this.childNodes = [];
+    }
+  }
+  setAttribute(name: string, value: string) {
+    const val = String(value);
+    this.attrs.set(name, val);
+    if (name === 'id') this.id = val;
+    if (name === 'name') this.name = val;
+    if (name === 'type') this.type = val;
+    if (name === 'title') this.title = val;
+  }
+  getAttribute(name: string): string | null {
+    if (name === 'id' && this.id) return this.id;
+    if (name === 'class') return this.className || null;
+    return this.attrs.has(name) ? this.attrs.get(name)! : null;
+  }
+  removeAttribute(name: string) { this.attrs.delete(name); }
+  append(...items: Array<SettingsDomNode | string | null | undefined>) {
+    for (const item of items) {
+      if (item === null || item === undefined) continue;
+      if (typeof item === 'string') {
+        const txt = new SettingsDomNode('#TEXT', 3);
+        txt._text = item;
+        txt.parentNode = this;
+        this.childNodes.push(txt);
+      } else if (item.tagName === '#FRAGMENT') {
+        for (const c of [...item.childNodes]) { c.parentNode = this; this.childNodes.push(c); }
+        item.childNodes = [];
+      } else {
+        item.remove();
+        item.parentNode = this;
+        this.childNodes.push(item);
+      }
+    }
+  }
+  replaceChildren(...items: Array<SettingsDomNode | string | null | undefined>) {
+    for (const child of this.childNodes) child.parentNode = null;
+    this.childNodes = [];
+    this.append(...items);
+  }
+  remove() {
+    if (!this.parentNode) return;
+    const idx = this.parentNode.childNodes.indexOf(this);
+    if (idx >= 0) this.parentNode.childNodes.splice(idx, 1);
+    this.parentNode = null;
+  }
+  addEventListener(type: string, fn: (ev: any) => void) {
+    const list = this.listeners.get(type) || [];
+    list.push(fn);
+    this.listeners.set(type, list);
+  }
+  removeEventListener(type: string, fn: (ev: any) => void) {
+    const list = this.listeners.get(type) || [];
+    const idx = list.indexOf(fn);
+    if (idx >= 0) list.splice(idx, 1);
+  }
+  dispatchEvent(ev: any) {
+    const event = { type: ev?.type || '', target: this, currentTarget: this, preventDefault() {}, stopPropagation() {}, ...ev };
+    const propHandler = (this as any)[`on${event.type}`];
+    if (typeof propHandler === 'function') propHandler(event);
+    for (const fn of [...(this.listeners.get(event.type) || [])]) fn(event);
+    return true;
+  }
+  click() { if (!this.disabled) this.dispatchEvent({ type: 'click' }); }
+  focus() {}
+  matches(selector: string): boolean {
+    for (const part of selector.split(',').map((s) => s.trim()).filter(Boolean)) {
+      let rest = part;
+      const tagMatch = rest.match(/^([a-zA-Z0-9_-]+)/);
+      if (tagMatch) { if (this.tagName !== tagMatch[1].toUpperCase()) continue; rest = rest.slice(tagMatch[0].length); }
+      const idMatch = rest.match(/#([a-zA-Z0-9_-]+)/);
+      if (idMatch) { if (this.id !== idMatch[1]) continue; rest = rest.replace(idMatch[0], ''); }
+      let ok = true;
+      for (const m of rest.matchAll(/\[([a-zA-Z0-9_-]+)(?:="([^"]*)")?\]/g)) {
+        const val = this.getAttribute(m[1]);
+        if (m[2] === undefined ? val === null : val !== m[2]) { ok = false; break; }
+        rest = rest.replace(m[0], '');
+      }
+      if (!ok) continue;
+      for (const m of rest.matchAll(/\.([a-zA-Z0-9_-]+)/g)) {
+        if (!this.classList.contains(m[1])) { ok = false; break; }
+      }
+      if (ok) return true;
+    }
+    return false;
+  }
+  querySelectorAll(selector: string): SettingsDomNode[] {
+    const out: SettingsDomNode[] = [];
+    const visit = (node: SettingsDomNode) => {
+      for (const child of node.childNodes) {
+        if (child.nodeType === 1) {
+          if (child.matches(selector)) out.push(child);
+          visit(child);
+        }
+      }
+    };
+    visit(this);
+    return out;
+  }
+  querySelector(selector: string): SettingsDomNode | null { return this.querySelectorAll(selector)[0] ?? null; }
+}
+
+function installSettingsDomEnv() {
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  const prevLoc = globalThis.location;
+  const prevHist = globalThis.history;
+  const prevStorage = globalThis.localStorage;
+  const prevHTML = globalThis.HTMLElement;
+  const prevNode = globalThis.Node;
+
+  const html = new SettingsDomNode('html');
+  const body = new SettingsDomNode('body');
+  const ui = new SettingsDomNode('div');
+  ui.className = 'c-ui';
+  const root = new SettingsDomNode('div');
+  ui.append(root);
+  body.append(ui);
+  html.append(body);
+
+  const storageMap = new Map<string, string>();
+  const storage = {
+    getItem: (k: string) => storageMap.get(k) ?? null,
+    setItem: (k: string, v: string) => { storageMap.set(k, String(v)); },
+    removeItem: (k: string) => { storageMap.delete(k); },
+    clear: () => { storageMap.clear(); },
+  };
+  const winListeners = new Map<string, Array<(ev: any) => void>>();
+  const locationObj = { hash: '#/settings?tab=ai', pathname: '/shell.html', search: '' };
+  const historyObj = { state: {}, length: 1, pushState() {}, replaceState() {}, back() {} };
+
+  const doc: any = {
+    documentElement: html,
+    body,
+    createElement: (tag: string) => new SettingsDomNode(tag),
+    createElementNS: (_ns: string, tag: string) => new SettingsDomNode(tag),
+    createTextNode: (text: string) => { const n = new SettingsDomNode('#TEXT', 3); n._text = text; return n; },
+    createDocumentFragment: () => new SettingsDomNode('#FRAGMENT'),
+    querySelector: (sel: string) => html.querySelector(sel),
+    querySelectorAll: (sel: string) => html.querySelectorAll(sel),
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const win: any = {
+    document: doc,
+    location: locationObj,
+    history: historyObj,
+    localStorage: storage,
+    matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+    addEventListener: (type: string, fn: (ev: any) => void) => {
+      const list = winListeners.get(type) || [];
+      list.push(fn);
+      winListeners.set(type, list);
+    },
+    removeEventListener: (type: string, fn: (ev: any) => void) => {
+      const list = winListeners.get(type) || [];
+      const idx = list.indexOf(fn);
+      if (idx >= 0) list.splice(idx, 1);
+    },
+    dispatchEvent: (ev: any) => {
+      for (const fn of [...(winListeners.get(ev?.type) || [])]) fn(ev);
+      return true;
+    },
+    stonemarkDesktop: { platform: 'darwin' },
+  };
+
+  globalThis.document = doc;
+  globalThis.window = win;
+  globalThis.location = locationObj as any;
+  globalThis.history = historyObj as any;
+  globalThis.localStorage = storage as any;
+  globalThis.HTMLElement = SettingsDomNode as any;
+  globalThis.Node = SettingsDomNode as any;
+
+  return {
+    root,
+    win,
+    storageMap,
+    restore() {
+      globalThis.document = prevDoc;
+      globalThis.window = prevWin;
+      globalThis.location = prevLoc;
+      globalThis.history = prevHist;
+      globalThis.localStorage = prevStorage;
+      globalThis.HTMLElement = prevHTML;
+      globalThis.Node = prevNode;
+    },
+  };
+}
+
+const flushUi = (n = 6) => new Promise<void>((resolve) => {
+  let left = n;
+  const step = () => { if (--left <= 0) resolve(); else setTimeout(step, 0); };
+  step();
+});
+
+test('设置页 AI 接入：Antigravity 路径提示更正为 ~/.gemini/config/mcp_config.json 并说明自动同步', async () => {
+  const env = installSettingsDomEnv();
+  const cleanups: Array<() => void> = [];
+  try {
+    env.win.stonemarkViewBridge = {
+      snapshot: () => ({ context: { kind: 'workspace', workspaceId: 'ws-agy' }, workspaceId: 'ws-agy' }),
+    };
+    env.win.stonemarkDesktop = {
+      platform: 'darwin',
+      getThemePreference: async () => 'light',
+      getAppPreferences: async () => ({ defaultViewport: { mode: 'responsive', zoom: 'fit' }, defaultAIHost: 'antigravity', startupPage: 'home', defaultExportDir: null }),
+      handoffSetup: async () => ({ content: '{"mcpServers":{"stonemark":{}}}' }),
+      getAIHostConfiguration: async (host: string) => ({
+        configuration: { host, command: null, args: [], provider: null, model: null },
+        discovery: { available: true, resolvedPath: '/usr/local/bin/agy' },
+      }),
+    };
+
+    const { mountSettings } = await import(pathToFileURL(path.resolve('src/desktop/views/settings.js')).href);
+    await mountSettings(env.root, {}, {
+      isCurrent: () => true,
+      search: new URLSearchParams('tab=ai'),
+      cleanup: (fn: () => void) => cleanups.push(fn),
+    });
+    await flushUi(8);
+
+    const text = env.root.textContent;
+    assert.match(text, /~\/\.gemini\/config\/mcp_config\.json/u);
+    assert.doesNotMatch(text, /~\/\.gemini\/antigravity\/mcp_config\.json/u);
+    assert.match(text, /自动同步/u);
+  } finally {
+    for (const fn of cleanups) fn();
+    env.restore();
+  }
+});
+
+test('设置页 AI 接入：工作区配置为空时自动将 localStorage 本机预配同步到项目数据库并更新版本', async () => {
+  const env = installSettingsDomEnv();
+  const cleanups: Array<() => void> = [];
+  try {
+    env.storageMap.set('stonemark.aiHostPreconfig.dsh', JSON.stringify({
+      host: 'dsh',
+      command: '/usr/local/bin/dsh',
+      args: ['--profile', 'work'],
+      provider: 'deepseek',
+      model: 'deepseek-reasoner',
+    }));
+    const saveCalls: any[] = [];
+    env.win.stonemarkViewBridge = {
+      snapshot: () => ({ context: { kind: 'workspace', workspaceId: 'ws-sync' }, workspaceId: 'ws-sync' }),
+    };
+    env.win.stonemarkDesktop = {
+      platform: 'darwin',
+      getThemePreference: async () => 'light',
+      getAppPreferences: async () => ({ defaultViewport: { mode: 'responsive', zoom: 'fit' }, defaultAIHost: 'dsh', startupPage: 'home', defaultExportDir: null }),
+      handoffSetup: async () => ({ content: '[]' }),
+      getAIHostConfiguration: async (host: string) => ({
+        configuration: { host, command: null, args: [], provider: null, model: null },
+        discovery: { available: true, resolvedPath: '/usr/local/bin/dsh' },
+      }),
+      saveAIHostConfiguration: async (input: any) => {
+        saveCalls.push(input);
+        return { ...input.configuration, version: saveCalls.length === 1 ? 3 : 4 };
+      },
+    };
+
+    const { mountSettings } = await import(pathToFileURL(path.resolve('src/desktop/views/settings.js')).href);
+    await mountSettings(env.root, {}, {
+      isCurrent: () => true,
+      search: new URLSearchParams('tab=ai'),
+      cleanup: (fn: () => void) => cleanups.push(fn),
+    });
+    await flushUi(10);
+
+    assert.equal(saveCalls.length, 1, '打开项目后应自动同步本机预配到工作区数据库');
+    assert.deepEqual(saveCalls[0], {
+      configuration: {
+        host: 'dsh',
+        command: '/usr/local/bin/dsh',
+        args: ['--profile', 'work'],
+        provider: 'deepseek',
+        model: 'deepseek-reasoner',
+      },
+      expectedVersion: null,
+    });
+    assert.equal(env.root.querySelector('[data-settings-host-provider]')!.value, 'deepseek');
+    assert.equal(env.root.querySelector('[data-settings-host-model]')!.value, 'deepseek-reasoner');
+    const dirtyBar = env.root.querySelector('[data-settings-dirty-bar]')!;
+    assert.equal(dirtyBar.classList.contains('c-show'), false, '同步成功后不应停留在未保存脏状态');
+    assert.match(env.root.querySelector('.c-settings-status')!.textContent, /已将本机预配自动同步到当前项目/u);
+
+    // 后续修改模型并点击保存时应携带同步后的最新 version=3
+    const modelInput = env.root.querySelector('[data-settings-host-model]')!;
+    modelInput.value = 'deepseek-chat';
+    modelInput.dispatchEvent({ type: 'input' });
+    assert.equal(dirtyBar.classList.contains('c-show'), true);
+    env.root.querySelector('[data-settings-dirty-save]')!.click();
+    await flushUi(8);
+    assert.equal(saveCalls.length, 2);
+    assert.equal(saveCalls[1].expectedVersion, 3);
+    assert.equal(saveCalls[1].configuration.model, 'deepseek-chat');
+  } finally {
+    for (const fn of cleanups) fn();
+    env.restore();
+  }
+});
+
+test('设置页 AI 接入：自动同步预配失败时保留服务端空配置为基准并展示未保存栏供手动保存', async () => {
+  const env = installSettingsDomEnv();
+  const cleanups: Array<() => void> = [];
+  try {
+    env.storageMap.set('stonemark.aiHostPreconfig.dsh', JSON.stringify({
+      host: 'dsh',
+      command: '',
+      args: [],
+      provider: 'deepseek',
+      model: 'deepseek-chat',
+    }));
+    let attempt = 0;
+    const saveCalls: any[] = [];
+    env.win.stonemarkViewBridge = {
+      snapshot: () => ({ context: { kind: 'workspace', workspaceId: 'ws-fallback' }, workspaceId: 'ws-fallback' }),
+    };
+    env.win.stonemarkDesktop = {
+      platform: 'darwin',
+      getThemePreference: async () => 'light',
+      getAppPreferences: async () => ({ defaultViewport: { mode: 'responsive', zoom: 'fit' }, defaultAIHost: 'dsh', startupPage: 'home', defaultExportDir: null }),
+      handoffSetup: async () => ({ content: '[]' }),
+      getAIHostConfiguration: async (host: string) => ({
+        configuration: { host, command: null, args: [], provider: null, model: null },
+        discovery: { available: true, resolvedPath: '/usr/local/bin/dsh' },
+      }),
+      saveAIHostConfiguration: async (input: any) => {
+        attempt += 1;
+        saveCalls.push(input);
+        if (attempt === 1) throw new Error('暂存数据库忙');
+        return { ...input.configuration, version: 1 };
+      },
+    };
+
+    const { mountSettings } = await import(pathToFileURL(path.resolve('src/desktop/views/settings.js')).href);
+    await mountSettings(env.root, {}, {
+      isCurrent: () => true,
+      search: new URLSearchParams('tab=ai'),
+      cleanup: (fn: () => void) => cleanups.push(fn),
+    });
+    await flushUi(10);
+
+    assert.equal(attempt, 1);
+    assert.equal(env.root.querySelector('[data-settings-host-provider]')!.value, 'deepseek');
+    assert.equal(env.root.querySelector('[data-settings-host-model]')!.value, 'deepseek-chat');
+    const dirtyBar = env.root.querySelector('[data-settings-dirty-bar]')!;
+    assert.equal(dirtyBar.classList.contains('c-show'), true, '自动同步失败时必须将表单标记为未保存脏状态');
+    assert.equal(dirtyBar.getAttribute('aria-hidden'), 'false');
+
+    // 用户手动点击保存更改后可正常写入项目配置并收起未保存栏
+    env.root.querySelector('[data-settings-dirty-save]')!.click();
+    await flushUi(10);
+    assert.equal(attempt, 2);
+    assert.equal(saveCalls[1].configuration.provider, 'deepseek');
+    assert.equal(saveCalls[1].configuration.model, 'deepseek-chat');
+    assert.equal(dirtyBar.classList.contains('c-show'), false);
+  } finally {
+    for (const fn of cleanups) fn();
+    env.restore();
+  }
 });

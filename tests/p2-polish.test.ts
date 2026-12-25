@@ -500,12 +500,15 @@ test('P2 统一 16px SVG 图标库完整覆盖核心与导航图标，并在四�
       env.doc.createElementNS = origCreateNS;
     }
 
-    // 校验 4 个视图已使用 iconEl 且不再保留旧裸字符按钮
+    // 校验 4 个视图及共享顶栏导航已使用 iconEl 且不再保留旧裸字符按钮
     const workbenchSrc = readFileSync('src/desktop/views/workbench.js', 'utf8');
+    const workbenchNavSrc = readFileSync('src/desktop/ui/workbench-nav.js', 'utf8');
     const annotateSrc = readFileSync('src/desktop/views/annotate.js', 'utf8');
     const recordingSrc = readFileSync('src/desktop/views/recording.js', 'utf8');
     const presentSrc = readFileSync('src/desktop/views/present.js', 'utf8');
-    assert.match(workbenchSrc, /iconEl\('arrow-left'\)/u);
+    assert.match(workbenchNavSrc, /iconEl\('arrow-left'\)/u);
+    assert.match(workbenchNavSrc, /iconEl\('arrow-right'\)/u);
+    assert.doesNotMatch(workbenchNavSrc, /button\('←'|button\('→'/u);
     assert.match(workbenchSrc, /iconEl\('minus'\)/u);
     assert.match(workbenchSrc, /iconEl\('plus'\)/u);
     assert.match(workbenchSrc, /iconEl\('locate'\)/u);

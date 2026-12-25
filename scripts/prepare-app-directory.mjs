@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 
 const desktopAssets = [
-  'preload.cjs', 'preview-input.cjs', 'shell.html', 'renderer.js', 'review-editor.js',
+  'preload.cjs', 'preview-input.cjs', 'present-overlay-preload.cjs', 'present-overlay.html', 'shell.html', 'renderer.js', 'review-editor.js',
   'feedback-panel.js', 'handoff-panel.js', 'delivery-panel.js', 'ai-host-panel.js',
   'replay-panel.js', 'flow-panel.js', 'verification-panel.js', 'settings-panel.js',
 ];

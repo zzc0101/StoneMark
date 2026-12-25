@@ -641,7 +641,7 @@ test('设置页 AI 接入、快捷键与诊断与数据 Tab：胶囊同步、键
     agyPill.click();
     await tick(6);
     assert.equal(env.root.querySelector('[data-settings-ai-host-select]')!.value, 'antigravity');
-    assert.match(env.root.textContent, /~\/\.gemini\/antigravity\/mcp_config\.json/u);
+    assert.match(env.root.textContent, /~\/\.gemini\/config\/mcp_config\.json/u);
 
     // 切换到快捷键 Tab：macOS 展示 ⌘ 与两组快捷键，工作台模式热键与真实绑定一致（V / H / C / R / P）
     env.root.querySelector('[data-tab="shortcuts"]')!.click();

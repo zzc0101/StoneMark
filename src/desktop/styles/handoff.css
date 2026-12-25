@@ -1,8 +1,20 @@
 .c-handoff-page{max-width:1180px;margin:0 auto}
+.c-handoff-page .c-page-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.c-handoff-toolbar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;padding:10px 26px;border-bottom:1px solid var(--line);background:var(--card)}
+.c-handoff-filter-group{display:flex;align-items:center;flex-wrap:wrap;gap:8px;min-width:0}
+.c-handoff-filter-label{font-size:11.5px;font-weight:600;color:var(--muted);white-space:nowrap}
+.c-handoff-project-select{width:auto;min-width:180px;max-width:280px;height:30px}
+.c-handoff-host-tabs{display:inline-flex;align-items:center;flex-wrap:wrap;gap:4px;padding:3px;border:1px solid var(--line);border-radius:9px;background:var(--paper-2)}
+.c-handoff-host-tab{display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 10px;border:0;border-radius:6px;background:transparent;color:var(--ink-2);font:inherit;font-size:11.5px;font-weight:500;cursor:pointer;white-space:nowrap;transition:background var(--dur) var(--ease),color var(--dur) var(--ease),box-shadow var(--dur) var(--ease)}
+.c-handoff-host-tab:hover{color:var(--ink)}
+.c-handoff-host-tab[aria-pressed="true"]{background:var(--card);color:var(--accent-ink);font-weight:600;box-shadow:var(--shadow-sm)}
+.c-handoff-host-tab .c-tab-count{font-family:var(--mono);font-size:10.5px;color:var(--muted);font-variant-numeric:tabular-nums}
+.c-handoff-host-tab[aria-pressed="true"] .c-tab-count{color:var(--accent-ink)}
 .c-handoff-content{padding:18px 26px 30px}
-.c-handoff-layout{display:grid;grid-template-columns:280px minmax(0,1fr);gap:14px;align-items:start}
+.c-handoff-layout{display:grid;grid-template-columns:292px minmax(0,1fr);gap:14px;align-items:start}
 .c-handoff-list{display:flex;flex-direction:column;gap:8px}
 .c-handoff-item{display:flex;flex-direction:column;align-items:flex-start;gap:6px;padding:12px;text-align:left;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--ink);box-shadow:var(--shadow-sm),var(--card-top-highlight);transition:border-color var(--dur) var(--ease),background var(--dur) var(--ease),box-shadow var(--dur) var(--ease)}
+.c-handoff-item-project{max-width:100%}
 .c-handoff-item:hover{border-color:var(--line-2);background:var(--paper-2)}
 .c-handoff-item.c-on{border-color:var(--accent-border);background:var(--accent-wash);box-shadow:var(--shadow-sm)}
 .c-handoff-detail{display:flex;flex-direction:column;gap:12px;min-width:0}
@@ -12,7 +24,9 @@
 .c-handoff-items{display:flex;flex-direction:column}
 .c-handoff-row{display:flex;align-items:flex-start;gap:10px;padding:11px 0;border-bottom:1px dotted var(--line)}
 .c-handoff-row:last-child{border-bottom:0}
-.c-handoff-row-end{display:flex;align-items:center;gap:8px;flex:none}
+.c-handoff-row-end{display:inline-flex;align-items:center;gap:8px;flex:none;white-space:nowrap}
+.c-handoff-row-status,.c-handoff-row-action{display:inline-flex;align-items:center;flex:none}
+.c-handoff-status-wrap{display:inline-flex;align-items:center;gap:7px;flex:none;white-space:nowrap}
 .c-step-no{width:22px;height:22px;border-radius:50%;background:var(--sage-soft);border:1px solid transparent;display:grid;place-items:center;font-size:11px;font-variant-numeric:tabular-nums;color:var(--sage-ink);flex:none;font-weight:600}
 .c-approval-box{padding:12px 14px;border:1px solid var(--amber-border);background:var(--amber-bg);color:var(--ink);border-radius:10px}
 .c-approval-box .c-btn{margin:8px 8px 0 0}
@@ -34,7 +48,7 @@
 .c-ui .c-handoff-progress-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
 .c-ui .c-handoff-progress-label{display:inline-flex;align-items:center;gap:7px;font-size:12px;font-weight:600;color:var(--ink);min-width:0}
 .c-ui .c-handoff-progress-pct{font-family:var(--mono);font-size:11px;font-variant-numeric:tabular-nums;color:var(--muted);flex:none}
-.c-ui .c-handoff-live-dot{width:7px;height:7px;border-radius:50%;background:var(--accent);flex:none;box-shadow:0 0 0 3px var(--accent-soft);animation:c-handoff-pulse 1.6s ease-in-out infinite}
+.c-ui .c-handoff-live-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--accent);flex:none;box-shadow:0 0 0 3px var(--accent-soft);animation:c-handoff-pulse 1.6s ease-in-out infinite}
 @keyframes c-handoff-pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.45;transform:scale(.86)}}
 .c-ui .c-handoff-progress-track{position:relative;width:100%;height:6px;border-radius:999px;background:var(--line);overflow:hidden}
 .c-ui .c-handoff-progress-fill{position:relative;height:100%;border-radius:999px;background:var(--accent);transition:width 240ms cubic-bezier(.22,1,.36,1);overflow:hidden}
@@ -43,7 +57,8 @@
 .c-ui .c-handoff-instruction{display:block;width:100%;height:auto;min-height:118px;margin-top:10px;padding:9px 11px;border:1px solid var(--line);border-radius:9px;background:var(--paper-2);color:var(--ink);font-family:var(--mono);font-size:11px;line-height:1.6;resize:vertical;box-sizing:border-box}
 .c-ui .c-handoff-approval-slot:empty{display:none}
 .c-ui .c-handoff-approval-card{border-color:var(--amber-border);border-left:3px solid var(--clay)}
-.c-ui .c-btn.c-handoff-compare-btn{height:24px;min-height:24px;padding:0 9px;font-size:11px;border-color:transparent;background:var(--accent-soft);color:var(--accent-ink);font-weight:500;box-shadow:none}
+.c-ui .c-btn.c-handoff-compare-btn{height:26px;min-height:26px;padding:0 10px;border-radius:7px;font-size:11.5px;border-color:transparent;background:var(--accent-soft);color:var(--accent-ink);font-weight:500;box-shadow:none}
 .c-ui .c-btn.c-handoff-compare-btn:hover:not(:disabled){background:var(--accent);color:#FFFFFF}
-.c-ui .c-handoff-rev-chip{display:inline-flex;align-items:center;gap:4px;height:20px;padding:0 8px;border-radius:999px;border:1px solid transparent;background:var(--accent-soft);color:var(--accent-ink);font-family:var(--mono);font-size:11px;font-weight:600;font-variant-numeric:tabular-nums;line-height:1;white-space:nowrap;flex:none}
-.c-ui .c-handoff-rev-chip .c-svg-icon{width:12px;height:12px;flex:none}
+.c-ui .c-handoff-row-status .c-status{height:22px;min-height:22px;padding:0 8px;line-height:1}
+.c-ui .c-handoff-rev-chip{display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 8px;border-radius:999px;border:1px solid var(--line);background:var(--paper-2);color:var(--ink-2);font-family:var(--mono);font-size:11px;font-weight:500;font-variant-numeric:tabular-nums;line-height:1;white-space:nowrap;flex:none}
+.c-ui .c-handoff-rev-chip .c-svg-icon{width:12px;height:12px;flex:none;color:var(--muted)}

@@ -59,11 +59,19 @@ function textResult(value: unknown) {
 }
 
 export function createServer() {
-  const boundWorkspaceId = process.env.STONEMARK_WORKSPACE_ID;
+  const boundWorkspaceId = process.env.STONEMARK_WORKSPACE_ID?.trim() || undefined;
+  if (process.env.STONEMARK_WORKSPACE_ID !== undefined && !boundWorkspaceId) {
+    delete process.env.STONEMARK_WORKSPACE_ID;
+  }
   const server = new McpServer({ name: 'stonemark-workspace', version: applicationVersion() });
   const workspaceFor = (workspaceId: string) => {
     if (boundWorkspaceId && boundWorkspaceId !== workspaceId) {
-      throw Object.assign(new Error('请求工作区与此 MCP 进程绑定的工作区不一致'), { code: 'WORKSPACE_MISMATCH' });
+      throw Object.assign(
+        new Error(
+          `请求工作区（${workspaceId}）与当前 MCP 进程绑定的工作区（${boundWorkspaceId}）不一致。请在 StoneMark 设置中重新同步或更新 MCP 配置，或在全局共享配置中移除固定的 STONEMARK_WORKSPACE_ID。`,
+        ),
+        { code: 'WORKSPACE_MISMATCH' },
+      );
     }
     return workspaceId;
   };
@@ -79,7 +87,7 @@ export function createServer() {
   });
 
   server.registerTool('project_get_context', {
-    description: '读取绑定工作区的项目、页面与修订上下文。',
+    description: '读取指定或当前绑定工作区的项目、页面与修订上下文。',
     inputSchema: { workspaceId: idSchema.optional() },
   }, async (input) => {
     try {

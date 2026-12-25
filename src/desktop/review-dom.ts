@@ -52,7 +52,25 @@ export const reviewCandidateScript = `(() => {
     out.push({id,label:text,kind:'text',rect:rectOf(r),tag:parent.tagName.toLowerCase(),role:roleOf(parent),name:text,scope:parent.getAttribute('data-stonemark-id')||parent.tagName.toLowerCase(),text});
     textCount += 1;
   }
-  return {width:innerWidth,height:innerHeight,scale:devicePixelRatio,scrollX,scrollY,candidates:out};
+  let effScrollX = Math.max(0, Math.round(scrollX || 0));
+  let effScrollY = Math.max(0, Math.round(scrollY || 0));
+  if (effScrollX === 0 && effScrollY === 0) {
+    let bestArea = 0;
+    for (const el of document.querySelectorAll('main, [role="main"], section, div')) {
+      if (el.scrollTop <= 0 && el.scrollLeft <= 0) continue;
+      const st = getComputedStyle(el);
+      const canY = (st.overflowY === 'auto' || st.overflowY === 'scroll' || st.overflowY === 'overlay') && el.scrollHeight > el.clientHeight + 2;
+      const canX = (st.overflowX === 'auto' || st.overflowX === 'scroll' || st.overflowX === 'overlay') && el.scrollWidth > el.clientWidth + 2;
+      if (!canY && !canX) continue;
+      const area = el.clientWidth * el.clientHeight;
+      if (area > bestArea) {
+        bestArea = area;
+        effScrollX = Math.max(0, Math.round(el.scrollLeft));
+        effScrollY = Math.max(0, Math.round(el.scrollTop));
+      }
+    }
+  }
+  return {width:innerWidth,height:innerHeight,scale:devicePixelRatio,scrollX:effScrollX,scrollY:effScrollY,candidates:out};
 })()`;
 
 export function normalizeRect(rect: {x:number;y:number;width:number;height:number}, width:number,height:number) {

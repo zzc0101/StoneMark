@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { dshPluginBundle, handoffConfiguration, handoffInstructions, handoffServer } from '../src/desktop/handoff-runtime.js';
+import { dshPluginBundle, handoffConfiguration, handoffInstructions, handoffServer, handoffSetupInstructions } from '../src/desktop/handoff-runtime.js';
 
 const server = handoffServer({
   execPath: 'C:\\Program Files\\StoneMark\\StoneMark.exe',
@@ -68,4 +68,33 @@ test('DSH 插件包使用独立稳定行、现有 StoneMark MCP 入口且不含�
   assert.doesNotMatch(bundle.patch, /controlKey|managementKey|ticket/i);
   assert.equal(bundle.packageManifest.dsh.bundle.patch, 'cordis.patch.yml');
   assert.throws(() => dshPluginBundle(server, '../bad'), /版本号无效/);
+});
+
+test('Antigravity 安装指引使用最新路径并说明自动同步与 agy mcp add', () => {
+  const antigravityInstructions = handoffSetupInstructions('antigravity').join('\n');
+  assert.match(antigravityInstructions, /~\/\.gemini\/config\/mcp_config\.json/);
+  assert.doesNotMatch(antigravityInstructions, /~\/\.gemini\/antigravity\/mcp_config\.json/);
+  assert.match(antigravityInstructions, /启动 AI 宿主/);
+  assert.match(antigravityInstructions, /agy mcp add/);
+
+  for (const host of ['codex', 'claude-code', 'dsh'] as const) {
+    const instructions = handoffSetupInstructions(host).join('\n');
+    assert.match(instructions, /MCP 设置/);
+    assert.match(instructions, /项目契约和工作区上下文/);
+  }
+});
+
+test('全局共享 MCP 配置可省略固定 STONEMARK_WORKSPACE_ID 并保持 Antigravity JSON 规范', () => {
+  const shared = handoffServer({
+    execPath: '/Applications/StoneMark.app/Contents/MacOS/StoneMark',
+    appRoot: '/Applications/StoneMark.app/Contents/Resources/app',
+    pipe: '/tmp/stonemark.sock',
+  });
+  assert.equal('STONEMARK_WORKSPACE_ID' in shared.env, false);
+  assert.equal(shared.env.ELECTRON_RUN_AS_NODE, '1');
+  assert.equal(shared.env.STONEMARK_PIPE, '/tmp/stonemark.sock');
+
+  const antigravity = handoffConfiguration('antigravity', shared);
+  assert.equal(antigravity.configurationFormat, 'json');
+  assert.deepEqual(JSON.parse(antigravity.configuration), { mcpServers: { stonemark: shared } });
 });

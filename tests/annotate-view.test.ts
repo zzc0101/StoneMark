@@ -643,8 +643,9 @@ test('重新捕获画面与页签切换在编辑态下均可正常结束旧会�
   assert.deepEqual(h.endedEditors, ['editor-1'], '重新捕获画面必须先结束当前 editor');
   assert.ok(env.root.querySelector('.c-annotate-image')!.src.includes('CLEAN_page-1_2'), '应展示重新捕获的新画面');
 
-  // Switch page tab to page-2 while editor-2 is active
-  env.root.querySelector('[data-page-tab="page-2"]')!.click();
+  // Switch page to page-2 via shared page picker popover while editor-2 is active
+  env.root.querySelector('[data-wb-page-trigger]')!.click();
+  env.root.querySelector('[data-page-option="page-2"]')!.click();
   await tick(12);
   assert.deepEqual(h.endedEditors, ['editor-1', 'editor-2'], '切换页签应结束旧页取证');
   assert.deepEqual(h.openedPages, ['page-2'], '应调用 openPage 切换预览页');

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { Project } from '../src/contracts/index.js';
 import type { ReviewVerificationContext } from '../src/contracts/review-verification.js';
-import { closeComparisonResources, comparisonTarget, comparisonWindowTitle, ComparisonOperationTracker, openCurrentComparisonResource, raceComparisonOperation } from '../src/desktop/review-comparison.js';
+import { closeComparisonResources, comparisonTarget, comparisonWindowTitle, ComparisonOperationTracker, openCurrentComparisonResource, raceComparisonOperation, restoreComparisonScrollScript } from '../src/desktop/review-comparison.js';
 
 const project = {
   scenarios: [{ id: 'scene-a', name: 'A', entryPageId: 'entry' }],
@@ -88,4 +88,27 @@ test('工作区切换或退出期间迟到创建的预览会关闭，旧操作�
   const finishNext = operations.begin();
   finishNext();
   assert.equal(await operations.waitForIdle(1000), true);
+});
+
+test('对比目标透传原证据滚动位置且生成窗口与内部容器滚动恢复脚本，同时卡片中优先级与对比标注框/徽章布局无错位遮挡', async () => {
+  const { readFileSync } = await import('node:fs');
+  const script = restoreComparisonScrollScript({ x: 12, y: 480 });
+  assert.match(script, /const tx = 12, ty = 480;/u);
+  assert.match(script, /window\.scrollTo/u);
+  assert.match(script, /best\.scrollTo/u);
+
+  const reviewDomSrc = readFileSync(new URL('../src/desktop/review-dom.ts', import.meta.url), 'utf8');
+  assert.match(reviewDomSrc, /overflowY === 'auto' \|\| st\.overflowY === 'scroll'/u, '取证脚本应采集内部主滚动容器偏移');
+
+  const appCss = readFileSync(new URL('../src/desktop/styles/app.css', import.meta.url), 'utf8');
+  assert.match(appCss, /\.c-ui \.c-icard>\.c-m\{/u, '卡片元数据行样式必须使用子选择器避免误伤 .c-pri.c-m');
+
+  const issuesCss = readFileSync(new URL('../src/desktop/styles/issues.css', import.meta.url), 'utf8');
+  assert.match(issuesCss, /\.c-ui \.c-issues \.c-swipe-header\{/u, '卷帘对比版本徽章应放在画布外部独立顶栏');
+  assert.match(issuesCss, /\.c-ui \.c-issues \.c-compare-media-box\{position:relative;width:100%;/u, '并排对比图片与标注框应共用精确比例包装盒');
+  assert.match(issuesCss, /\.c-ui \.c-issues \.c-compare-bbox-label\{[^}]*top:calc\(100% \+ 5px\)/u, '原始标注框标签应外置避免遮挡元素');
+
+  const compareSrc = readFileSync(new URL('../src/desktop/views/compare.js', import.meta.url), 'utf8');
+  assert.match(compareSrc, /stage\.append\(header,\s*frame\)/u, '卷帘对比应将版本徽章置于画布外上方');
+  assert.match(compareSrc, /applyExactAspectBox/u, '对比画布应按截图真实宽高比贴合以消除标注框偏移');
 });

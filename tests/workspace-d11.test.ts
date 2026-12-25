@@ -496,3 +496,170 @@ async function serviceRequest(endpoint: string, request: Record<string, unknown>
     if (timer) clearTimeout(timer);
   }
 }
+
+async function runMcpClientSession<T>(
+  envOverrides: Record<string, string | undefined>,
+  run: (request: (method: string, params?: object) => Promise<any>) => Promise<T>,
+): Promise<T> {
+  const script = resolve('src/mcp-cli/main.ts');
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const [key, value] of Object.entries(envOverrides)) {
+    if (value === undefined) delete env[key];
+    else env[key] = value;
+  }
+  const child = spawn(process.execPath, ['--import', 'tsx', script], {
+    cwd: resolve('.'),
+    env,
+    stdio: ['pipe', 'pipe', 'pipe'],
+    windowsHide: true,
+  });
+  const stdoutLines: string[] = [];
+  const stderr: string[] = [];
+  let buffer = '';
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', (chunk: string) => {
+    buffer += chunk;
+    for (;;) {
+      const newline = buffer.indexOf('\n');
+      if (newline < 0) break;
+      stdoutLines.push(buffer.slice(0, newline).trim());
+      buffer = buffer.slice(newline + 1);
+    }
+  });
+  child.stderr.setEncoding('utf8');
+  child.stderr.on('data', (chunk: string) => stderr.push(chunk));
+
+  let nextId = 0;
+  const request = async (method: string, params: object = {}) => {
+    const id = ++nextId;
+    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+    for (let attempt = 0; attempt < 120; attempt += 1) {
+      const index = stdoutLines.findIndex((line) => {
+        try { return JSON.parse(line).id === id; } catch { return false; }
+      });
+      if (index >= 0) return JSON.parse(stdoutLines.splice(index, 1)[0]!);
+      if (child.exitCode !== null) break;
+      await new Promise((resolveWait) => setTimeout(resolveWait, 50));
+    }
+    throw new Error(`MCP 响应超时：${method}; stderr=${stderr.join('')}`);
+  };
+
+  try {
+    const initialized = await request('initialize', {
+      protocolVersion: '2025-03-26',
+      capabilities: {},
+      clientInfo: { name: 'stonemark-d11-test', version: '1.0.0' },
+    });
+    assert.equal(initialized.error, undefined);
+    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
+    const result = await run(request);
+    child.stdin.end();
+    await Promise.race([
+      once(child, 'exit'),
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('EOF 后 MCP CLI 未退出')), 3000)),
+    ]);
+    return result;
+  } finally {
+    if (child.exitCode === null) child.kill();
+  }
+}
+
+test('D11 全局 MCP 未绑定工作区时可跨工作区读取上下文，绑定不匹配时给出清晰可操作提示', async () => {
+  const directory = createDirectory();
+  const projectOne = join(directory, 'project-alpha');
+  const projectTwo = join(directory, 'project-beta');
+  const dataDirectory = join(directory, 'service-data');
+  const defaultUnixEndpoint = join(directory, 'workspace.sock');
+  const usesFallbackEndpoint = process.platform !== 'win32' && Buffer.byteLength(defaultUnixEndpoint) > 96;
+  const endpoint = process.platform === 'win32'
+    ? `\\\\.\\pipe\\stonemark-d11-mcp-${process.pid}-${randomUUID().slice(0, 8)}`
+    : (usesFallbackEndpoint
+        ? join(process.platform === 'darwin' ? '/private/tmp' : '/tmp', `sm-d11-mcp-${process.pid}-${randomUUID().slice(0, 6)}`, 'w.sock')
+        : defaultUnixEndpoint);
+  let child: ChildProcess | undefined;
+  let stderr = '';
+  try {
+    await createServiceProject(projectOne, 'd11-multi-alpha');
+    await createServiceProject(projectTwo, 'd11-multi-beta');
+    const env = { ...process.env, STONEMARK_PIPE: endpoint, STONEMARK_DATA_DIR: dataDirectory };
+    child = spawn(process.execPath, [
+      '--experimental-sqlite', '--import', 'tsx', 'src/workspace-service/main.ts',
+      '--workspace', projectOne,
+      '--workspace', projectTwo,
+    ], { cwd: resolve('.'), env, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
+    child.stderr?.setEncoding('utf8');
+    child.stderr?.on('data', value => { stderr += String(value); });
+    child.on('error', error => { stderr += `子进程启动失败：${error.message}`; });
+
+    const registryPath = join(dataDirectory, 'workspaces.json');
+    let workspaceAlpha = '';
+    let workspaceBeta = '';
+    const deadline = Date.now() + 20000;
+    while (Date.now() < deadline && (!workspaceAlpha || !workspaceBeta)) {
+      if (child.exitCode !== null) throw new Error(`工作区服务退出：${stderr}`);
+      try {
+        const registry = JSON.parse(await readFile(registryPath, 'utf8')) as { entries: { directory: string; workspaceId: string }[] };
+        workspaceAlpha = registry.entries.find(entry => entry.directory === realpathSync(projectOne))?.workspaceId ?? '';
+        workspaceBeta = registry.entries.find(entry => entry.directory === realpathSync(projectTwo))?.workspaceId ?? '';
+      } catch {
+        await new Promise(resolveDelay => setTimeout(resolveDelay, 50));
+      }
+    }
+    assert.ok(workspaceAlpha && workspaceBeta, '等待服务注册两个工作区超时');
+
+    while (Date.now() < deadline) {
+      if (child.exitCode !== null) throw new Error(`工作区服务退出：${stderr}`);
+      try {
+        await serviceRequest(endpoint, { method: 'project_get_context', workspaceId: workspaceAlpha }, 500);
+        await serviceRequest(endpoint, { method: 'project_get_context', workspaceId: workspaceBeta }, 500);
+        break;
+      } catch {
+        await new Promise(resolveDelay => setTimeout(resolveDelay, 50));
+      }
+    }
+
+    await runMcpClientSession(
+      { STONEMARK_WORKSPACE_ID: undefined, STONEMARK_PIPE: endpoint, STONEMARK_DATA_DIR: dataDirectory },
+      async (request) => {
+        const alphaResponse = await request('tools/call', {
+          name: 'project_get_context',
+          arguments: { workspaceId: workspaceAlpha },
+        });
+        assert.notEqual(alphaResponse.result.isError, true);
+        const alphaContext = JSON.parse(alphaResponse.result.content[0].text) as { workspaceId: string; project: { projectId: string } };
+        assert.equal(alphaContext.workspaceId, workspaceAlpha);
+        assert.equal(alphaContext.project.projectId, 'd11-multi-alpha');
+
+        const betaResponse = await request('tools/call', {
+          name: 'project_get_context',
+          arguments: { workspaceId: workspaceBeta },
+        });
+        assert.notEqual(betaResponse.result.isError, true);
+        const betaContext = JSON.parse(betaResponse.result.content[0].text) as { workspaceId: string; project: { projectId: string } };
+        assert.equal(betaContext.workspaceId, workspaceBeta);
+        assert.equal(betaContext.project.projectId, 'd11-multi-beta');
+      },
+    );
+
+    await runMcpClientSession(
+      { STONEMARK_WORKSPACE_ID: workspaceAlpha, STONEMARK_PIPE: endpoint, STONEMARK_DATA_DIR: dataDirectory },
+      async (request) => {
+        const mismatched = await request('tools/call', {
+          name: 'project_get_context',
+          arguments: { workspaceId: workspaceBeta },
+        });
+        assert.equal(mismatched.result.isError, true);
+        const errorBody = JSON.parse(mismatched.result.content[0].text) as { code: string; message: string };
+        assert.equal(errorBody.code, 'WORKSPACE_MISMATCH');
+        assert.ok(errorBody.message.includes(workspaceAlpha), '应包含绑定的 workspaceId');
+        assert.ok(errorBody.message.includes(workspaceBeta), '应包含请求的 workspaceId');
+        assert.match(errorBody.message, /重新同步|更新 MCP 配置/);
+        assert.match(errorBody.message, /STONEMARK_WORKSPACE_ID/);
+      },
+    );
+  } finally {
+    if (child) await stopService(child);
+    cleanDirectory(directory);
+    if (usesFallbackEndpoint) rmSync(dirname(endpoint), { recursive: true, force: true });
+  }
+});

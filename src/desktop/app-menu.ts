@@ -60,8 +60,6 @@ export function buildApplicationMenuTemplate(
   ];
 
   const viewSubmenu: MenuItemConstructorOptions[] = [
-    { label: isEn ? 'Reload' : '重新加载', role: 'reload' },
-    { label: isEn ? 'Force Reload' : '强制重新加载', role: 'forceReload' },
     { label: isEn ? 'Toggle Developer Tools' : '切换开发者工具', role: 'toggleDevTools' },
     { type: 'separator' },
     {

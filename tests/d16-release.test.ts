@@ -157,11 +157,11 @@ test('Mac 源树暂存器生成独立 app 布局并携带完整依赖与静态�
   const temporaryRoot = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'stonemark-app-stage-')));
   const appDirectory = path.join(temporaryRoot, '输出目录', 'app');
   const assetFiles = [
-    'preload.cjs', 'preview-input.cjs', 'shell.html', 'renderer.js', 'review-editor.js',
+    'preload.cjs', 'preview-input.cjs', 'present-overlay-preload.cjs', 'present-overlay.html', 'shell.html', 'renderer.js', 'review-editor.js',
     'feedback-panel.js', 'handoff-panel.js', 'delivery-panel.js', 'ai-host-panel.js',
     'replay-panel.js', 'flow-panel.js', 'verification-panel.js', 'settings-panel.js',
-    'styles/app.css', 'styles/workbench.css', 'ui/dom.js', 'ui/components.js', 'ui/icons.js',
-    'views/workbench.js', 'views/annotate.js', 'views/present.js', 'views/states.js',
+    'styles/app.css', 'styles/workbench.css', 'styles/present-overlay.css', 'ui/dom.js', 'ui/components.js', 'ui/icons.js',
+    'views/workbench.js', 'views/annotate.js', 'views/present.js', 'views/present-overlay.js', 'views/states.js',
   ];
   const packageMetadata = JSON.parse(readFileSync('package.json', 'utf8'));
   try {
@@ -190,6 +190,10 @@ test('Mac 源树暂存器生成独立 app 布局并携带完整依赖与静态�
     assert.equal(staged.main, 'dist/desktop/main.js');
     assert.equal(readFileSync(path.join(appDirectory, 'src/desktop/settings-panel.js'), 'utf8'), 'fixture');
     assert.equal(readFileSync(path.join(appDirectory, 'src/desktop/delivery-panel.js'), 'utf8'), 'fixture');
+    assert.equal(readFileSync(path.join(appDirectory, 'src/desktop/present-overlay.html'), 'utf8'), 'fixture');
+    assert.equal(readFileSync(path.join(appDirectory, 'src/desktop/present-overlay-preload.cjs'), 'utf8'), 'fixture');
+    assert.equal(readFileSync(path.join(appDirectory, 'src/desktop/styles/present-overlay.css'), 'utf8'), 'fixture');
+    assert.equal(readFileSync(path.join(appDirectory, 'src/desktop/views/present-overlay.js'), 'utf8'), 'fixture');
     assert.equal(readFileSync(path.join(appDirectory, 'src/desktop/styles/app.css'), 'utf8'), 'fixture');
     assert.equal(readFileSync(path.join(appDirectory, 'src/desktop/ui/components.js'), 'utf8'), 'fixture');
     assert.equal(readFileSync(path.join(appDirectory, 'samples/orders-r17/index.html'), 'utf8'), 'fixture');

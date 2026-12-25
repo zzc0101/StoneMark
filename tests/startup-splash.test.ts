@@ -16,6 +16,7 @@ const componentsSource = readFileSync('src/desktop/ui/components.js', 'utf8');
 const appSource = readFileSync('src/desktop/ui/app.js', 'utf8');
 const rendererSource = readFileSync('src/desktop/renderer.js', 'utf8');
 const workbenchSource = readFileSync('src/desktop/views/workbench.js', 'utf8');
+const workbenchNavSource = readFileSync('src/desktop/ui/workbench-nav.js', 'utf8');
 const mainSource = readFileSync('src/desktop/main.ts', 'utf8');
 const appCss = readFileSync('src/desktop/styles/app.css', 'utf8');
 const workbenchCss = readFileSync('src/desktop/styles/workbench.css', 'utf8');
@@ -433,7 +434,8 @@ test('主进程、样式与工作台画布具备无白闪启动、视图轻量�
   assert.match(mainSource, /type:\s*'preview-loading'/u);
   assert.match(mainSource, /finally\s*\{\s*publishPreviewLoading\(false\);\s*\}/u);
 
-  assert.match(workbenchSource, /if \(item\.pageId === preview\.pageId\) return;/u);
+  assert.match(workbenchSource, /if \(targetPageId === preview\.pageId\) return;/u);
+  assert.match(workbenchNavSource, /if \(page\.pageId === st\.activePageId\) return;/u);
   assert.match(workbenchSource, /\.finally\(\(\) => \{\s*if \(ctx\.isCurrent\?\.\(\)\) setPreviewLoading\(false\);\s*\}\)/u);
   assert.match(rendererSource, /location\.hash\.startsWith\('#\/share\/viewer'\)/u);
 

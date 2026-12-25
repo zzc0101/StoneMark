@@ -307,7 +307,7 @@ test('settings.js Antigravity MCP 配置路径与 macOS CSS 细节优化均已�
   const workbenchCss = readFileSync('src/desktop/styles/workbench.css', 'utf8');
   const qualityCss = readFileSync('src/desktop/styles/quality.css', 'utf8');
 
-  assert.ok(settingsSource.includes('~/.gemini/antigravity/mcp_config.json'), 'Antigravity MCP 路径提示应与标准目录一致');
+  assert.ok(settingsSource.includes('~/.gemini/config/mcp_config.json'), 'Antigravity MCP 路径提示应与标准目录一致');
   assert.match(appCss, /--mono:"SF Mono",Menlo,Monaco,/u, '等宽字体栈应优先 SF Mono / Menlo / Monaco');
   assert.match(appCss, /\.c-ui \.c-content\{[^}]*overscroll-behavior:contain/u);
   assert.match(workbenchCss, /\.c-ui \.c-content\{[^}]*overscroll-behavior:contain/u);

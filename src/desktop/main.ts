@@ -20,6 +20,7 @@ import { compareGlobalOverviewProjects, createEmptyGlobalOverview, isProjectActi
 import { readRecentProject, writeRecentProject } from './recent-projects.js';
 import { validateViewport, type ViewportPreference, type ViewportState } from './viewport.js';
 import { clampCanvasScale, computeCanvasLayout, computeFitScale, computeWheelZoomScale, computeZoomPanOffset, parseWheelZoomPayload, stepCanvasZoom, type CanvasLayout } from './canvas-zoom.js';
+import { computePresentCanvasLayout, computePresentOverlayBounds, resolveDefaultPresentDisplayMode, supportsPresentDeviceToggle, type PresentDisplayMode, type PresentOverlayLayoutRequest, type PresentOverlayMode } from './present-layout.js';
 import { ensureWorkspaceService, recoverStaleWorkspaceServiceEndpoint, type StartedServiceHandle } from './service-bootstrap.js';
 import { OwnedMaterializationJournal, normalizeLocalPath, resolveSafeLocalDirectory, sameLocalPath } from './owned-materialization.js';
 import { encodeCapturePng } from './capture-png.js';
@@ -39,7 +40,7 @@ import { ReplayRuntime, validateReplayVariables, type ReplayRuntimeState } from 
 import { ReplayDesktop } from './replay-desktop.js';
 import type { RevisionHistory, RevisionPreview } from '../contracts/revisions.js';
 import { feedbackHostSchema, type FeedbackHost } from '../contracts/review-feedback.js';
-import { handoffConfiguration, handoffInstructions, handoffServer } from './handoff-runtime.js';
+import { handoffConfiguration, handoffInstructions, handoffServer, handoffSetupInstructions, type HandoffServer } from './handoff-runtime.js';
 import { dshPluginBundle } from './handoff-runtime.js';
 import { applicationVersion } from '../shared/app-version.js';
 import { aiHostConfigurationPayloadSchema, aiHostRunCreateInputSchema, aiHostRunUpdateInputSchema, aiHostRunConfirmExitInputSchema, type AIHostRun, type AIHostConfigurationPayload } from '../contracts/ai-hosts.js';
@@ -48,7 +49,7 @@ import { AIHostRuntime, type AIHostRuntimeState, type HostExit, type HostApprova
 import { discoverHostCommand, launchAIHost } from './ai-host-adapters.js';
 import { canResumeFrom } from './ai-host-runtime.js';
 import { sendPreviewTestInput } from './preview-test-input.js';
-import { closeComparisonResources, comparisonTarget, comparisonWindowTitle, ComparisonOperationTracker, openCurrentComparisonResource, ReviewComparison } from './review-comparison.js';
+import { closeComparisonResources, comparisonScroll, comparisonTarget, comparisonWindowTitle, ComparisonOperationTracker, openCurrentComparisonResource, ReviewComparison } from './review-comparison.js';
 import { analyzeDependencies, assertTransferDestinationAllowed, createPrototypeBundle, CompletedTransferCache, D14OperationTracker, runRestoreAfterClose, TransferRequestCache } from './prototype-export.js';
 import { prototypeExportInputSchema, type PrototypeDiagnostic, type PrototypeExportInput } from '../contracts/prototype-export.js';
 import type { FrozenRevision } from '../contracts/revisions.js';
@@ -339,6 +340,10 @@ function broadcastLocaleChanged(locale: AppLocale): void {
   for (const viewer of shareWindows) {
     if (!viewer.isDestroyed()) viewer.webContents.send('d15:locale-changed', locale);
   }
+  if (productSurface === 'present') {
+    if (presentOverlaySyncPayload) presentOverlaySyncPayload = { ...presentOverlaySyncPayload, locale };
+    publishPresentOverlayState();
+  }
 }
 let lastOpenProjectShortcutAt = 0;
 function dispatchOpenProjectShortcut(): void {
@@ -511,10 +516,23 @@ export type GlobalDeliveriesResult = {
   serviceError?: string;
 };
 
+export type GlobalHandoffBatchItem = Awaited<ReturnType<typeof listFeedbackBatches>>['items'][number] & {
+  workspaceId: string;
+  projectName: string;
+  projectPath: string;
+};
+
+export type GlobalHandoffsResult = {
+  projects: GlobalProjectSummary[];
+  items: GlobalHandoffBatchItem[];
+  serviceError?: string;
+};
+
 export type GlobalViewsAggregationDeps = {
   listWorkspaces: () => Promise<RegisteredWorkspace[]>;
   readRecentProject: (workspaceId: string) => Promise<{ name: string; lastOpenedAt: string } | null>;
   listReviewIssues: (workspaceId: string, status: ReviewStatus | null, offset: number) => Promise<ReviewIssuePage>;
+  listFeedbackBatches?: (workspaceId: string, offset: number) => Promise<Awaited<ReturnType<typeof listFeedbackBatches>>>;
   listRecordedFlows: (workspaceId: string, offset: number) => Promise<RecordedFlowPage>;
   listReplayRuns: (workspaceId: string, flowId: string | null, offset: number) => Promise<ReplayRunPage>;
   requestRevisionHistory: (workspaceId: string, offset: number) => Promise<RevisionHistory>;
@@ -889,11 +907,57 @@ export async function aggregateGlobalDeliveries(
   return { projects, items };
 }
 
+export async function aggregateGlobalHandoffs(
+  deps: Pick<GlobalViewsAggregationDeps, 'listWorkspaces' | 'readRecentProject' | 'listFeedbackBatches' | 'log'>,
+  rawOptions: unknown = {},
+): Promise<GlobalHandoffsResult> {
+  const workspaceFilter = parseOptionalWorkspaceFilter(rawOptions);
+  const rawHost = rawOptions && typeof rawOptions === 'object' && !Array.isArray(rawOptions)
+    ? (rawOptions as Record<string, unknown>).host
+    : undefined;
+  const hostFilter = typeof rawHost === 'string' && rawHost.trim() ? feedbackHostSchema.parse(rawHost.trim()) : null;
+  let projects: GlobalProjectSummary[];
+  try {
+    projects = await collectActiveGlobalProjects(deps);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    deps.log?.(`读取全局 AI 交接列表失败：${message}`);
+    return { projects: [], items: [], serviceError: message || '工作区服务暂时不可用' };
+  }
+  if (!deps.listFeedbackBatches) return { projects, items: [] };
+  const listBatches = deps.listFeedbackBatches;
+  const targets = workspaceFilter
+    ? projects.filter((project) => project.workspaceId === workspaceFilter)
+    : projects;
+  const perProject = await Promise.all(targets.map(async (project): Promise<GlobalHandoffBatchItem[]> => {
+    try {
+      const batches = await collectAllPages((offset) => listBatches(project.workspaceId, offset));
+      return batches
+        .filter((batch) => !hostFilter || batch.host === hostFilter)
+        .map((batch) => ({
+          ...batch,
+          workspaceId: project.workspaceId,
+          projectName: project.projectName,
+          projectPath: project.projectPath,
+        }));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      deps.log?.(`读取项目 ${project.workspaceId} 交接批次失败：${message}`);
+      return [];
+    }
+  }));
+  const items = perProject
+    .flat()
+    .sort((left, right) => compareIsoDesc(left.createdAt, right.createdAt) || left.batchId.localeCompare(right.batchId));
+  return { projects, items };
+}
+
 function buildGlobalViewsDeps(): GlobalViewsAggregationDeps {
   return {
     listWorkspaces: () => listProjectWorkspaces(),
     readRecentProject: (workspaceId) => readRecentProject(recentDirectory(), workspaceId),
     listReviewIssues: (workspaceId, status, offset) => listReviewIssues(workspaceId, status, offset),
+    listFeedbackBatches: (workspaceId, offset) => listFeedbackBatches(workspaceId, offset),
     listRecordedFlows: (workspaceId, offset) => listRecordedFlows(workspaceId, offset),
     listReplayRuns: (workspaceId, flowId, offset) => listReplayRuns(workspaceId, flowId, offset),
     requestRevisionHistory: (workspaceId, offset) => requestRevisionHistory(workspaceId, offset),
@@ -987,6 +1051,21 @@ let comparisonSession: { workspaceId: string; comparisonId: string; reviewId: st
 let comparisonBusy = false;
 let productSurface: 'other' | 'workbench' | 'present' = 'other';
 let productEnteredFullscreen = false;
+type PresentOverlaySyncPayload = {
+  visible?: boolean;
+  theme?: 'light' | 'dark';
+  locale?: AppLocale;
+  pages?: Array<{ pageId: string; name: string; path?: string; moduleName?: string }>;
+  currentPageId?: string;
+  scenarios?: Array<{ id: string; name: string; entryPageId?: string }>;
+  currentScenarioId?: string;
+  currentScenarioName?: string;
+};
+let presentOverlayView: WebContentsView | null = null;
+let presentDisplayMode: PresentDisplayMode = 'fill';
+let presentOverlayLayout: PresentOverlayLayoutRequest = { mode: 'collapsed' };
+let presentOverlaySyncPayload: PresentOverlaySyncPayload | null = null;
+let presentOverlayThemePreference: 'system' | 'light' | 'dark' = 'system';
 let comparisonGeneration = 0;
 const comparisonOperations = new ComparisonOperationTracker();
 let workspaceGeneration = 0;
@@ -1020,6 +1099,8 @@ let workbenchZoomScale: number | null = null;
 let workbenchPanX = 0;
 let workbenchPanY = 0;
 let workbenchHandMode = false;
+let annotateAdjustActive = false;
+let annotateAdjustDragScroll = false;
 let panDragAnchor: { cursorX: number; cursorY: number; panX: number; panY: number } | null = null;
 let currentEmulationScale = 1;
 let currentCropOffsetX = 0;
@@ -1034,13 +1115,31 @@ function publishViewportState(force = false): void {
 }
 function configureCanvasInputView(): void {
   if (!mainView || mainView.webContents.isDestroyed()) return;
-  const activeHandMode = Boolean(workbenchHandMode && productSurface !== 'present' && !recordingIsActive() && !recordingStartBusy);
+  const activeHandMode = Boolean(workbenchHandMode && !annotateAdjustActive && productSurface !== 'present' && !recordingIsActive() && !recordingStartBusy);
   mainView.webContents.send('d06:configure-canvas', {
     handMode: activeHandMode,
     presentMode: productSurface === 'present',
     cropOffsetX: currentCropOffsetX,
     cropOffsetY: currentCropOffsetY,
   });
+}
+function syncAnnotateAdjustModeView(): void {
+  if (!mainView || mainView.webContents.isDestroyed()) return;
+  mainView.webContents.send('d06:annotate-adjust-mode', {
+    active: annotateAdjustActive,
+    dragScroll: annotateAdjustActive && annotateAdjustDragScroll,
+  });
+}
+function applyAnnotateAdjustMode(rawInput: unknown): { active: boolean; dragScroll: boolean } {
+  const input = rawInput && typeof rawInput === 'object' ? rawInput as Record<string, unknown> : {};
+  const nextActive = Boolean(input.active) && productSurface === 'workbench';
+  const nextDragScroll = nextActive && Boolean(input.dragScroll);
+  const activeChanged = annotateAdjustActive !== nextActive;
+  annotateAdjustActive = nextActive;
+  annotateAdjustDragScroll = nextDragScroll;
+  syncAnnotateAdjustModeView();
+  if (activeChanged) configureCanvasInputView();
+  return { active: annotateAdjustActive, dragScroll: annotateAdjustDragScroll };
 }
 function applyClampedMainViewBounds(
   clip: View | null,
@@ -1090,6 +1189,105 @@ function detachMainCanvasView(view: WebContentsView): void {
     try { canvasClipView.removeChildView(view); return; } catch { /* fall through */ }
   }
   try { windowRef.contentView.removeChildView(view); } catch { /* ignore */ }
+}
+function resolvedPresentOverlayTheme(): 'light' | 'dark' {
+  if (presentOverlaySyncPayload?.theme === 'light' || presentOverlaySyncPayload?.theme === 'dark') {
+    return presentOverlaySyncPayload.theme;
+  }
+  return resolveStartupTheme(presentOverlayThemePreference, nativeTheme.shouldUseDarkColors);
+}
+function buildPresentOverlayStatePacket() {
+  const payload = presentOverlaySyncPayload ?? {};
+  return {
+    theme: resolvedPresentOverlayTheme(),
+    locale: payload.locale ?? currentLocale,
+    pages: Array.isArray(payload.pages) ? payload.pages : [],
+    currentPageId: typeof payload.currentPageId === 'string' ? payload.currentPageId : (previewState?.pageId ?? ''),
+    scenarios: Array.isArray(payload.scenarios) ? payload.scenarios : [],
+    currentScenarioId: typeof payload.currentScenarioId === 'string' ? payload.currentScenarioId : (previewState?.scenarioId ?? ''),
+    currentScenarioName: typeof payload.currentScenarioName === 'string' ? payload.currentScenarioName : '',
+    displayMode: presentDisplayMode,
+    canToggleDisplayMode: supportsPresentDeviceToggle(viewportPreference),
+  };
+}
+function publishPresentOverlayState(): void {
+  if (!presentOverlayView || presentOverlayView.webContents.isDestroyed()) return;
+  presentOverlayView.webContents.send('d05:present-overlay-state', buildPresentOverlayStatePacket());
+}
+function sendPresentOverlayCommand(command: { type: 'toggle-hidden' | 'close-popover' | 'reset-mode' }): void {
+  if (!presentOverlayView || presentOverlayView.webContents.isDestroyed()) return;
+  presentOverlayView.webContents.send('d05:present-overlay-command', command);
+}
+function updatePresentOverlayBounds(): void {
+  if (!presentOverlayView || presentOverlayView.webContents.isDestroyed()) return;
+  if (productSurface !== 'present' || !windowRef || windowRef.isDestroyed() || presentOverlaySyncPayload?.visible === false) {
+    presentOverlayView.setVisible(false);
+    return;
+  }
+  const size = windowRef.getContentBounds();
+  if (size.width <= 0 || size.height <= 0) {
+    presentOverlayView.setVisible(false);
+    return;
+  }
+  const rawStage = requestedCanvasBounds ? clippedCanvasBounds(size, requestedCanvasBounds) : { x: 0, y: 0, width: size.width, height: size.height };
+  const stageBounds = rawStage.width > 0 && rawStage.height > 0 ? rawStage : { x: 0, y: 0, width: size.width, height: size.height };
+  const overlayBounds = computePresentOverlayBounds(stageBounds, presentOverlayLayout);
+  presentOverlayView.setBounds(overlayBounds);
+  presentOverlayView.setVisible(true);
+}
+function ensurePresentOverlayView(): WebContentsView | null {
+  if (!windowRef || windowRef.isDestroyed()) return null;
+  if (presentOverlayView && !presentOverlayView.webContents.isDestroyed()) {
+    return presentOverlayView;
+  }
+  const overlay = new WebContentsView({
+    webPreferences: {
+      preload: path.join(appRoot, 'src', 'desktop', 'present-overlay-preload.cjs'),
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      webSecurity: true,
+      backgroundThrottling: false,
+    },
+  });
+  overlay.setBackgroundColor('#00000000');
+  overlay.setVisible(false);
+  const contents = overlay.webContents;
+  void contents.setVisualZoomLevelLimits(1, 1).catch(() => undefined);
+  contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  contents.on('will-navigate', (event) => { event.preventDefault(); });
+  contents.on('did-finish-load', () => {
+    if (presentOverlayView !== overlay || contents.isDestroyed()) return;
+    publishPresentOverlayState();
+    updatePresentOverlayBounds();
+  });
+  contents.on('render-process-gone', () => {
+    if (presentOverlayView === overlay) {
+      presentOverlayView = null;
+    }
+  });
+  ensureCanvasClipView();
+  windowRef.contentView.addChildView(overlay);
+  presentOverlayView = overlay;
+  void contents.loadFile(path.join(appRoot, 'src', 'desktop', 'present-overlay.html'), {
+    query: { theme: resolvedPresentOverlayTheme(), locale: currentLocale },
+  }).catch(() => undefined);
+  updatePresentOverlayBounds();
+  return overlay;
+}
+function disposePresentOverlayView(): void {
+  const overlay = presentOverlayView;
+  presentOverlayView = null;
+  presentOverlayLayout = { mode: 'collapsed' };
+  presentOverlaySyncPayload = null;
+  if (!overlay) return;
+  try { overlay.setVisible(false); } catch { /* 忽略销毁态异常 */ }
+  if (windowRef && !windowRef.isDestroyed()) {
+    try { windowRef.contentView.removeChildView(overlay); } catch { /* 忽略已移除异常 */ }
+  }
+  if (!overlay.webContents.isDestroyed()) {
+    try { overlay.webContents.close(); } catch { /* 忽略已关闭异常 */ }
+  }
 }
 function resetCanvasTransform(clearHandMode = false): void {
   workbenchZoomScale = null;
@@ -1446,6 +1644,13 @@ function applyCanvasZoomStep(action: unknown): ViewportState {
   setBounds();
   return viewportState;
 }
+function isAppReloadKeyInput(input: Electron.Input): boolean {
+  const key = String(input.key || '').toLowerCase();
+  if (key === 'f5' && !input.alt) return true;
+  if (key === 'r' && (input.meta || input.control) && !input.alt) return true;
+  return false;
+}
+
 function handleCanvasZoomKeyInput(event: Electron.Event, input: Electron.Input, fromShell = false): boolean {
   if (input.type !== 'keyDown' || (!input.control && !input.meta) || input.alt) return false;
   if (fromShell && productSurface !== 'workbench') return false;
@@ -1482,40 +1687,40 @@ function setBounds(): void {
   if (requestedCanvasBounds === null) {
     mainView.setVisible(false);
     clip?.setVisible(false);
+    updatePresentOverlayBounds();
     return;
   }
   const bounds = clippedCanvasBounds(size, requestedCanvasBounds);
   if (bounds.width <= 0 || bounds.height <= 0) {
     mainView.setVisible(false);
     clip?.setVisible(false);
+    updatePresentOverlayBounds();
     return;
   }
   clip?.setBounds(bounds);
   if (productSurface === 'present') {
-    const targetW = 1440;
-    const targetH = 900;
-    const scale = computeFitScale(bounds.width, bounds.height, targetW, targetH, 1.5);
-    const layout = computeCanvasLayout(bounds, targetW, targetH, scale, 0, 0);
-    currentEmulationScale = layout.emulationScale;
-    const visible = applyClampedMainViewBounds(clip, bounds, layout.visibleBounds, layout.cropOffsetX, layout.cropOffsetY);
+    const present = computePresentCanvasLayout(bounds, viewportPreference, presentDisplayMode);
+    currentEmulationScale = present.layout.emulationScale;
+    const visible = applyClampedMainViewBounds(clip, bounds, present.layout.visibleBounds, present.layout.cropOffsetX, present.layout.cropOffsetY);
     viewportState = {
-      mode: 'desktop',
-      width: targetW,
-      height: targetH,
+      mode: present.effectiveMode,
+      width: present.targetWidth,
+      height: present.targetHeight,
       zoom: 'fit',
-      displayScale: layout.displayScale,
+      displayScale: present.layout.displayScale,
       isCustomZoom: false,
       panX: 0,
       panY: 0,
       isPanned: false,
       handMode: false,
-      artboardRect: layout.viewBounds,
+      artboardRect: present.layout.viewBounds,
       stageSize: { width: bounds.width, height: bounds.height },
     };
-    void queueViewport(mainView, layout, false, viewportState).catch(reportViewportFailure);
+    void queueViewport(mainView, present.layout, present.responsiveNative, viewportState).catch(reportViewportFailure);
     clip?.setVisible(true);
     mainView.setVisible(visible);
     publishViewportState();
+    updatePresentOverlayBounds();
     return;
   }
   if (productSurface === 'workbench') {
@@ -1642,6 +1847,11 @@ function setBounds(): void {
   clip?.setVisible(true);
   mainView.setVisible(viewVisible);
   publishViewportState();
+}
+function reapplyMainCanvasViewport(view: WebContentsView): void {
+  if (mainView !== view || view.webContents.isDestroyed()) return;
+  (view as WebContentsView & { d06Key?: string }).d06Key = undefined;
+  setBounds();
 }
 function queueViewport(view: WebContentsView, layout: CanvasLayout, responsiveNative: boolean, state: ViewportState): Promise<void> {
   const key = `${layout.renderMode}:${responsiveNative ? 'r' : 'f'}:${layout.viewportWidth}x${layout.viewportHeight}:${layout.emulationScale}:${layout.zoomFactor}:${state.zoom}:${state.isCustomZoom ? 1 : 0}`;
@@ -1876,6 +2086,7 @@ function installPreviewStateListeners(view: WebContentsView): void {
   });
   view.webContents.on('before-input-event', (event, input) => {
     if (mainView !== view || input.type !== 'keyDown') return;
+    if (isAppReloadKeyInput(input)) { event.preventDefault(); return; }
     if (handleCanvasZoomKeyInput(event, input, false)) return;
     if (input.isAutoRepeat) return;
     const isMacNativeOpenShortcut = process.platform === 'darwin' && input.meta && !input.control && !input.shift && !input.alt && input.key.toLowerCase() === 'o';
@@ -1885,10 +2096,22 @@ function installPreviewStateListeners(view: WebContentsView): void {
   });
   view.webContents.on('did-start-loading', () => { if (mainView === view) publishPreviewLoading(true); });
   view.webContents.on('did-stop-loading', () => { if (mainView === view) publishPreviewLoading(false); });
-  view.webContents.on('did-navigate', (_event, url) => { if (mainView === view) { clearPreviewRecoveryForView(view); rememberPreviewLocation(view, url); syncPreviewState(); recordMainNavigation(view); } });
-  view.webContents.on('did-navigate-in-page', (_event, url, isMainFrame) => { if (isMainFrame && mainView === view) { clearPreviewRecoveryForView(view); rememberPreviewLocation(view, url); syncPreviewState(); recordMainNavigation(view); } });
+  view.webContents.on('did-navigate', (_event, url) => {
+    if (mainView === view) {
+      clearPreviewRecoveryForView(view);
+      rememberPreviewLocation(view, url);
+      syncPreviewState();
+      recordMainNavigation(view);
+      reapplyMainCanvasViewport(view);
+    }
+  });
+  view.webContents.on('did-navigate-in-page', (_event, url, isMainFrame) => { if (isMainFrame && mainView === view) { clearPreviewRecoveryForView(view); rememberPreviewLocation(view, url); syncPreviewState(); recordMainNavigation(view); syncAnnotateAdjustModeView(); } });
   view.webContents.on('dom-ready', () => {
-    if (mainView === view) configureCanvasInputView();
+    if (mainView === view) {
+      configureCanvasInputView();
+      syncAnnotateAdjustModeView();
+      reapplyMainCanvasViewport(view);
+    }
   });
   view.webContents.on('did-finish-load', () => {
     if (mainView === view) {
@@ -1897,10 +2120,8 @@ function installPreviewStateListeners(view: WebContentsView): void {
       rememberPreviewLocation(view);
       configureRecordingView();
       configureCanvasInputView();
-      if (productSurface === 'present' || workbenchZoomScale !== null || workbenchPanX !== 0 || workbenchPanY !== 0) {
-        (view as WebContentsView & { d06Key?: string }).d06Key = undefined;
-        setBounds();
-      }
+      syncAnnotateAdjustModeView();
+      reapplyMainCanvasViewport(view);
     }
   });
   view.webContents.on('render-process-gone', (_event, details) => { if (mainView === view) publishPreviewLoading(false); void handlePreviewRendererGone(view, details.reason); });
@@ -1912,6 +2133,7 @@ function installPreviewStateListeners(view: WebContentsView): void {
   });
   configureRecordingView();
   configureCanvasInputView();
+  syncAnnotateAdjustModeView();
 }
 type ReviewMode='annotate'|'quick'|'relocate'|'edit';
 type ReviewCapture = { editorId:string; mode:ReviewMode; evidence: import('../contracts/index.js').Evidence; captureEvidence:import('../contracts/index.js').Evidence; image:{dataUrl:string;width:number;height:number}; candidates:ReviewCandidate[]; restoreFocus:boolean; draft?:Awaited<ReturnType<typeof getReviewDraft>> };
@@ -2012,8 +2234,14 @@ function createView(partition: string, origin: string, allowedOrigins: string[] 
     if (input.type !== 'keyDown' || input.isAutoRepeat || view !== mainView || contents !== mainView?.webContents || !windowRef || windowRef.isDestroyed()) return;
     const key = input.key.toLowerCase();
     if (productSurface === 'present' && key === 'escape' && !input.control && !input.meta && !input.alt && !input.shift) {
-      event.preventDefault(); windowRef.webContents.send('d05:shortcut', 'exit-present'); windowRef.webContents.focus();
-    } else if (productSurface !== 'present' && workbenchHandMode && key === 'escape' && !input.control && !input.meta && !input.alt && !input.shift) {
+      event.preventDefault();
+      if (presentOverlayLayout.mode === 'directory' || presentOverlayLayout.mode === 'scenarios') {
+        sendPresentOverlayCommand({ type: 'close-popover' });
+      } else {
+        windowRef.webContents.send('d05:shortcut', 'exit-present');
+        windowRef.webContents.focus();
+      }
+    } else if (productSurface !== 'present' && !annotateAdjustActive && workbenchHandMode && key === 'escape' && !input.control && !input.meta && !input.alt && !input.shift) {
       event.preventDefault(); applyCanvasHandMode(false);
     } else if (productSurface !== 'other' && key === 'k' && (input.control || input.meta) && !input.alt && !input.shift) {
       event.preventDefault(); windowRef.webContents.send('d05:shortcut', 'palette'); windowRef.webContents.focus();
@@ -2152,15 +2380,15 @@ function assertAIHostLaunchAllowed(owner: string, runId: string): void {
     throw new Error('应用正在关闭、工作区已切换或宿主运行已取消');
   }
 }
-async function writeAIHostMcpConfiguration(owner: string, run: AIHostRun): Promise<string> {
-  const server = handoffServer({ execPath: process.execPath, appRoot, workspaceId: owner, pipe: workspaceEndpoint(), dataDirectory: process.env.STONEMARK_DATA_DIR });
+async function writeAIHostMcpConfiguration(owner: string, run: AIHostRun, mcpServer?: HandoffServer): Promise<string> {
+  const server = mcpServer ?? handoffServer({ execPath: process.execPath, appRoot, workspaceId: owner, pipe: workspaceEndpoint(), dataDirectory: process.env.STONEMARK_DATA_DIR });
   const directory = path.join(app.getPath('userData'), 'ai-host-runs', run.runId);
   await mkdir(directory, { recursive: true });
   const file = path.join(directory, run.host === 'dsh' ? 'stonemark-patch.json' : 'stonemark-mcp.json');
   const content = run.host === 'dsh'
     ? JSON.stringify([{ insert: [{ id: 'mcp-stonemark', name: '@deepseek-ai/dsh-mcp-client', config: { serverName: 'stonemark', transport: 'stdio', ...server } }] }], null, 2)
     : JSON.stringify({ mcpServers: { stonemark: server } }, null, 2);
-  await writeFile(file, content, { encoding: 'utf8', flag: 'w' });
+  await writeFile(file, content, { encoding: 'utf8', flag: 'w', mode: 0o600 });
   return file;
 }
 function requireFeedbackId(value:unknown):string {const result=idSchema.safeParse(value); if(!result.success)throw new Error('评审标识无效'); return result.data;}
@@ -2526,6 +2754,17 @@ function requireActiveReplayState(): NonNullable<ReplayRuntimeState> {
 function registerIpc(): void {
   if (ipcRegistered) return;
   ipcRegistered = true;
+  nativeTheme.on('updated', () => {
+    if (productSurface === 'present' && presentOverlayThemePreference === 'system') {
+      if (presentOverlaySyncPayload) {
+        presentOverlaySyncPayload = {
+          ...presentOverlaySyncPayload,
+          theme: resolveStartupTheme('system', nativeTheme.shouldUseDarkColors),
+        };
+      }
+      publishPresentOverlayState();
+    }
+  });
   ipcMain.handle('d13:verification', async (event, reviewInput, batchInput) => {
     senderIsShell(event);
     const owner = requireWorkspaceId(workspace.workspaceId);
@@ -2575,7 +2814,7 @@ function registerIpc(): void {
       const pending = { workspaceId: owner, comparisonId, reviewId: parsed.reviewId, batchId: parsed.batchId ?? null, revisionId: parsed.revisionId, preview, desktop: null as ReviewComparison | null };
       comparisonSession = pending;
       const desktop = await ReviewComparison.open({
-        preview, workspaceId: owner, comparisonId, width: target.width, height: target.height,
+        preview, workspaceId: owner, comparisonId, width: target.width, height: target.height, scroll: comparisonScroll(context),
         title: comparisonWindowTitle(parsed.revisionId, target.evidenceRevisionId),
         isCurrent,
         onCreated: created => { pending.desktop = created; if (!isCurrent()) created.close(); },
@@ -2618,7 +2857,7 @@ function registerIpc(): void {
       const pending = { workspaceId: owner, comparisonId, reviewId: parsed.reviewId, batchId: parsed.batchId ?? null, revisionId: parsed.revisionId, preview, desktop: null as ReviewComparison | null };
       comparisonSession = pending;
       const desktop = await ReviewComparison.open({
-        preview, workspaceId: owner, comparisonId, width: target.width, height: target.height,
+        preview, workspaceId: owner, comparisonId, width: target.width, height: target.height, scroll: comparisonScroll(context),
         title: comparisonWindowTitle(parsed.revisionId, target.evidenceRevisionId), isCurrent, show: false,
         onCreated: created => { pending.desktop = created; if (!isCurrent()) created.close(); },
         onClosed: () => { if (comparisonSession === pending) void closeReviewComparison(); },
@@ -3209,9 +3448,7 @@ function registerIpc(): void {
     const directory = await handoffSourceDirectory(owner);
     if (workspace.kind !== 'workspace' || workspace.workspaceId !== owner) throw new Error('生成交接配置期间工作区已变化');
     const { server, ...configuration } = makeHandoffConfiguration(owner, host);
-    const instructions = host === 'antigravity'
-      ? ['将 JSON 配置合并到 ~/.gemini/antigravity/mcp_config.json（或在 Antigravity 菜单 “... > MCP Servers” 中添加）。', '每次处理批次前先读取项目契约和工作区上下文，再领取对应批次。']
-      : ['将配置复制到宿主提供的 MCP 设置中。', '每次处理批次前先读取项目契约和工作区上下文，再领取对应批次。'];
+    const instructions = handoffSetupInstructions(host);
     return { workspaceId: owner, host, directory, server, ...configuration, instructions };
   });
   ipcMain.handle('d11:batch', async (event, batchInput) => {
@@ -3387,11 +3624,12 @@ function registerIpc(): void {
       assertAIHostLaunchAllowed(owner, runId);
       const discovery = await discoverHostCommand(configuration);
       assertAIHostLaunchAllowed(owner, runId);
-      if (!discovery.available || !discovery.command) throw new Error(discovery.message);
-      const mcpConfigPath = await writeAIHostMcpConfiguration(owner, createdResult.run);
+      if (!discovery.available || !discovery.command) throw new Error(discovery.message || '未找到可用的 AI 宿主命令');
+      const pipe = workspaceEndpoint();
+      const mcpServer = handoffServer({ execPath: process.execPath, appRoot, workspaceId: owner, pipe, dataDirectory: process.env.STONEMARK_DATA_DIR });
+      const mcpConfigPath = await writeAIHostMcpConfiguration(owner, createdResult.run, mcpServer);
       assertAIHostLaunchAllowed(owner, runId);
-      const env = { ...process.env, ...(discovery.environment ?? {}), STONEMARK_WORKSPACE_ID: owner, STONEMARK_PIPE: workspaceEndpoint(), ...(process.env.STONEMARK_DATA_DIR ? { STONEMARK_DATA_DIR: process.env.STONEMARK_DATA_DIR } : {}) };
-      const mcpServer = handoffServer({ execPath: process.execPath, appRoot, workspaceId: owner, pipe: workspaceEndpoint(), dataDirectory: process.env.STONEMARK_DATA_DIR });
+      const env = { ...process.env, ...(discovery.environment ?? {}), STONEMARK_WORKSPACE_ID: owner, STONEMARK_PIPE: pipe, ...(process.env.STONEMARK_DATA_DIR ? { STONEMARK_DATA_DIR: process.env.STONEMARK_DATA_DIR } : {}) };
       assertAIHostLaunchAllowed(owner, runId);
       return launchAIHost({ host, command: discovery.command, args: discovery.args, cwd: sourceDirectory, env, instruction, mcpConfigPath, mcpServer, previousSessionId: previous?.sessionId ?? null, provider: configuration.provider, model: configuration.model, onApproval: (approval) => { void aiHostRuntime.setApproval(runId, approval).catch(() => undefined); } });
     });
@@ -3621,6 +3859,7 @@ function registerIpc(): void {
     senderIsShell(event);
     if (!['workbench', 'present', 'other'].includes(surface)) throw new Error('产品视图状态无效');
     if (!windowRef || windowRef.isDestroyed()) throw new Error('桌面窗口已关闭');
+    const enteringPresent = surface === 'present' && productSurface !== 'present';
     if (surface === 'present' && !windowRef.isFullScreen()) {
       productEnteredFullscreen = true;
       windowRef.setFullScreen(true);
@@ -3629,10 +3868,139 @@ function registerIpc(): void {
       windowRef.setFullScreen(false);
     }
     productSurface = surface;
-    if (surface === 'present' && workbenchHandMode) applyCanvasHandMode(false);
-    else configureCanvasInputView();
-    setBounds();
+    if (surface !== 'workbench' && (annotateAdjustActive || annotateAdjustDragScroll)) {
+      annotateAdjustActive = false;
+      annotateAdjustDragScroll = false;
+      syncAnnotateAdjustModeView();
+    }
+    if (surface === 'present') {
+      if (enteringPresent) {
+        presentDisplayMode = resolveDefaultPresentDisplayMode(viewportPreference);
+        presentOverlayLayout = { mode: 'collapsed' };
+      }
+      if (workbenchHandMode) applyCanvasHandMode(false);
+      else configureCanvasInputView();
+      ensurePresentOverlayView();
+      publishPresentOverlayState();
+      setBounds();
+      updatePresentOverlayBounds();
+    } else {
+      disposePresentOverlayView();
+      configureCanvasInputView();
+      setBounds();
+    }
     return true;
+  });
+  ipcMain.handle('d05:present-overlay-sync', (event, rawPayload) => {
+    senderIsShell(event);
+    if (!rawPayload || typeof rawPayload !== 'object') return { displayMode: presentDisplayMode };
+    const input = rawPayload as Record<string, unknown>;
+    const pages = Array.isArray(input.pages)
+      ? input.pages.slice(0, 500).map((item) => {
+        const record = item && typeof item === 'object' ? item as Record<string, unknown> : {};
+        return {
+          pageId: typeof record.pageId === 'string' ? record.pageId : '',
+          name: typeof record.name === 'string' ? record.name : '',
+          ...(typeof record.path === 'string' ? { path: record.path } : {}),
+          ...(typeof record.moduleName === 'string' ? { moduleName: record.moduleName } : {}),
+        };
+      }).filter((item) => item.pageId)
+      : [];
+    const scenarios = Array.isArray(input.scenarios)
+      ? input.scenarios.slice(0, 100).map((item) => {
+        const record = item && typeof item === 'object' ? item as Record<string, unknown> : {};
+        return {
+          id: typeof record.id === 'string' ? record.id : '',
+          name: typeof record.name === 'string' ? record.name : '',
+          ...(typeof record.entryPageId === 'string' ? { entryPageId: record.entryPageId } : {}),
+        };
+      })
+      : [];
+    const theme = input.theme === 'dark' ? 'dark' : (input.theme === 'light' ? 'light' : undefined);
+    const locale = input.locale === 'en-US' ? 'en-US' : (input.locale === 'zh-CN' ? 'zh-CN' : undefined);
+    presentOverlaySyncPayload = {
+      visible: input.visible !== false,
+      ...(theme ? { theme } : {}),
+      ...(locale ? { locale } : {}),
+      pages,
+      currentPageId: typeof input.currentPageId === 'string' ? input.currentPageId : '',
+      scenarios,
+      currentScenarioId: typeof input.currentScenarioId === 'string' ? input.currentScenarioId : '',
+      currentScenarioName: typeof input.currentScenarioName === 'string' ? input.currentScenarioName : '',
+    };
+    if (productSurface === 'present') {
+      ensurePresentOverlayView();
+      publishPresentOverlayState();
+      updatePresentOverlayBounds();
+    }
+    return {
+      displayMode: presentDisplayMode,
+      canToggleDisplayMode: supportsPresentDeviceToggle(viewportPreference),
+    };
+  });
+  ipcMain.handle('d05:present-overlay-toggle-hidden', (event) => {
+    senderIsShell(event);
+    if (productSurface !== 'present') return false;
+    sendPresentOverlayCommand({ type: 'toggle-hidden' });
+    return true;
+  });
+  ipcMain.handle('d05:present-overlay-ready', (event) => {
+    if (!presentOverlayView || presentOverlayView.webContents.isDestroyed() || event.sender !== presentOverlayView.webContents) {
+      throw new Error('仅允许演示悬浮控制栏读取初始状态');
+    }
+    return buildPresentOverlayStatePacket();
+  });
+  ipcMain.on('d05:present-overlay-layout', (event, rawLayout) => {
+    if (!presentOverlayView || presentOverlayView.webContents.isDestroyed() || event.sender !== presentOverlayView.webContents) return;
+    if (!rawLayout || typeof rawLayout !== 'object') return;
+    const input = rawLayout as Record<string, unknown>;
+    const mode = input.mode;
+    if (mode !== 'hidden' && mode !== 'collapsed' && mode !== 'expanded' && mode !== 'directory' && mode !== 'scenarios') return;
+    const width = typeof input.width === 'number' && Number.isFinite(input.width) ? input.width : undefined;
+    const height = typeof input.height === 'number' && Number.isFinite(input.height) ? input.height : undefined;
+    presentOverlayLayout = {
+      mode: mode as PresentOverlayMode,
+      ...(width !== undefined ? { width } : {}),
+      ...(height !== undefined ? { height } : {}),
+    };
+    updatePresentOverlayBounds();
+  });
+  ipcMain.handle('d05:present-overlay-action', (event, rawAction) => {
+    if (!presentOverlayView || presentOverlayView.webContents.isDestroyed() || event.sender !== presentOverlayView.webContents) {
+      throw new Error('仅允许演示悬浮控制栏触发控制动作');
+    }
+    if (productSurface !== 'present' || !rawAction || typeof rawAction !== 'object') return false;
+    const action = rawAction as Record<string, unknown>;
+    const type = action.type;
+    if (type === 'toggle-display-mode') {
+      presentDisplayMode = presentDisplayMode === 'device' ? 'fill' : 'device';
+      if (mainView && !mainView.webContents.isDestroyed()) {
+        (mainView as WebContentsView & { d06Key?: string }).d06Key = undefined;
+      }
+      setBounds();
+      publishPresentOverlayState();
+      if (windowRef && !windowRef.isDestroyed()) {
+        windowRef.webContents.send('d05:present-overlay-action', {
+          type: 'display-mode-changed',
+          displayMode: presentDisplayMode,
+        });
+      }
+      return true;
+    }
+    if (!windowRef || windowRef.isDestroyed()) return false;
+    if (type === 'prev' || type === 'next' || type === 'annotate' || type === 'exit') {
+      windowRef.webContents.send('d05:present-overlay-action', { type });
+      return true;
+    }
+    if (type === 'open-page' && typeof action.pageId === 'string' && action.pageId) {
+      windowRef.webContents.send('d05:present-overlay-action', { type: 'open-page', pageId: action.pageId });
+      return true;
+    }
+    if (type === 'select-scenario' && typeof action.scenarioId === 'string') {
+      windowRef.webContents.send('d05:present-overlay-action', { type: 'select-scenario', scenarioId: action.scenarioId });
+      return true;
+    }
+    return false;
   });
   ipcMain.handle('d05:show-context-menu', async (event, rawItems, rawAnchor) => {
     senderIsShell(event);
@@ -3722,7 +4090,16 @@ function registerIpc(): void {
   ipcMain.handle('d06:canvas-zoom-step', (event, action) => { senderIsShell(event); return applyCanvasZoomStep(action); });
   ipcMain.handle('d06:canvas-pan', (event, input) => { senderIsShell(event); return applyCanvasPan(input); });
   ipcMain.handle('d06:canvas-hand-mode', (event, enabled) => { senderIsShell(event); return applyCanvasHandMode(enabled); });
+  ipcMain.handle('d06:set-annotate-adjust-mode', (event, input) => { senderIsShell(event); return applyAnnotateAdjustMode(input); });
   ipcMain.handle('d06:canvas-restore-transform', (event, input) => { senderIsShell(event); return applyCanvasRestoreTransform(input); });
+  ipcMain.on('d06:annotate-adjust-key', (event, rawInput) => {
+    if (!annotateAdjustActive || !mainView || mainView.webContents.isDestroyed() || !windowRef || windowRef.isDestroyed()) return;
+    if (event.sender !== mainView.webContents || event.senderFrame !== mainView.webContents.mainFrame) return;
+    if (!rawInput || typeof rawInput !== 'object') return;
+    const code = (rawInput as Record<string, unknown>).code;
+    if (code !== 'Enter' && code !== 'Escape') return;
+    windowRef.webContents.send('d06:annotate-adjust-key', { code });
+  });
   ipcMain.on('d06:preview-wheel-zoom', (event, input) => {
     if (!mainView || mainView.webContents.isDestroyed() || event.sender !== mainView.webContents) return;
     applyCanvasWheelZoom(input, true);
@@ -3738,10 +4115,21 @@ function registerIpc(): void {
     if (!rawInput || typeof rawInput !== 'object') return;
     const input = rawInput as Record<string, unknown>;
     const code = input.code;
-    if (code !== 'ArrowLeft' && code !== 'ArrowRight' && code !== 'Space') return;
+    if (code === 'KeyH') {
+      sendPresentOverlayCommand({ type: 'toggle-hidden' });
+      windowRef.webContents.send('d05:product-preview-signal', {
+        type: 'present-key',
+        key: 'h',
+        code: 'KeyH',
+        shiftKey: Boolean(input.shiftKey),
+        direction: 'toggle-hidden',
+      });
+      return;
+    }
+    if (code !== 'ArrowLeft' && code !== 'ArrowRight' && code !== 'Space' && code !== 'PageUp' && code !== 'PageDown') return;
     const shiftKey = Boolean(input.shiftKey);
     const key = code === 'Space' ? 'Space' : code;
-    const direction = code === 'ArrowLeft' || (code === 'Space' && shiftKey) ? 'prev' : 'next';
+    const direction = code === 'ArrowLeft' || code === 'PageUp' || (code === 'Space' && shiftKey) ? 'prev' : 'next';
     windowRef.webContents.send('d05:product-preview-signal', {
       type: 'present-key',
       key,
@@ -3856,7 +4244,21 @@ function registerIpc(): void {
     return await operation;
   });
   ipcMain.handle('d15:theme-get', async (event) => { senderIsShellOrViewer(event); return await readThemePreference(); });
-  ipcMain.handle('d15:theme-set', async (event, value) => { senderIsShell(event); return await saveThemePreference(value); });
+  ipcMain.handle('d15:theme-set', async (event, value) => {
+    senderIsShell(event);
+    const saved = await saveThemePreference(value);
+    presentOverlayThemePreference = saved;
+    if (productSurface === 'present') {
+      if (presentOverlaySyncPayload) {
+        presentOverlaySyncPayload = {
+          ...presentOverlaySyncPayload,
+          theme: resolveStartupTheme(saved, nativeTheme.shouldUseDarkColors),
+        };
+      }
+      publishPresentOverlayState();
+    }
+    return saved;
+  });
   ipcMain.handle('d15:locale-get', async (event) => { senderIsShellOrViewer(event); return await readLocalePreference(); });
   ipcMain.handle('d15:locale-set', async (event, value) => {
     senderIsShell(event);
@@ -3985,6 +4387,11 @@ function registerIpc(): void {
     senderIsShell(event);
     await waitForStartupBootstrap();
     return await aggregateGlobalDeliveries(buildGlobalViewsDeps(), rawOptions);
+  });
+  ipcMain.handle('d15:global-handoffs', async (event, rawOptions = {}): Promise<GlobalHandoffsResult> => {
+    senderIsShell(event);
+    await waitForStartupBootstrap();
+    return await aggregateGlobalHandoffs(buildGlobalViewsDeps(), rawOptions);
   });
   ipcMain.handle('d15:resolve-preview-defaults', async (event, rawInput) => {
     senderIsShell(event);
@@ -4513,8 +4920,11 @@ async function createWindow(): Promise<void> {
   canvasBoundsReported = false;
   productSurface = 'other';
   productEnteredFullscreen = false;
+  annotateAdjustActive = false;
+  annotateAdjustDragScroll = false;
   lastPublishedViewportKey = '';
   const { theme: startupTheme, locale: startupLocale } = await readStartupUiPreferences();
+  presentOverlayThemePreference = startupTheme;
   applyApplicationMenu(startupLocale);
   const resolvedTheme = resolveStartupTheme(startupTheme, nativeTheme.shouldUseDarkColors);
   const backgroundColor = resolveStartupBackgroundColor(startupTheme, nativeTheme.shouldUseDarkColors);
@@ -4535,22 +4945,35 @@ async function createWindow(): Promise<void> {
   ensureCanvasClipView();
   targetWindow.webContents.on('before-input-event', (event, input) => {
     if(input.type!=='keyDown')return;
+    if(isAppReloadKeyInput(input)){event.preventDefault();return;}
     if(handleCanvasZoomKeyInput(event,input,true))return;
     if(input.isAutoRepeat)return;
-    if(workbenchHandMode && input.key==='Escape' && !input.control && !input.meta && !input.alt && !input.shift) { event.preventDefault(); applyCanvasHandMode(false); return; }
+    if(productSurface==='present' && input.key==='Escape' && !input.control && !input.meta && !input.alt && !input.shift) {
+      if (presentOverlayLayout.mode === 'directory' || presentOverlayLayout.mode === 'scenarios') {
+        event.preventDefault();
+        sendPresentOverlayCommand({ type: 'close-popover' });
+        return;
+      }
+    }
+    if(workbenchHandMode && !annotateAdjustActive && input.key==='Escape' && !input.control && !input.meta && !input.alt && !input.shift) { event.preventDefault(); applyCanvasHandMode(false); return; }
     const isMacNativeOpenShortcut = process.platform === 'darwin' && input.meta && !input.control && !input.shift && !input.alt && input.key.toLowerCase() === 'o';
     if((input.control||input.meta)&&input.shift&&!input.alt&&input.key.toLowerCase()==='k') { event.preventDefault(); void quickReviewCapture(false); }
     else if(!isMacNativeOpenShortcut&&(input.control||input.meta)&&!input.shift&&!input.alt&&input.key.toLowerCase()==='o') { event.preventDefault(); dispatchOpenProjectShortcut(); }
     else if(input.key==='F6') { event.preventDefault(); if(mainView?.getVisible()){mainView.webContents.focus();targetWindow.webContents.send('d05:shortcut','focus-canvas');}else{targetWindow.focus();targetWindow.webContents.send('d05:shortcut','focus-workbench');} }
   });
-  targetWindow.on('resize', setBounds);
+  targetWindow.on('resize', () => {
+    setBounds();
+    updatePresentOverlayBounds();
+  });
   targetWindow.on('enter-full-screen', () => {
     if (windowRef !== targetWindow) return;
     setBounds();
+    updatePresentOverlayBounds();
   });
   targetWindow.on('leave-full-screen', () => {
     if (windowRef !== targetWindow) return;
     setBounds();
+    updatePresentOverlayBounds();
     if (productSurface === 'present') {
       productEnteredFullscreen = false;
       if (!targetWindow.isDestroyed()) targetWindow.webContents.send('d05:shortcut', 'exit-present');
@@ -4569,12 +4992,15 @@ async function createWindow(): Promise<void> {
   targetWindow.on('closed', () => {
     if (windowRef !== targetWindow) return;
     closingWindow = true;
+    disposePresentOverlayView();
     canvasClipView = null;
     panDragAnchor = null;
     requestedCanvasBounds = null;
     canvasBoundsReported = false;
     productSurface = 'other';
     productEnteredFullscreen = false;
+    annotateAdjustActive = false;
+    annotateAdjustDragScroll = false;
     reviewCapture = null;
     revisionPreviewGeneration += 1;
     for (const view of [...liveViews]) disposeView(view);

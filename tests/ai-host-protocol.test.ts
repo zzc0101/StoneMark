@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { isJsonRpcRequest, isJsonRpcResponse, JsonLineDecoder, jsonLine } from '../src/desktop/ai-host-adapters.js';
+import { isJsonRpcRequest, isJsonRpcResponse, JsonLineDecoder, jsonLine, spawnJsonHost } from '../src/desktop/ai-host-adapters.js';
 
 test('宿主 JSONL 解码支持UTF-8跨块和多条消息', () => {
   const decoder = new JsonLineDecoder();
@@ -37,4 +37,38 @@ test('JSON-RPC request与response判别保持ID和method语义', () => {
   assert.equal(isJsonRpcRequest({ id: 7, method: 'initialize', params: {} }), true);
   assert.equal(isJsonRpcResponse({ id: 7, result: {} }), true);
   assert.equal(isJsonRpcResponse({ id: 7, method: 'initialize' }), false);
+});
+
+test('JsonLineDecoder 与 spawnJsonHost 在非法 JSON 行时附带脱敏截断后的异常输出片段', async () => {
+  assert.throws(
+    () => new JsonLineDecoder().push('Error: Please login first Bearer sk-secret-abc api_key=leak123\n'),
+    (error: unknown) => {
+      assert.ok(error instanceof SyntaxError);
+      assert.match(error.message, /宿主未返回合法 JSON 行/);
+      assert.match(error.message, /Please login first/);
+      assert.doesNotMatch(error.message, /sk-secret-abc/);
+      assert.doesNotMatch(error.message, /leak123/);
+      return true;
+    },
+  );
+
+  let protocolError = '';
+  const host = spawnJsonHost({
+    command: process.execPath,
+    args: ['-e', `process.stdout.write('WARNING: unsupported flag --foo Bearer tok-999\\n'); setTimeout(() => process.exit(0), 50);`],
+    cwd: process.cwd(),
+    env: process.env,
+    onProtocolError: (message) => { protocolError = message; },
+  });
+  try {
+    const fault = await host.session.fault;
+    assert.match(protocolError, /宿主未返回合法 JSON 行/);
+    assert.match(protocolError, /unsupported flag --foo/);
+    assert.doesNotMatch(protocolError, /tok-999/);
+    assert.match(fault ?? '', /unsupported flag --foo/);
+    assert.doesNotMatch(fault ?? '', /tok-999/);
+    await host.session.waitForExit();
+  } finally {
+    await host.session.stop().catch(() => undefined);
+  }
 });

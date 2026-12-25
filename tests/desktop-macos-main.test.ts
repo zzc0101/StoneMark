@@ -180,6 +180,7 @@ test('resolveSafeLocalDirectory 在系统临时目录放行普通目录并严格
 
 test('桌面主进程与子窗口已完成 macOS 生命周期、全屏同步、对话框与防闪白适配', () => {
   const mainSource = readFileSync('src/desktop/main.ts', 'utf8');
+  const handoffRuntimeSource = readFileSync('src/desktop/handoff-runtime.ts', 'utf8');
   const comparisonSource = readFileSync('src/desktop/review-comparison.ts', 'utf8');
   const replaySource = readFileSync('src/desktop/replay-desktop.ts', 'utf8');
 
@@ -190,8 +191,10 @@ test('桌面主进程与子窗口已完成 macOS 生命周期、全屏同步、�
   assert.match(mainSource, /targetWindow\.on\('enter-full-screen'/u);
   assert.match(mainSource, /targetWindow\.on\('leave-full-screen'/u);
   assert.match(mainSource, /app\.dock\.setIcon/u);
-  assert.match(mainSource, /~\/\.gemini\/antigravity\/mcp_config\.json/u);
-  assert.doesNotMatch(mainSource, /~\/\.gemini\/config\/mcp_config\.json/u);
+  assert.match(mainSource, /handoffSetupInstructions\(host\)/u);
+  assert.doesNotMatch(mainSource, /~\/\.gemini\/antigravity\/mcp_config\.json/u);
+  assert.match(handoffRuntimeSource, /~\/\.gemini\/config\/mcp_config\.json/u);
+  assert.doesNotMatch(handoffRuntimeSource, /~\/\.gemini\/antigravity\/mcp_config\.json/u);
 
   const openCalls = mainSource.match(/dialog\.showOpenDialog\([^)]+\)/gu) ?? [];
   const saveCalls = mainSource.match(/dialog\.showSaveDialog\([^)]+\)/gu) ?? [];

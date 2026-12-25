@@ -12,6 +12,7 @@ export type ReviewComparisonInput = {
   comparisonId: string;
   width: number;
   height: number;
+  scroll?: { x: number; y: number };
   title: string;
   isCurrent: () => boolean;
   onCreated?: (comparison: ReviewComparison) => void;
@@ -45,6 +46,44 @@ export function comparisonTarget(context: ReviewVerificationContext, project: Pr
   const pagePath = parsedPath.data;
   if (!/\.html?$/i.test(pagePath)) throw new Error('原证据HTML路径无效');
   return { evidenceRevisionId: evidence.revisionId, scenarioId, pagePath, width, height };
+}
+
+export function comparisonScroll(context: ReviewVerificationContext): { x: number; y: number } {
+  const scroll = context.sourceDraft?.evidence?.scroll;
+  return {
+    x: Math.max(0, Math.round(Number(scroll?.x) || 0)),
+    y: Math.max(0, Math.round(Number(scroll?.y) || 0)),
+  };
+}
+
+export function restoreComparisonScrollScript(scroll: { x: number; y: number }): string {
+  const x = Math.max(0, Math.round(Number(scroll.x) || 0));
+  const y = Math.max(0, Math.round(Number(scroll.y) || 0));
+  return `(() => {
+    const tx = ${x}, ty = ${y};
+    if (tx === 0 && ty === 0) return { mode: 'none', x: 0, y: 0 };
+    try { window.scrollTo({ left: tx, top: ty, behavior: 'instant' }); } catch { window.scrollTo(tx, ty); }
+    const winOkX = tx === 0 || Math.abs((window.scrollX || 0) - tx) <= 2 || (document.documentElement.scrollWidth > window.innerWidth + 2 && (window.scrollX || 0) > 0);
+    const winOkY = ty === 0 || Math.abs((window.scrollY || 0) - ty) <= 2 || (document.documentElement.scrollHeight > window.innerHeight + 2 && (window.scrollY || 0) > 0);
+    if (winOkX && winOkY) return { mode: 'window', x: Math.round(window.scrollX || 0), y: Math.round(window.scrollY || 0) };
+    let best = null;
+    let bestScore = -1;
+    for (const el of document.querySelectorAll('main, [role="main"], section, div')) {
+      const st = getComputedStyle(el);
+      const canY = ty > 0 && (st.overflowY === 'auto' || st.overflowY === 'scroll' || st.overflowY === 'overlay') && el.scrollHeight > el.clientHeight + 2;
+      const canX = tx > 0 && (st.overflowX === 'auto' || st.overflowX === 'scroll' || st.overflowX === 'overlay') && el.scrollWidth > el.clientWidth + 2;
+      if (!canY && !canX) continue;
+      const area = el.clientWidth * el.clientHeight;
+      const boost = el.tagName === 'MAIN' || el.getAttribute('role') === 'main' ? 1.5 : 1;
+      const score = area * boost;
+      if (score > bestScore) { bestScore = score; best = el; }
+    }
+    if (best) {
+      try { best.scrollTo({ left: tx, top: ty, behavior: 'instant' }); } catch { best.scrollLeft = tx; best.scrollTop = ty; }
+      return { mode: 'container', x: Math.round(best.scrollLeft || 0), y: Math.round(best.scrollTop || 0) };
+    }
+    return { mode: 'window', x: Math.round(window.scrollX || 0), y: Math.round(window.scrollY || 0) };
+  })()`;
 }
 
 export function comparisonWindowTitle(revisionId: string, evidenceRevisionId: string): string {
@@ -141,6 +180,13 @@ export class ReviewComparison {
       if (!input.isCurrent() || window.isDestroyed()) throw new Error('对比页面加载期间工作区已变化');
       applyViewport();
       await waitForViewport(window, input);
+      if (input.scroll && (input.scroll.x > 0 || input.scroll.y > 0)) {
+        await withTimeout(
+          window.webContents.executeJavaScript(restoreComparisonScrollScript(input.scroll)),
+          1000,
+          '恢复对比页面滚动位置超时',
+        ).catch(() => undefined);
+      }
       if (!input.isCurrent()) throw new Error('对比页面加载期间工作区已变化');
       if (!input.isCurrent() || window.isDestroyed()) throw new Error('对比窗口已关闭或请求已过期');
       if (input.show !== false) window.show();

@@ -2,11 +2,16 @@ import { h, button, confirmDeleteDrafts, formatDeleteDraftsToast, toast, getDefa
 import { iconEl } from '../ui/icons.js';
 import { navigate } from '../ui/router.js';
 import { statusText } from './issue-data.js';
-import { moduleLabel, pageLabel, scenarioLabel, scenarioValue, formatRevisionLabel } from '../ui/labels.js';
+import { pageLabel, scenarioLabel, scenarioValue, formatRevisionLabel } from '../ui/labels.js';
+import { onLocaleChange } from '../ui/i18n.js';
+import { createWorkbenchNav } from '../ui/workbench-nav.js';
 
 const retainedDrafts = new Map();
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const STAGE_HANDOFF_TTL_MS = 15000;
+const CANVAS_ZOOM_MIN = 0.5;
+const CANVAS_ZOOM_MAX = 3;
+const CANVAS_ZOOM_STEP = 0.25;
 
 const BRAND_SWATCHES = Object.freeze([
   { id: 'clay', label: '陶土朱砂', hex: '#AD6341' },
@@ -74,6 +79,88 @@ function makePageKey(workspaceId, pageIdOrPath, reviewId) {
 
 function clamp(value, min, max) {
   return Math.max(min, Math.min(max, value));
+}
+
+/**
+ * 按捕获截图真实宽高比计算在舞台内的自然适配尺寸（不拉伸、不裁切）。
+ * @param {number} stageWidth
+ * @param {number} stageHeight
+ * @param {number} imageWidth
+ * @param {number} imageHeight
+ * @param {number} [padding]
+ * @returns {{ width: number, height: number } | null}
+ */
+export function computeShotFitSize(stageWidth, stageHeight, imageWidth, imageHeight, padding = 32) {
+  const sw = Number(stageWidth);
+  const sh = Number(stageHeight);
+  const iw = Number(imageWidth);
+  const ih = Number(imageHeight);
+  if (!(sw > 0 && sh > 0 && iw > 0 && ih > 0)) return null;
+  const availW = Math.max(80, sw - padding);
+  const availH = Math.max(80, sh - padding);
+  const ratio = Math.min(availW / iw, availH / ih);
+  return {
+    width: Math.max(1, Math.round(iw * ratio)),
+    height: Math.max(1, Math.round(ih * ratio)),
+  };
+}
+
+/**
+ * 围绕指定屏幕指针坐标计算缩放后的画布平移量，保持指针下内容不漂移。
+ * @param {{ zoom: number, panX: number, panY: number, nextZoom: number, clientX?: number, clientY?: number, rect?: { left: number, top: number, width: number, height: number } | null }} params
+ * @returns {{ zoom: number, panX: number, panY: number }}
+ */
+export function computeZoomPanAroundPoint({ zoom, panX, panY, nextZoom, clientX, clientY, rect }) {
+  const prevZoom = clamp(Number(zoom) || 1, CANVAS_ZOOM_MIN, CANVAS_ZOOM_MAX);
+  const clampedNext = clamp(Number(nextZoom) || 1, CANVAS_ZOOM_MIN, CANVAS_ZOOM_MAX);
+  const basePanX = Number(panX) || 0;
+  const basePanY = Number(panY) || 0;
+  if (!rect || !(rect.width > 0 && rect.height > 0) || !Number.isFinite(clientX) || !Number.isFinite(clientY)) {
+    const ratio = clampedNext / prevZoom;
+    return { zoom: clampedNext, panX: basePanX * ratio, panY: basePanY * ratio };
+  }
+  const cx = rect.left + rect.width / 2;
+  const cy = rect.top + rect.height / 2;
+  const ratio = clampedNext / prevZoom;
+  return {
+    zoom: clampedNext,
+    panX: basePanX + (clientX - cx) * (1 - ratio),
+    panY: basePanY + (clientY - cy) * (1 - ratio),
+  };
+}
+
+/**
+ * 将文档坐标系下的目标矩形投影到当前冻结画面的视口归一化坐标 [0, 1]；
+ * 若目标完全超出当前滚动视口范围，返回 null（隐藏不绘制，避免跨滚动位置错位）。
+ * @param {{ x: number, y: number, width: number, height: number }} docRect
+ * @param {{ x?: number, y?: number } | null | undefined} currentScroll
+ * @param {{ width?: number, height?: number } | null | undefined} currentViewport
+ * @returns {{ rect: { x: number, y: number, width: number, height: number }, x: number, y: number } | null}
+ */
+export function computePinViewportPosition(docRect, currentScroll, currentViewport) {
+  if (!docRect || !(currentViewport?.width > 0 && currentViewport?.height > 0)) return null;
+  const sx = Number(currentScroll?.x) || 0;
+  const sy = Number(currentScroll?.y) || 0;
+  const vw = Number(currentViewport.width);
+  const vh = Number(currentViewport.height);
+  const rawLeft = (Number(docRect.x) - sx) / vw;
+  const rawTop = (Number(docRect.y) - sy) / vh;
+  const rawRight = (Number(docRect.x) + Number(docRect.width) - sx) / vw;
+  const rawBottom = (Number(docRect.y) + Number(docRect.height) - sy) / vh;
+  if (rawRight <= 0 || rawLeft >= 1 || rawBottom <= 0 || rawTop >= 1) {
+    return null;
+  }
+  const rx = clamp(rawLeft, 0.01, 0.96);
+  const ry = clamp(rawTop, 0.01, 0.96);
+  const rightClamped = clamp(rawRight, rx + 0.015, 0.995);
+  const bottomClamped = clamp(rawBottom, ry + 0.015, 0.995);
+  const rw = Math.max(0.015, rightClamped - rx);
+  const rh = Math.max(0.015, bottomClamped - ry);
+  return {
+    rect: { x: rx, y: ry, width: rw, height: rh },
+    x: clamp(rx + rw * 0.5, 0.03, 0.96),
+    y: clamp(ry, 0.04, 0.94),
+  };
 }
 
 function isTextInputElement(node) {
@@ -457,12 +544,23 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
   let capturing = false;
   let switching = false;
   let exiting = false;
+  let adjustingPage = false;
+  let toolBeforeAdjust = 'select';
+  let modeBeforeAdjust = 'element';
 
   let mode = ['element', 'text', 'region', 'page'].includes(requestedMode) ? requestedMode : 'element';
   let activeTool = mode === 'region' ? 'region' : 'select';
   let activeColor = BRAND_SWATCHES[0].hex;
   let candidateQuery = '';
   let panelCollapsed = false;
+
+  let canvasZoom = 1;
+  let canvasPanX = 0;
+  let canvasPanY = 0;
+  let spacePanning = false;
+  let canvasPanOp = null;
+  let shotBaseSize = { width: 0, height: 0 };
+  let adjustBarEl = null;
 
   let marks = [];
   let draftMark = null;
@@ -503,7 +601,6 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
 
   const frame = h('div', { class: `c-annotate-view${preCapturedEditor ? ' c-stage-seamless' : ''}` });
   const header = h('header', { class: 'c-page-head c-workbench-head c-annotate-head' });
-  const pageTabs = h('div', { class: 'c-tabstrip c-annotate-pages', role: 'tablist', 'aria-label': '页面标签' });
   const contextBar = h('div', { class: 'c-annotate-context', 'aria-label': '当前取证上下文' });
   const stage = h('section', { class: 'c-annotate-shot-stage' });
   const shot = h('div', { class: 'c-annotate-shot', role: 'group', 'aria-label': '取证画面' });
@@ -534,6 +631,11 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
       panelToggleBtn.setAttribute('data-tooltip', nextLabel);
       panelToggleBtn.setAttribute('aria-label', nextLabel);
       panelToggleBtn.setAttribute('aria-pressed', String(panelCollapsed));
+      if (adjustingPage) {
+        void window.stonemarkViewBridge?.flushCanvasBounds?.();
+      } else {
+        requestAnimationFrame(() => layoutAnnotateShot());
+      }
     },
   });
 
@@ -560,7 +662,34 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
     ]),
   ]);
 
-  header.append(h('div', { class: 'c-wb-nav-row' }, [pageTabs, modeActions]));
+  const currentSnapshot = () => window.stonemarkViewBridge?.snapshot?.() || snapshot;
+
+  const workbenchNav = createWorkbenchNav({
+    container: frame,
+    getState: () => {
+      const snap = currentSnapshot();
+      const pageItems = snap.index?.pages?.filter((item) => item.status === 'present') || [];
+      return {
+        workspaceId: snap.workspaceId || '',
+        index: snap.index || null,
+        project: snap.project || null,
+        pages: pageItems,
+        activePageId: activePageId || snap.preview?.pageId || '',
+        disabled: saving || capturing || switching || exiting,
+        emptyTabText: '当前页面',
+      };
+    },
+    onBackProjects: () => void exitAnnotate('/projects'),
+    onSelectPage: (targetPage) => void switchPage(targetPage),
+    tabAriaLabel: '项目页面',
+  });
+
+  header.append(h('div', { class: 'c-wb-nav-row' }, [
+    workbenchNav.breadcrumb,
+    workbenchNav.navHistory,
+    workbenchNav.tabsBar,
+    modeActions,
+  ]));
   frame.append(header, toolbar, body);
   root.replaceChildren(frame);
 
@@ -569,7 +698,167 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
     const hint = toolbar.querySelector('[data-hint]');
     if (hint) hint.textContent = text;
   };
-  const currentSnapshot = () => window.stonemarkViewBridge?.snapshot?.() || snapshot;
+
+  const syncAnnotateAdjustMode = (active, dragScroll) => {
+    const payload = { active: Boolean(active), dragScroll: Boolean(active && dragScroll) };
+    const fn = window.stonemarkViewBridge?.setAnnotateAdjustMode || window.stonemarkDesktop?.setAnnotateAdjustMode;
+    if (typeof fn === 'function') {
+      void Promise.resolve(fn(payload)).catch(() => undefined);
+    }
+  };
+
+  const getHandButtonMeta = () => {
+    const isLiveHand = adjustingPage;
+    const isCanvasPan = !adjustingPage && activeTool === 'hand';
+    const isZoomed = !adjustingPage && canvasZoom > 1.001;
+    const label = isLiveHand
+      ? '退出抓手浏览并冻结画面'
+      : isCanvasPan
+        ? '退出抓手平移'
+        : isZoomed
+          ? '抓手平移画布'
+          : '抓手浏览（拖拽滚动或单击页面）';
+    const kbd = isLiveHand ? 'Enter' : (isZoomed || isCanvasPan ? 'H / 空格' : 'H');
+    return { isLiveHand, isCanvasPan, handOn: isLiveHand || isCanvasPan, label, kbd };
+  };
+
+  const isHandActive = () => !adjustingPage && Boolean(editor) && (activeTool === 'hand' || spacePanning);
+
+  const clampCanvasPan = (px, py, zoomVal = canvasZoom) => {
+    const stageW = Number(stage.clientWidth) || 0;
+    const stageH = Number(stage.clientHeight) || 0;
+    const baseW = Number(shotBaseSize.width) || 0;
+    const baseH = Number(shotBaseSize.height) || 0;
+    if (!(stageW > 0 && stageH > 0 && baseW > 0 && baseH > 0)) {
+      return { x: Number(px) || 0, y: Number(py) || 0 };
+    }
+    const maxPanX = Math.max(0, (stageW + baseW * zoomVal) / 2 - 64);
+    const maxPanY = Math.max(0, (stageH + baseH * zoomVal) / 2 - 64);
+    return {
+      x: clamp(Number(px) || 0, -maxPanX, maxPanX),
+      y: clamp(Number(py) || 0, -maxPanY, maxPanY),
+    };
+  };
+
+  const applyCanvasTransform = () => {
+    if (adjustingPage || !editor) {
+      shot.style.transform = '';
+      stage.classList.remove('c-hand-mode', 'c-panning');
+      shot.dataset.canvasZoom = '1';
+      return;
+    }
+    const clamped = clampCanvasPan(canvasPanX, canvasPanY, canvasZoom);
+    canvasPanX = clamped.x;
+    canvasPanY = clamped.y;
+    const isIdentity = Math.abs(canvasZoom - 1) < 0.001 && Math.abs(canvasPanX) < 0.5 && Math.abs(canvasPanY) < 0.5;
+    shot.style.transform = isIdentity
+      ? ''
+      : `translate(${Math.round(canvasPanX)}px, ${Math.round(canvasPanY)}px) scale(${Number(canvasZoom.toFixed(4))})`;
+    shot.dataset.canvasZoom = String(Number(canvasZoom.toFixed(2)));
+    stage.classList.toggle('c-hand-mode', isHandActive());
+    stage.classList.toggle('c-panning', Boolean(canvasPanOp));
+
+    const pct = `${Math.round(canvasZoom * 100)}%`;
+    const zoomOutBtn = toolbar.querySelector('[data-canvas-zoom-out]');
+    const zoomInBtn = toolbar.querySelector('[data-canvas-zoom-in]');
+    const zoomResetBtn = toolbar.querySelector('[data-canvas-zoom-reset]');
+    if (zoomOutBtn) {
+      zoomOutBtn.disabled = canvasZoom <= CANVAS_ZOOM_MIN + 0.001;
+      zoomOutBtn.setAttribute('data-tooltip', `缩小画布（当前 ${pct}）`);
+    }
+    if (zoomInBtn) {
+      zoomInBtn.disabled = canvasZoom >= CANVAS_ZOOM_MAX - 0.001;
+      zoomInBtn.setAttribute('data-tooltip', `放大画布（当前 ${pct}）`);
+    }
+    if (zoomResetBtn) {
+      zoomResetBtn.disabled = isIdentity;
+      zoomResetBtn.setAttribute('data-tooltip', `重置画布适配（当前 ${pct}）`);
+      zoomResetBtn.classList.toggle('c-on', !isIdentity);
+    }
+    const handBtn = toolbar.querySelector('[data-canvas-hand]');
+    if (handBtn) {
+      const handMeta = getHandButtonMeta();
+      handBtn.setAttribute('data-tooltip', handMeta.label);
+      handBtn.setAttribute('data-tooltip-kbd', handMeta.kbd);
+      handBtn.setAttribute('aria-label', handMeta.label);
+      handBtn.setAttribute('aria-pressed', String(handMeta.handOn));
+      handBtn.classList.toggle('c-on', handMeta.handOn);
+    }
+  };
+
+  const resetCanvasTransform = (announce = false) => {
+    const wasCanvasHand = !adjustingPage && activeTool === 'hand';
+    canvasZoom = 1;
+    canvasPanX = 0;
+    canvasPanY = 0;
+    canvasPanOp = null;
+    if (wasCanvasHand) activeTool = 'select';
+    applyCanvasTransform();
+    if (wasCanvasHand) renderToolbar();
+    if (announce) setHint('画布已重置为 100% 适配居中。');
+  };
+
+  const setCanvasZoom = (nextZoom, { clientX, clientY, announce = false } = {}) => {
+    if (!editor || adjustingPage) return;
+    const rect = typeof shot.getBoundingClientRect === 'function' ? shot.getBoundingClientRect() : null;
+    const res = computeZoomPanAroundPoint({
+      zoom: canvasZoom,
+      panX: canvasPanX,
+      panY: canvasPanY,
+      nextZoom,
+      clientX,
+      clientY,
+      rect,
+    });
+    canvasZoom = res.zoom;
+    canvasPanX = res.panX;
+    canvasPanY = res.panY;
+    applyCanvasTransform();
+    if (announce) setHint(`画布缩放：${Math.round(canvasZoom * 100)}%`);
+  };
+
+  const layoutAnnotateShot = () => {
+    if (adjustingPage) {
+      shot.style.width = '';
+      shot.style.height = '';
+      shot.style.aspectRatio = '';
+      shotBaseSize = { width: 0, height: 0 };
+      applyCanvasTransform();
+      return;
+    }
+    const iw = Number(editor?.image?.width) || Number(editor?.captureEvidence?.viewport?.width) || 0;
+    const ih = Number(editor?.image?.height) || Number(editor?.captureEvidence?.viewport?.height) || 0;
+    if (!(iw > 0 && ih > 0)) {
+      shot.style.width = '';
+      shot.style.height = '';
+      shot.style.aspectRatio = '';
+      shotBaseSize = { width: 0, height: 0 };
+      applyCanvasTransform();
+      return;
+    }
+    shot.style.aspectRatio = `${iw} / ${ih}`;
+    const fitted = computeShotFitSize(stage.clientWidth, stage.clientHeight, iw, ih, 32);
+    if (fitted) {
+      shot.style.width = `${fitted.width}px`;
+      shot.style.height = `${fitted.height}px`;
+      shotBaseSize = fitted;
+    } else {
+      shot.style.width = '';
+      shot.style.height = '';
+      shotBaseSize = { width: 0, height: 0 };
+    }
+    applyCanvasTransform();
+  };
+
+  const centerCanvasOnNormPoint = (nx, ny) => {
+    if (!editor || adjustingPage || canvasZoom <= 1.01) return;
+    const baseW = shotBaseSize.width || Number(shot.getBoundingClientRect?.().width) / Math.max(0.01, canvasZoom) || 0;
+    const baseH = shotBaseSize.height || Number(shot.getBoundingClientRect?.().height) / Math.max(0.01, canvasZoom) || 0;
+    if (!(baseW > 0 && baseH > 0)) return;
+    canvasPanX = (0.5 - nx) * baseW * canvasZoom;
+    canvasPanY = (0.5 - ny) * baseH * canvasZoom;
+    applyCanvasTransform();
+  };
 
   const updateRetained = () => {
     const fields = {
@@ -764,7 +1053,7 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
     vectorCtx = null;
     if (!editor?.image?.width || !editor?.image?.height) return;
     vectorCanvas = document.createElement('canvas');
-    vectorCanvas.className = `c-annotate-brush${activeTool !== 'select' ? ' c-active' : ''}`;
+    vectorCanvas.className = `c-annotate-brush${activeTool !== 'select' && activeTool !== 'hand' ? ' c-active' : ''}`;
     vectorCanvas.width = editor.image.width;
     vectorCanvas.height = editor.image.height;
     vectorCtx = vectorCanvas.getContext('2d');
@@ -955,10 +1244,29 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
     const snap = currentSnapshot();
     const curPageId = activePageId || snap.preview?.pageId || null;
     const curPagePath = editor?.captureEvidence?.path || snap.preview?.pagePath || null;
+    const curViewport = editor?.captureEvidence?.viewport || null;
+    const curScroll = editor?.captureEvidence?.scroll || { x: 0, y: 0 };
 
     const cached = sessionPinMeta.get(item.reviewId);
     if (cached) {
       if (cached.pageId && curPageId && cached.pageId !== curPageId) return null;
+      if (cached.isPage) {
+        return {
+          rect: cached.rect,
+          x: clamp(cached.rect.x + cached.rect.width * 0.5, 0.03, 0.96),
+          y: clamp(cached.rect.y, 0.04, 0.94),
+          label: cached.label || '整页',
+        };
+      }
+      if (cached.docRect && curViewport?.width > 0 && curViewport?.height > 0) {
+        const projected = computePinViewportPosition(cached.docRect, curScroll, curViewport);
+        if (!projected) return null;
+        return { ...projected, label: cached.label || '已标注目标' };
+      }
+      const sameScroll = !cached.scroll
+        || (Math.abs((cached.scroll.x || 0) - (curScroll.x || 0)) < 2
+          && Math.abs((cached.scroll.y || 0) - (curScroll.y || 0)) < 2);
+      if (!sameScroll) return null;
       return {
         rect: cached.rect,
         x: clamp(cached.rect.x + cached.rect.width * 0.5, 0.03, 0.96),
@@ -990,17 +1298,12 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
             };
           }
         }
-        const vp = item.draft?.evidence?.viewport || editor?.captureEvidence?.viewport;
-        const scroll = item.draft?.evidence?.scroll || { x: 0, y: 0 };
+        const vp = curViewport || item.draft?.evidence?.viewport;
         if (target.rect && vp?.width > 0 && vp?.height > 0) {
-          const rx = clamp((target.rect.x - (scroll.x || 0)) / vp.width, 0.01, 0.96);
-          const ry = clamp((target.rect.y - (scroll.y || 0)) / vp.height, 0.01, 0.96);
-          const rw = clamp(target.rect.width / vp.width, 0.015, 1 - rx);
-          const rh = clamp(target.rect.height / vp.height, 0.015, 1 - ry);
+          const projected = computePinViewportPosition(target.rect, curScroll, vp);
+          if (!projected) return null;
           return {
-            rect: { x: rx, y: ry, width: rw, height: rh },
-            x: clamp(rx + rw * 0.5, 0.03, 0.96),
-            y: clamp(ry, 0.04, 0.94),
+            ...projected,
             label: target.name || target.text || (target.kind === 'region' ? '框选区域' : '已标注目标'),
           };
         }
@@ -1107,29 +1410,102 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
     shot.append(layer);
   };
 
+  const syncQueuePinBadges = () => {
+    const pinMap = new Map(pagePins.map((p) => [p.item.reviewId, p.num]));
+    queueListHost.querySelectorAll('.c-annotate-issue').forEach((row) => {
+      const rid = row.dataset.reviewId;
+      const pinNum = rid ? pinMap.get(rid) : null;
+      const existingBadge = row.querySelector('.c-annotate-issue-num');
+      if (pinNum) {
+        if (existingBadge) {
+          existingBadge.textContent = String(pinNum);
+          existingBadge.setAttribute('data-tooltip', `画布图钉 #${pinNum}`);
+        } else {
+          row.prepend(h('span', { class: 'c-annotate-issue-num', text: String(pinNum), 'data-tooltip': `画布图钉 #${pinNum}` }));
+        }
+      } else if (existingBadge) {
+        existingBadge.remove();
+      }
+      const locateBtn = row.querySelector('[data-locate-issue]');
+      if (locateBtn) {
+        locateBtn.setAttribute('data-tooltip', pinNum ? `定位画布图钉 #${pinNum}` : '定位问题位置');
+      }
+    });
+  };
+
   const locateIssueOnCanvas = async (item) => {
+    if (adjustingPage || saving || capturing || switching || exiting) return;
     const pin = pagePins.find((p) => p.item.reviewId === item.reviewId);
     if (pin) {
       activePinReviewId = item.reviewId;
       hoveredPinReviewId = null;
       renderPins();
       syncIssueRowHighlight();
+      centerCanvasOnNormPoint(pin.x, pin.y);
       setHint(`已定位问题 #${pin.num}：${item.draft?.fields?.expected || '未命名问题'}`);
       return;
     }
     const targetPageId = item.draft?.relocation?.pageId || item.draft?.evidence?.pageId || null;
+    const targetPath = item.draft?.relocation?.path || item.draft?.evidence?.path || null;
     const snap = currentSnapshot();
+    const curPageId = activePageId || snap.preview?.pageId || null;
+    const curPagePath = editor?.captureEvidence?.path || snap.preview?.pagePath || null;
     const pages = snap.index?.pages || [];
-    if (targetPageId && targetPageId !== activePageId) {
+    if (targetPageId && targetPageId !== curPageId) {
       const targetPage = pages.find((p) => p.pageId === targetPageId);
       if (targetPage) {
         activePinReviewId = item.reviewId;
         await switchPage(targetPage);
         renderPins();
+        syncQueuePinBadges();
         syncIssueRowHighlight();
         return;
       }
     }
+
+    const isSamePage = Boolean(
+      (targetPageId && curPageId && targetPageId === curPageId)
+      || (!targetPageId && targetPath && curPagePath && targetPath === curPagePath),
+    );
+    const evTarget = item.draft?.relocation?.target || item.draft?.evidence?.target || null;
+    const evScroll = item.draft?.evidence?.scroll || null;
+    const hasDomLocator = Boolean(evTarget?.stonemarkId || evTarget?.name || evTarget?.text);
+
+    if (isSamePage && hasDomLocator && window.stonemarkDesktop?.locateReviewDraft) {
+      try {
+        updateRetained();
+        await releaseActiveEditor();
+        shot.replaceChildren();
+        if (canvasOwned) {
+          canvasOwned = false;
+          await window.stonemarkReviewCanvas?.restore?.(owner).catch(() => undefined);
+        }
+        await window.stonemarkViewBridge?.bindCanvas?.(shot);
+        await window.stonemarkViewBridge?.flushCanvasBounds?.();
+        const res = await window.stonemarkDesktop.locateReviewDraft(item.reviewId);
+        activePinReviewId = item.reviewId;
+        if (ctx.isCurrent?.()) await startCapture({ shutterFlash: res?.status === 'matched' });
+        if (res?.status === 'matched') {
+          setHint(`已自动滚动并定位到问题：${item.draft?.fields?.expected || '未命名问题'}`);
+        } else {
+          setHint('该问题位于当前页面其他滚动区域，可点击工具栏抓手（H）滚动查看。');
+        }
+        return;
+      } catch {
+        if (ctx.isCurrent?.() && !editor) await startCapture();
+        setHint('暂时无法自动滚动定位，可点击工具栏抓手（H）手动滚动至目标区域。');
+        return;
+      }
+    }
+
+    if (isSamePage) {
+      const scrollHint = evScroll && (Number(evScroll.x) > 0 || Number(evScroll.y) > 0)
+        ? `（原滚动位置 X:${Math.round(evScroll.x || 0)}, Y:${Math.round(evScroll.y || 0)}）`
+        : '';
+      setHint(`该问题不在当前视口内${scrollHint}，请点击工具栏抓手（H）滚至该区域后查看。`);
+      return;
+    }
+
     if (window.stonemarkDesktop?.locateReviewDraft) {
       try {
         const res = await window.stonemarkDesktop.locateReviewDraft(item.reviewId);
@@ -1143,8 +1519,19 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
   };
 
   const setActiveTool = (toolId) => {
+    if (adjustingPage) return;
     closeInlineTextEditor(true);
+    suppressNextClick = false;
     activeTool = toolId;
+    if (toolId === 'hand') {
+      clearHover();
+      if (vectorCanvas) vectorCanvas.classList.remove('c-active');
+      applyCanvasTransform();
+      drawSelection();
+      renderToolbar();
+      setHint('抓手平移已开启：在画布上拖拽平移，使用滚轮缩放，按 H 或 Esc 退出抓手。');
+      return;
+    }
     if (toolId === 'region') {
       mode = 'region';
       selectedCandidate = null;
@@ -1158,7 +1545,8 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
       }
       clearHover();
     }
-    if (vectorCanvas) vectorCanvas.classList.toggle('c-active', activeTool !== 'select');
+    if (vectorCanvas) vectorCanvas.classList.toggle('c-active', activeTool !== 'select' && activeTool !== 'hand');
+    applyCanvasTransform();
     drawSelection();
     renderToolbar();
     const tips = {
@@ -1241,6 +1629,11 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
   const releaseActiveEditor = async () => {
     clearCountdown();
     closeInlineTextEditor(false);
+    shot.classList.remove('c-has-capture');
+    shot.style.width = '';
+    shot.style.height = '';
+    shot.style.aspectRatio = '';
+    shotBaseSize = { width: 0, height: 0 };
     if (editor) {
       const old = editor;
       editor = null;
@@ -1260,10 +1653,161 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
     clearHover();
   };
 
+  const ADJUST_BAR_TEXT = '抓手浏览中 · 可拖拽或滚轮滚动、单击打开弹窗/Tab，点击任意标注工具或按 Enter / Esc 冻结';
+  const ADJUST_HINT_TEXT = '抓手浏览中：拖拽或滚轮滚动、单击操作页面元素，点击任意标注工具或按 Enter / Esc 立即冻结。';
+
+  const clearAdjustPageUi = ({ syncIpc = true } = {}) => {
+    const wasAdjusting = Boolean(adjustingPage);
+    adjustingPage = false;
+    stage.classList.remove('c-is-adjusting', 'c-is-hand-scroll');
+    if (adjustBarEl) {
+      adjustBarEl.remove();
+      adjustBarEl = null;
+    }
+    if (syncIpc && wasAdjusting) {
+      syncAnnotateAdjustMode(false, false);
+    }
+  };
+
+  const enterAdjustPageMode = async () => {
+    if (adjustingPage || saving || capturing || switching || exiting) return;
+    workbenchNav.closePagePopover();
+    updateRetained();
+    const hadUnsavedDrawings = marks.length > 0 || Boolean(selection?.kind === 'region');
+    toolBeforeAdjust = activeTool === 'hand' ? 'select' : activeTool;
+    modeBeforeAdjust = mode;
+    clearCountdown();
+    adjustingPage = true;
+    spacePanning = false;
+    resetCanvasTransform(false);
+    await releaseActiveEditor();
+    shot.replaceChildren();
+    if (canvasOwned) {
+      canvasOwned = false;
+      await window.stonemarkReviewCanvas?.restore?.(owner).catch(() => undefined);
+    }
+
+    stage.classList.add('c-is-adjusting', 'c-is-hand-scroll');
+    layoutAnnotateShot();
+
+    const finishBtn = button([iconEl('check'), h('span', { text: '完成并冻结' })], {
+      size: 'sm',
+      tone: 'primary',
+      class: 'c-annotate-adjust-done',
+      'data-tooltip': '完成页面调整并重新冻结当前画面（Enter / Esc）',
+      dataset: { finishAdjust: '' },
+      onClick: () => void finishAdjustPageMode(),
+    });
+    adjustBarEl = h('div', {
+      class: 'c-annotate-adjust-bar',
+      role: 'status',
+      'aria-live': 'polite',
+      dataset: { adjustPageBar: '', adjustMode: 'hand' },
+    }, [
+      h('span', { class: 'c-annotate-adjust-dot', 'aria-hidden': 'true' }),
+      h('span', {
+        class: 'c-annotate-adjust-text',
+        text: ADJUST_BAR_TEXT,
+      }),
+      finishBtn,
+    ]);
+    stage.prepend(adjustBarEl);
+
+    await window.stonemarkViewBridge?.bindCanvas?.(shot);
+    await window.stonemarkViewBridge?.flushCanvasBounds?.();
+    syncAnnotateAdjustMode(true, true);
+    renderToolbar();
+    renderEditor();
+    renderEvidenceStrip();
+    renderCandidateList();
+    if (hadUnsavedDrawings) {
+      toast('已进入页面调整态（表单说明已保留，临时矢量将在重新冻结后清空）');
+    }
+    setHint(ADJUST_HINT_TEXT);
+  };
+
+  const applyTargetModeSelection = (kind) => {
+    const labelMap = { element: '元素', text: '文字', region: '区域', page: '整页' };
+    closeInlineTextEditor(true);
+    mode = kind;
+    activeTool = kind === 'region' ? 'region' : 'select';
+    selectedMarkId = null;
+    if (vectorCanvas) vectorCanvas.classList.toggle('c-active', activeTool !== 'select' && activeTool !== 'hand');
+    if (kind === 'page') { selection = { kind: 'page' }; selectedCandidate = null; clearHover(); setHint('已选择整页。'); }
+    else if (kind === 'region') { selection = null; selectedCandidate = null; clearHover(); setHint('在截图上拖动，框出需要修改的区域。'); }
+    else { selection = null; selectedCandidate = null; setHint(`悬停并点击截图拾取${labelMap[kind] || '目标'}（重叠时按 Tab 切换层级），或从右侧列表选择。`); }
+    applyCanvasTransform();
+    updateRetained();
+    drawSelection();
+    renderToolbar();
+    renderCandidateList();
+    renderEditor();
+  };
+
+  const finishAdjustPageMode = async ({ nextTool = null, nextTargetMode = null } = {}) => {
+    if (!adjustingPage || saving || capturing || switching || exiting) return;
+    const savedTool = toolBeforeAdjust || 'select';
+    const savedMode = modeBeforeAdjust || 'element';
+    // 先通知原型关闭抓手拦截，保持 .c-is-adjusting 与 adjustBarEl 直至新冻结图挂载完成，避免空容器坍缩与闪白
+    syncAnnotateAdjustMode(false, false);
+    setHint('正在重新冻结当前页面位置…');
+    if (!ctx.isCurrent?.()) return;
+    await startCapture({ shutterFlash: true });
+    if (!ctx.isCurrent?.()) return;
+    if (!editor) {
+      // 捕获异常失败时恢复实时预览与抓手态，确保 shot 不坍缩且 mainView 完好可见
+      shot.classList.remove('c-has-capture');
+      await window.stonemarkViewBridge?.bindCanvas?.(shot);
+      await window.stonemarkViewBridge?.flushCanvasBounds?.();
+      syncAnnotateAdjustMode(true, true);
+      renderToolbar();
+      setHint('冻结画面失败，已保持实时抓手浏览，请稍后重试。');
+      return;
+    }
+    if (nextTargetMode) {
+      applyTargetModeSelection(nextTargetMode);
+      return;
+    }
+    if (nextTool) {
+      if (nextTool === 'select') {
+        mode = savedMode === 'text' ? 'text' : 'element';
+        setActiveTool('select');
+        renderCandidateList();
+      } else {
+        setActiveTool(nextTool);
+      }
+      return;
+    }
+    // 未指定目标工具时，还原进入调整态前正在使用的标注工具
+    if (savedTool === 'select') {
+      applyTargetModeSelection(savedMode === 'region' ? 'element' : savedMode);
+    } else if (savedTool !== 'hand') {
+      if (savedMode && savedMode !== 'region') mode = savedMode;
+      setActiveTool(savedTool);
+    }
+  };
+
+  const toggleHandTool = () => {
+    if (saving || capturing || switching || exiting) return;
+    if (adjustingPage) {
+      void finishAdjustPageMode();
+      return;
+    }
+    if (!editor) return;
+    if (canvasZoom > 1.001) {
+      setActiveTool(activeTool === 'hand' ? 'select' : 'hand');
+      return;
+    }
+    void enterAdjustPageMode();
+  };
+
   const exitAnnotate = async (destination = '/workbench') => {
     if (exiting || saving) return;
     exiting = true;
     try {
+      workbenchNav.closePagePopover();
+      clearAdjustPageUi();
+      syncAnnotateAdjustMode(false, false);
       updateRetained();
       const snap = currentSnapshot();
       const returnViewport = handoffStage?.viewport || viewportInfo || null;
@@ -1289,61 +1833,8 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
   };
 
   const renderPageTabs = () => {
-    pageTabs.replaceChildren();
-    const snap = currentSnapshot();
-    const pageItems = snap.index?.pages?.filter((item) => item.status === 'present') || [];
-    const currentId = activePageId || snap.preview?.pageId;
-    const visibleTabs = pageItems.slice(0, 5);
-    for (const page of visibleTabs) {
-      const isActive = page.pageId === currentId;
-      pageTabs.append(button(pageLabel(page, snap.index), {
-        class: `c-tab${isActive ? ' c-on' : ''}`,
-        role: 'tab',
-        'aria-selected': String(isActive),
-        dataset: { pageTab: page.pageId },
-        onClick: () => void switchPage(page),
-      }));
-    }
-    if (pageItems.length > 5) {
-      const modules = snap.index?.project?.modules || [];
-      const fileStem = (item) => String(item.path || '').split('/').filter(Boolean).pop() || '';
-      const optionFor = (item) => {
-        const name = pageLabel(item, snap.index);
-        const file = fileStem(item);
-        const text = file && !name.toLowerCase().includes(file.toLowerCase()) ? `${name} (${file})` : name;
-        return h('option', { value: item.pageId, text, selected: item.pageId === currentId });
-      };
-      const groupedNodes = [];
-      if (modules.length > 1) {
-        const covered = new Set();
-        for (const mod of modules) {
-          const modPages = pageItems.filter((item) => item.moduleId === mod.id);
-          if (!modPages.length) continue;
-          modPages.forEach((item) => covered.add(item.pageId));
-          groupedNodes.push(h('optgroup', { label: moduleLabel(mod) }, modPages.map(optionFor)));
-        }
-        const rest = pageItems.filter((item) => !covered.has(item.pageId));
-        if (rest.length) groupedNodes.push(...rest.map(optionFor));
-      } else {
-        groupedNodes.push(...pageItems.map(optionFor));
-      }
-      const inVisibleTabs = visibleTabs.some((item) => item.pageId === currentId);
-      const allPagesSelect = h('select', {
-        class: 'c-wb-select c-wb-page-select c-annotate-page-select',
-        'aria-label': '全部页面',
-        'data-tooltip': `共 ${pageItems.length} 个已登记页面`,
-        dataset: { annotateAllPages: '' },
-        onChange: (event) => {
-          const nextPage = pageItems.find((item) => item.pageId === event.target.value);
-          if (nextPage) void switchPage(nextPage);
-        },
-      }, [
-        h('option', { value: '', text: `全部页面 (${pageItems.length})`, selected: inVisibleTabs || !currentId }),
-        ...groupedNodes,
-      ]);
-      pageTabs.append(allPagesSelect);
-    }
-    if (!pageItems.length) pageTabs.append(h('span', { class: 'c-tab c-on', text: '当前页面' }));
+    workbenchNav.renderBreadcrumb();
+    workbenchNav.renderTabs();
   };
 
   const renderEvidenceStrip = (dataUrl = '') => {
@@ -1403,6 +1894,8 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
 
   const recapture = async () => {
     if (saving || capturing || switching || exiting) return;
+    workbenchNav.closePagePopover();
+    clearAdjustPageUi();
     await releaseActiveEditor();
     shot.replaceChildren();
     if (canvasOwned) {
@@ -1422,6 +1915,9 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
     const snap = currentSnapshot();
     const currentId = activePageId || snap.preview?.pageId || null;
     if (page.pageId === currentId || !snap.workspaceId || !snap.preview?.revisionId) return;
+    workbenchNav.closePagePopover();
+    clearAdjustPageUi();
+    syncAnnotateAdjustMode(false, false);
     switching = true;
     try {
       updateRetained();
@@ -1452,6 +1948,7 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
       return;
     } finally {
       switching = false;
+      renderPageTabs();
     }
     if (ctx.isCurrent?.()) await startCapture();
   };
@@ -1498,6 +1995,8 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
 
   const triggerDelayedCapture = async (seconds = delaySeconds) => {
     if (saving || capturing || switching || exiting) return;
+    workbenchNav.closePagePopover();
+    clearAdjustPageUi();
     const sec = DELAY_OPTIONS.includes(Number(seconds)) ? Number(seconds) : 2;
     delaySeconds = sec;
     await releaseActiveEditor();
@@ -1553,6 +2052,10 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
     const isMac = window.stonemarkDesktop?.platform === 'darwin';
     const undoShortcut = isMac ? '⌘Z' : 'Ctrl+Z';
     const redoShortcut = isMac ? '⌘⇧Z' : 'Ctrl+Y';
+    const zoomInShortcut = isMac ? '⌘+' : 'Ctrl++';
+    const zoomOutShortcut = isMac ? '⌘-' : 'Ctrl+-';
+    const zoomPct = `${Math.round(canvasZoom * 100)}%`;
+    const isZoomIdentity = Math.abs(canvasZoom - 1) < 0.001 && Math.abs(canvasPanX) < 0.5 && Math.abs(canvasPanY) < 0.5;
 
     const targetMeta = [
       { kind: 'element', icon: 'target-element', label: '元素', tooltip: '拾取元素', kbd: 'Tab', ariaLabel: '拾取元素' },
@@ -1565,43 +2068,40 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
       role: 'group',
       'aria-label': '标注目标',
     }, targetMeta.map(({ kind, icon, label, tooltip, kbd, ariaLabel }) => {
-      const isOn = activeTool === (kind === 'region' ? 'region' : 'select') && mode === kind;
+      const isOn = !adjustingPage && activeTool === (kind === 'region' ? 'region' : 'select') && mode === kind;
       return button(iconEl(icon), {
         class: `c-icon-tool c-icon-tool-sm c-annotate-kind${isOn ? ' c-on' : ''}`,
+        disabled: saving || capturing || switching || exiting,
         'data-tooltip': tooltip,
         ...(kbd ? { 'data-tooltip-kbd': kbd } : {}),
         'aria-label': ariaLabel,
         'aria-pressed': String(isOn),
         dataset: { targetKind: kind },
         onClick: () => {
-          closeInlineTextEditor(true);
-          mode = kind;
-          activeTool = kind === 'region' ? 'region' : 'select';
-          selectedMarkId = null;
-          if (vectorCanvas) vectorCanvas.classList.toggle('c-active', activeTool !== 'select');
-          if (kind === 'page') { selection = { kind: 'page' }; selectedCandidate = null; clearHover(); setHint('已选择整页。'); }
-          else if (kind === 'region') { selection = null; selectedCandidate = null; clearHover(); setHint('在截图上拖动，框出需要修改的区域。'); }
-          else { selection = null; selectedCandidate = null; setHint(`悬停并点击截图拾取${label}（重叠时按 Tab 切换层级），或从右侧列表选择。`); }
-          updateRetained();
-          drawSelection();
-          renderToolbar();
-          renderCandidateList();
-          renderEditor();
+          if (adjustingPage) {
+            void finishAdjustPageMode({ nextTargetMode: kind });
+            return;
+          }
+          applyTargetModeSelection(kind);
         },
       });
     }));
 
     const toolIsland = h('div', { class: 'c-annotate-tool-island', role: 'group', 'aria-label': '矢量批注工具' }, VECTOR_TOOLS.map((tool) => {
-      const isOn = activeTool === tool.id;
+      const isOn = !adjustingPage && activeTool === tool.id;
       const cls = `c-icon-tool c-icon-tool-sm ${tool.keepKindClass ? 'c-annotate-kind ' : ''}c-annotate-tool${isOn ? ' c-on' : ''}`;
       return button(iconEl(tool.icon), {
         class: cls,
-        disabled: !editor && tool.id !== 'select' && tool.id !== 'region',
+        disabled: saving || capturing || switching || exiting || (!adjustingPage && !editor && tool.id !== 'select' && tool.id !== 'region'),
         'data-tooltip': tool.tooltip,
         'aria-label': tool.ariaLabel,
         'aria-pressed': String(isOn),
         dataset: { tool: tool.id },
         onClick: () => {
+          if (adjustingPage) {
+            void finishAdjustPageMode({ nextTool: tool.id });
+            return;
+          }
           if (tool.id === 'pen' && activeTool === 'pen') {
             setActiveTool('select');
             return;
@@ -1615,6 +2115,7 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
       const isOn = activeColor.toLowerCase() === swatch.hex.toLowerCase();
       return button('', {
         class: `c-annotate-swatch${isOn ? ' c-on' : ''}`,
+        disabled: adjustingPage,
         'data-tooltip': `${swatch.label}（${swatch.hex}）`,
         'aria-label': swatch.label,
         'aria-pressed': String(isOn),
@@ -1640,7 +2141,7 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
       button(iconEl('undo'), {
         size: 'sm',
         class: 'c-icon-tool c-icon-tool-sm',
-        disabled: !editor || !undoStack.length,
+        disabled: adjustingPage || !editor || !undoStack.length,
         'data-tooltip': '撤销上一步',
         'data-tooltip-kbd': undoShortcut,
         'aria-label': '撤销上一步',
@@ -1650,14 +2151,14 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
       button(iconEl('redo'), {
         size: 'sm',
         class: 'c-icon-tool c-icon-tool-sm',
-        disabled: !editor || !redoStack.length,
+        disabled: adjustingPage || !editor || !redoStack.length,
         'data-tooltip': '重做上一步',
         'data-tooltip-kbd': redoShortcut,
         'aria-label': '重做上一步',
         dataset: { redo: '' },
         onClick: () => redoAction(),
       }),
-      marks.length ? button(iconEl('trash'), {
+      marks.length && !adjustingPage ? button(iconEl('trash'), {
         size: 'sm',
         class: 'c-icon-tool c-icon-tool-sm c-danger-text',
         'data-tooltip': '清除标注',
@@ -1667,8 +2168,58 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
       }) : null,
     ].filter(Boolean));
 
+    const handMeta = getHandButtonMeta();
+    const viewGroup = h('div', {
+      class: 'c-annotate-tool-island c-annotate-view-group',
+      role: 'group',
+      'aria-label': '页面滚动与画布缩放',
+    }, [
+      button(iconEl('hand'), {
+        size: 'sm',
+        class: `c-icon-tool c-icon-tool-sm c-annotate-tool${handMeta.handOn ? ' c-on' : ''}${handMeta.isLiveHand ? ' c-is-adjust-active' : ''}`,
+        disabled: saving || capturing || switching || exiting || (!adjustingPage && !editor),
+        'data-tooltip': handMeta.label,
+        'data-tooltip-kbd': handMeta.kbd,
+        'aria-label': handMeta.label,
+        'aria-pressed': String(handMeta.handOn),
+        dataset: { canvasHand: '' },
+        onClick: () => toggleHandTool(),
+      }),
+      button(iconEl('zoom-out'), {
+        size: 'sm',
+        class: 'c-icon-tool c-icon-tool-sm c-annotate-tool',
+        disabled: adjustingPage || !editor || canvasZoom <= CANVAS_ZOOM_MIN + 0.001,
+        'data-tooltip': `缩小画布（当前 ${zoomPct}）`,
+        'data-tooltip-kbd': zoomOutShortcut,
+        'aria-label': '缩小画布',
+        dataset: { canvasZoomOut: '' },
+        onClick: () => setCanvasZoom(canvasZoom - CANVAS_ZOOM_STEP, { announce: true }),
+      }),
+      button(iconEl('zoom-in'), {
+        size: 'sm',
+        class: 'c-icon-tool c-icon-tool-sm c-annotate-tool',
+        disabled: adjustingPage || !editor || canvasZoom >= CANVAS_ZOOM_MAX - 0.001,
+        'data-tooltip': `放大画布（当前 ${zoomPct}）`,
+        'data-tooltip-kbd': zoomInShortcut,
+        'aria-label': '放大画布',
+        dataset: { canvasZoomIn: '' },
+        onClick: () => setCanvasZoom(canvasZoom + CANVAS_ZOOM_STEP, { announce: true }),
+      }),
+      button(iconEl('fit'), {
+        size: 'sm',
+        class: `c-icon-tool c-icon-tool-sm c-annotate-tool${!isZoomIdentity && !adjustingPage ? ' c-on' : ''}`,
+        disabled: adjustingPage || !editor || isZoomIdentity,
+        'data-tooltip': `重置画布适配（当前 ${zoomPct}）`,
+        'data-tooltip-kbd': '0',
+        'aria-label': '重置画布适配',
+        dataset: { canvasZoomReset: '' },
+        onClick: () => resetCanvasTransform(true),
+      }),
+    ]);
+
     const delaySelect = h('select', {
       class: 'c-annotate-delay-select',
+      disabled: adjustingPage,
       'aria-label': '延迟捕获秒数',
       'data-tooltip': '选择延迟捕获倒计时档位',
       dataset: { delaySelect: '' },
@@ -1686,6 +2237,7 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
       button(iconEl('clock'), {
         size: 'sm',
         class: 'c-icon-tool c-icon-tool-sm',
+        disabled: adjustingPage,
         dataset: { delayCapture: '' },
         'aria-label': `延迟 ${delaySeconds}s 捕获`,
         'data-tooltip': `延迟 ${delaySeconds}s 捕获`,
@@ -1697,7 +2249,11 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
       class: 'c-annotate-hint',
       dataset: { hint: '' },
       role: 'status',
-      text: editor ? '悬停拾取元素（Tab 穿透层级），或使用矢量工具批注。' : '正在捕获页面…',
+      text: adjustingPage
+        ? ADJUST_HINT_TEXT
+        : editor
+          ? '悬停拾取元素（Tab 穿透层级），或使用矢量工具批注。'
+          : '正在捕获页面…',
     });
 
     toolbar.replaceChildren(
@@ -1705,6 +2261,8 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
       h('span', { class: 'c-wb-sep', 'aria-hidden': 'true' }),
       toolIsland,
       swatches,
+      h('span', { class: 'c-wb-sep', 'aria-hidden': 'true' }),
+      viewGroup,
       h('span', { class: 'c-wb-sep', 'aria-hidden': 'true' }),
       historyGroup,
       delayGroup,
@@ -1747,7 +2305,7 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
     };
     form.append(makeField('expected', '期望结果', { multiline: true, rows: 3, placeholder: '描述希望修改成的效果（必填）' }));
     const details = h('details', { class: 'c-annotate-details', ...(wasDetailsOpen ? { open: true } : {}) }, [
-      h('summary', { text: '更多字段' }),
+      h('summary', { text: '更多操作' }),
     ]);
     details.append(makeField('actual', '实际情况', { placeholder: '当前页面的实际表现（可选）' }));
     const severity = h('select', {
@@ -1867,6 +2425,10 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
         queueListHost.append(h('div', {
           class: `c-annotate-issue${activePinReviewId === item.reviewId ? ' c-is-located' : ''}`,
           dataset: { reviewId: item.reviewId },
+          onClick: (event) => {
+            if (event.target?.closest?.('[data-delete-draft], [data-locate-issue]')) return;
+            void locateIssueOnCanvas(item);
+          },
         }, [
           pinNum ? h('span', { class: 'c-annotate-issue-num', text: String(pinNum), 'data-tooltip': `画布图钉 #${pinNum}` }) : null,
           h('span', { class: 'c-status c-draft', text: statusText[item.status] || '待处理' }),
@@ -2017,7 +2579,10 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
       if (canvasOwned) { canvasOwned = false; await window.stonemarkReviewCanvas?.restore(owner); }
       return;
     }
+    // 新截图就绪并挂起实时预览后，再清理调整态 UI 并切为 c-has-capture 等比收敛，杜绝闪白与空容器坍缩
+    clearAdjustPageUi({ syncIpc: true });
     shot.replaceChildren(h('img', { class: 'c-annotate-image', src: editor.image.dataUrl, alt: '标注时的页面截图', draggable: false }));
+    shot.classList.add('c-has-capture');
     marks = [];
     draftMark = null;
     undoStack = [];
@@ -2028,7 +2593,12 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
     selectedCandidate = null;
     selection = isQuick || mode === 'page' ? { kind: 'page' } : null;
     activeTool = mode === 'region' ? 'region' : 'select';
-    if (vectorCanvas) vectorCanvas.classList.toggle('c-active', activeTool !== 'select');
+    if (vectorCanvas) vectorCanvas.classList.toggle('c-active', activeTool !== 'select' && activeTool !== 'hand');
+    canvasZoom = 1;
+    canvasPanX = 0;
+    canvasPanY = 0;
+    canvasPanOp = null;
+    layoutAnnotateShot();
     renderContextBadges();
     renderToolbar();
     setHint(isQuick
@@ -2041,6 +2611,8 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
     renderCandidateList();
     drawSelection();
     renderPins();
+    syncQueuePinBadges();
+    syncIssueRowHighlight();
     if (shutterFlash) playShutterFlash();
     if (isQuick) inputs.expected?.focus();
   };
@@ -2119,24 +2691,42 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
       }
     } finally {
       capturing = false;
+      if (ctx.isCurrent?.()) renderToolbar();
     }
   };
 
   const currentSelectionPinMeta = () => {
     const snap = currentSnapshot();
     const curPageId = activePageId || snap.preview?.pageId || null;
+    const curVp = editor?.captureEvidence?.viewport || null;
+    const curScroll = editor?.captureEvidence?.scroll
+      ? { x: Number(editor.captureEvidence.scroll.x) || 0, y: Number(editor.captureEvidence.scroll.y) || 0 }
+      : { x: 0, y: 0 };
+    const toDocRect = (normRect) => (curVp?.width > 0 && curVp?.height > 0
+      ? {
+        x: normRect.x * curVp.width + curScroll.x,
+        y: normRect.y * curVp.height + curScroll.y,
+        width: normRect.width * curVp.width,
+        height: normRect.height * curVp.height,
+      }
+      : null);
+
     if (selection?.kind === 'region' && selection.rect) {
-      return { pageId: curPageId, rect: { ...selection.rect }, label: '框选区域' };
+      const rect = { ...selection.rect };
+      return { pageId: curPageId, rect, docRect: toDocRect(rect), scroll: curScroll, isPage: false, label: '框选区域' };
     }
     if (selectedCandidate) {
       const cand = editor?.candidates?.find((c) => c.id === selectedCandidate);
-      if (cand?.rect) return { pageId: curPageId, rect: { ...cand.rect }, label: cand.label || '页面目标' };
+      if (cand?.rect) {
+        const rect = { ...cand.rect };
+        return { pageId: curPageId, rect, docRect: toDocRect(rect), scroll: curScroll, isPage: false, label: cand.label || '页面目标' };
+      }
     }
     if (selection?.kind === 'page') {
       const idx = pagePins.length;
       const x = clamp(0.08 + (idx % 6) * 0.06, 0.05, 0.92);
       const y = clamp(0.08 + Math.floor(idx / 6) * 0.08, 0.06, 0.9);
-      return { pageId: curPageId, rect: { x, y, width: 0.02, height: 0.02 }, label: '整页' };
+      return { pageId: curPageId, rect: { x, y, width: 0.02, height: 0.02 }, docRect: null, scroll: curScroll, isPage: true, label: '整页' };
     }
     return null;
   };
@@ -2248,7 +2838,7 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
   };
 
   const onCanvasPointerDown = (event) => {
-    if (!editor) return;
+    if (!editor || adjustingPage || isHandActive() || event.button === 1) return;
     if (event.target?.closest?.('.c-annotate-pin') || event.target?.closest?.('.c-annotate-text-editor')) return;
     closeInlineTextEditor(true);
 
@@ -2409,11 +2999,11 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
   };
 
   const onCanvasPointerMove = (event) => {
-    if (!editor) return;
+    if (!editor || adjustingPage || canvasPanOp) return;
     const pt = normPoint(event);
 
     if (!dragOp) {
-      updateHoverAtPoint(pt);
+      if (!isHandActive()) updateHoverAtPoint(pt);
       return;
     }
 
@@ -2608,7 +3198,7 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
       suppressNextClick = false;
       return;
     }
-    if (!editor || activeTool !== 'select' || mode === 'region' || mode === 'page') return;
+    if (!editor || adjustingPage || isHandActive() || activeTool !== 'select' || mode === 'region' || mode === 'page') return;
     if (event.target?.closest?.('.c-annotate-pin') || event.target?.closest?.('.c-annotate-text-editor') || event.target?.closest?.('.c-resize-handle')) return;
 
     const pt = normPoint(event);
@@ -2625,12 +3215,90 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
     if (candidate) chooseCandidate(candidate);
   };
 
+  const stopStagePan = () => {
+    if (!canvasPanOp) return;
+    const moved = canvasPanOp.moved;
+    canvasPanOp = null;
+    applyCanvasTransform();
+    if (moved) {
+      suppressNextClick = true;
+      const t = setTimeout(() => { suppressNextClick = false; }, 0);
+      t?.unref?.();
+    }
+  };
+
+  const onStagePointerDown = (event) => {
+    if (!editor || adjustingPage) return;
+    if (event.target?.closest?.('.c-annotate-adjust-bar, .c-annotate-countdown-pill, .c-annotate-text-editor')) return;
+    if (!isHandActive() && event.button !== 1) return;
+    if (event.button !== 0 && event.button !== 1) return;
+    event.preventDefault();
+    canvasPanOp = {
+      pointerId: event.pointerId ?? null,
+      startX: Number(event.clientX) || 0,
+      startY: Number(event.clientY) || 0,
+      origPanX: canvasPanX,
+      origPanY: canvasPanY,
+      moved: false,
+    };
+    if (canvasPanOp.pointerId !== null && typeof stage.setPointerCapture === 'function') {
+      try { stage.setPointerCapture(canvasPanOp.pointerId); } catch { /* ignore */ }
+    }
+    applyCanvasTransform();
+  };
+
+  const onStagePointerMove = (event) => {
+    if (!canvasPanOp) return;
+    if (canvasPanOp.pointerId !== null && event.pointerId !== undefined && event.pointerId !== canvasPanOp.pointerId) return;
+    event.preventDefault();
+    const dx = (Number(event.clientX) || 0) - canvasPanOp.startX;
+    const dy = (Number(event.clientY) || 0) - canvasPanOp.startY;
+    if (Math.hypot(dx, dy) > 2) canvasPanOp.moved = true;
+    canvasPanX = canvasPanOp.origPanX + dx;
+    canvasPanY = canvasPanOp.origPanY + dy;
+    applyCanvasTransform();
+  };
+
+  const onStageWheel = (event) => {
+    if (!editor || adjustingPage) return;
+    if (event.ctrlKey || event.metaKey) {
+      event.preventDefault();
+      const deltaY = Number(event.deltaY) || 0;
+      if (deltaY === 0) return;
+      const factor = deltaY < 0 ? 1.15 : 1 / 1.15;
+      setCanvasZoom(canvasZoom * factor, {
+        clientX: Number(event.clientX),
+        clientY: Number(event.clientY),
+      });
+      return;
+    }
+    if (canvasZoom > 1.01) {
+      event.preventDefault();
+      canvasPanX -= Number(event.deltaX) || 0;
+      canvasPanY -= Number(event.deltaY) || 0;
+      applyCanvasTransform();
+    }
+  };
+
+  const onStageDblClick = (event) => {
+    if (!editor || adjustingPage) return;
+    if (event.target === stage) {
+      resetCanvasTransform(true);
+    }
+  };
+
   shot.addEventListener('pointerdown', onCanvasPointerDown);
   shot.addEventListener('pointermove', onCanvasPointerMove);
   shot.addEventListener('pointerup', onCanvasPointerUp);
   shot.addEventListener('pointerleave', onCanvasPointerLeave);
   shot.addEventListener('dblclick', onCanvasDblClick);
   shot.addEventListener('click', onCanvasClick);
+  stage.addEventListener('pointerdown', onStagePointerDown);
+  stage.addEventListener('pointermove', onStagePointerMove);
+  stage.addEventListener('pointerup', stopStagePan);
+  stage.addEventListener('pointercancel', stopStagePan);
+  stage.addEventListener('wheel', onStageWheel, { passive: false });
+  stage.addEventListener('dblclick', onStageDblClick);
 
   const nudgeSelectedByKey = (event) => {
     if (!editor) return false;
@@ -2719,16 +3387,33 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
     }
 
     if (event.key === 'Escape') {
+      if (workbenchNav.isPagePopoverOpen()) {
+        event.preventDefault();
+        event.stopPropagation();
+        workbenchNav.closePagePopover({ restoreFocus: true });
+        return;
+      }
       if (textEditorNode) {
         event.preventDefault();
         event.stopPropagation();
         closeInlineTextEditor(false);
         return;
       }
+      if (adjustingPage) {
+        event.preventDefault();
+        event.stopPropagation();
+        void finishAdjustPageMode();
+        return;
+      }
       if (delayedTimer || countdownPill) {
         event.preventDefault();
         event.stopPropagation();
         void cancelDelayedCapture();
+        return;
+      }
+      if (activeTool === 'hand') {
+        event.preventDefault();
+        setActiveTool('select');
         return;
       }
       if (selectedMarkId || activePinReviewId) {
@@ -2746,13 +3431,49 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
     const activeEl = event.target && event.target !== document ? event.target : document.activeElement;
     if (isTextInputElement(activeEl)) return;
 
+    if (event.key === 'Enter' && adjustingPage && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+      event.preventDefault();
+      event.stopPropagation();
+      void finishAdjustPageMode();
+      return;
+    }
+
     const keyLower = String(event.key || '').toLowerCase();
     if (keyLower === 'v' && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
       event.preventDefault();
       void exitAnnotate('/workbench');
       return;
     }
+    if (keyLower === 'h' && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && (editor || adjustingPage)) {
+      event.preventDefault();
+      toggleHandTool();
+      return;
+    }
+    if ((event.code === 'Space' || event.key === ' ') && !event.metaKey && !event.ctrlKey && !event.altKey && editor && !adjustingPage && !textEditorNode) {
+      event.preventDefault();
+      if (!spacePanning) {
+        spacePanning = true;
+        clearHover();
+        applyCanvasTransform();
+      }
+      return;
+    }
+    if (event.key === '0' && !event.altKey && !event.shiftKey && editor && !adjustingPage) {
+      event.preventDefault();
+      resetCanvasTransform(true);
+      return;
+    }
     if ((event.metaKey || event.ctrlKey) && !event.altKey) {
+      if ((event.key === '+' || event.key === '=') && editor && !adjustingPage) {
+        event.preventDefault();
+        setCanvasZoom(canvasZoom + CANVAS_ZOOM_STEP, { announce: true });
+        return;
+      }
+      if ((event.key === '-' || event.key === '_') && editor && !adjustingPage) {
+        event.preventDefault();
+        setCanvasZoom(canvasZoom - CANVAS_ZOOM_STEP, { announce: true });
+        return;
+      }
       if (keyLower === 'z' && !event.shiftKey) {
         if (undoStack.length) {
           event.preventDefault();
@@ -2769,7 +3490,7 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
       }
     }
 
-    if (event.key === 'Tab' && editor && activeTool === 'select' && hoverSource === 'canvas' && hoverCandidates.length > 1) {
+    if (event.key === 'Tab' && editor && !adjustingPage && activeTool === 'select' && hoverSource === 'canvas' && hoverCandidates.length > 1) {
       event.preventDefault();
       const delta = event.shiftKey ? -1 : 1;
       hoverCycleIndex = (hoverCycleIndex + delta + hoverCandidates.length) % hoverCandidates.length;
@@ -2780,24 +3501,75 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
       return;
     }
 
-    if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key) && !event.metaKey && !event.ctrlKey) {
+    if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key) && !event.metaKey && !event.ctrlKey && !adjustingPage) {
       if (nudgeSelectedByKey(event)) {
         event.preventDefault();
       }
       return;
     }
 
-    if ((event.key === 'Delete' || event.key === 'Backspace') && !event.metaKey && !event.ctrlKey && !event.altKey) {
+    if ((event.key === 'Delete' || event.key === 'Backspace') && !event.metaKey && !event.ctrlKey && !event.altKey && !adjustingPage) {
       if (deleteSelectedByKey()) {
         event.preventDefault();
       }
     }
   };
 
+  const onKeyUp = (event) => {
+    if ((event.code === 'Space' || event.key === ' ') && spacePanning) {
+      spacePanning = false;
+      stopStagePan();
+      applyCanvasTransform();
+    }
+  };
+
+  const onWindowBlur = () => {
+    if (spacePanning || canvasPanOp) {
+      spacePanning = false;
+      stopStagePan();
+      applyCanvasTransform();
+    }
+  };
+
+  const onWindowResize = () => {
+    if (!ctx.isCurrent?.()) return;
+    if (adjustingPage) {
+      void window.stonemarkViewBridge?.flushCanvasBounds?.();
+    } else {
+      layoutAnnotateShot();
+    }
+  };
+
+  const stageResizeObserver = typeof ResizeObserver === 'function'
+    ? new ResizeObserver(() => onWindowResize())
+    : null;
+  stageResizeObserver?.observe?.(stage);
+
   document.addEventListener('keydown', onKeyDown, true);
+  document.addEventListener('keyup', onKeyUp, true);
+  window.addEventListener('blur', onWindowBlur);
+  window.addEventListener('resize', onWindowResize);
   window.addEventListener('stonemark:quick-capture', onQuickCapture);
   window.addEventListener('stonemark:delayed-capture', onDelayedCaptureEvent);
   window.stonemarkSaveCurrent = saveCurrent;
+
+  const unsubLocale = onLocaleChange(() => {
+    if (!ctx.isCurrent?.()) return;
+    renderPageTabs();
+    renderContextBadges();
+    renderToolbar();
+  });
+
+  const subscribeAdjustKey = window.stonemarkViewBridge?.onAnnotateAdjustKey || window.stonemarkDesktop?.onAnnotateAdjustKey;
+  const unsubAnnotateAdjustKey = typeof subscribeAdjustKey === 'function'
+    ? subscribeAdjustKey((payload) => {
+      if (!ctx.isCurrent?.() || !adjustingPage) return;
+      const code = payload?.code;
+      if (code === 'Enter' || code === 'Escape') {
+        void finishAdjustPageMode();
+      }
+    })
+    : null;
 
   void window.stonemarkDesktop?.previewViewport?.().then((vp) => {
     if (vp?.mode && ctx.isCurrent?.()) {
@@ -2809,8 +3581,17 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
   ctx.cleanup?.(() => {
     uiHost?.classList?.remove('c-annotate-focus');
     document.removeEventListener('keydown', onKeyDown, true);
+    document.removeEventListener('keyup', onKeyUp, true);
+    window.removeEventListener('blur', onWindowBlur);
+    window.removeEventListener('resize', onWindowResize);
     window.removeEventListener('stonemark:quick-capture', onQuickCapture);
     window.removeEventListener('stonemark:delayed-capture', onDelayedCaptureEvent);
+    stageResizeObserver?.disconnect?.();
+    unsubLocale?.();
+    unsubAnnotateAdjustKey?.();
+    workbenchNav.cleanup();
+    clearAdjustPageUi();
+    syncAnnotateAdjustMode(false, false);
     window.__stonemarkAnnotateActive = false;
     clearCountdown();
     closeInlineTextEditor(false);
@@ -2823,6 +3604,12 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
     shot.removeEventListener('pointerleave', onCanvasPointerLeave);
     shot.removeEventListener('dblclick', onCanvasDblClick);
     shot.removeEventListener('click', onCanvasClick);
+    stage.removeEventListener('pointerdown', onStagePointerDown);
+    stage.removeEventListener('pointermove', onStagePointerMove);
+    stage.removeEventListener('pointerup', stopStagePan);
+    stage.removeEventListener('pointercancel', stopStagePan);
+    stage.removeEventListener('wheel', onStageWheel);
+    stage.removeEventListener('dblclick', onStageDblClick);
     if (preCapturedEditor?.editorId) {
       const unused = preCapturedEditor;
       preCapturedEditor = null;

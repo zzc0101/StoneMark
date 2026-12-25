@@ -153,9 +153,12 @@ function buildSkeletonNode(label = '正在渲染所选版本画面…') {
 
 function buildBboxLayer(box, visible) {
   if (!box || !visible) return null;
+  const labelAbove = (box.top + box.height) > 84;
+  const labelRight = box.left > 68;
+  const boxClasses = ['c-compare-bbox', labelAbove ? 'c-label-above' : '', labelRight ? 'c-label-right' : ''].filter(Boolean).join(' ');
   return h('div', { class: 'c-compare-bbox-layer', 'aria-hidden': 'true' }, [
     h('div', {
-      class: 'c-compare-bbox',
+      class: boxClasses,
       style: {
         left: `${box.left}%`,
         top: `${box.top}%`,
@@ -166,6 +169,16 @@ function buildBboxLayer(box, visible) {
       h('span', { class: 'c-compare-bbox-label', text: box.label }),
     ]),
   ]);
+}
+
+function applyExactAspectBox(boxEl, width, height, { maxHeightVh = 0 } = {}) {
+  const w = Number(width) || 0;
+  const hVal = Number(height) || 0;
+  if (!boxEl || w <= 0 || hVal <= 0) return;
+  boxEl.style.aspectRatio = `${w} / ${hVal}`;
+  if (maxHeightVh > 0) {
+    boxEl.style.width = `min(100%, calc(${maxHeightVh}vh * ${w} / ${hVal}))`;
+  }
 }
 
 export async function mountCompare(root, params, ctx) {
@@ -204,6 +217,8 @@ export async function mountCompare(root, params, ctx) {
     const catalog = window.stonemarkViewBridge?.snapshot?.().index || {};
     const pageName = pageLabel(context.sourceDraft.relocation?.path || context.sourceDraft.evidence?.path, catalog);
     const annotationBox = computeAnnotationOverlayBox(context.sourceDraft);
+    const evidenceVpW = Number(context.sourceDraft?.evidence?.viewport?.width) || 1440;
+    const evidenceVpH = Number(context.sourceDraft?.evidence?.viewport?.height) || 900;
 
     let mode = 'swipe'; // 'swipe' | 'split' | 'diff'
     let swipePos = 50;
@@ -416,6 +431,7 @@ export async function mountCompare(root, params, ctx) {
         return stage;
       }
       const frame = h('div', { class: 'c-swipe-frame' });
+      applyExactAspectBox(frame, evidenceVpW, evidenceVpH, { maxHeightVh: 60 });
       const afterImg = h('img', {
         class: 'c-swipe-after',
         src: afterDataUrl,
@@ -430,6 +446,12 @@ export async function mountCompare(root, params, ctx) {
         draggable: false,
         style: { clipPath: `inset(0 ${100 - swipePos}% 0 0)` },
       });
+      const syncSwipeAspect = () => {
+        if (beforeImg.naturalWidth > 0 && beforeImg.naturalHeight > 0) {
+          applyExactAspectBox(frame, beforeImg.naturalWidth, beforeImg.naturalHeight, { maxHeightVh: 60 });
+        }
+      };
+      beforeImg.addEventListener?.('load', syncSwipeAspect);
       const divider = h('div', {
         class: 'c-swipe-divider',
         style: { left: `${swipePos}%` },
@@ -494,9 +516,10 @@ export async function mountCompare(root, params, ctx) {
       const afterLabel = activeRevisionId ? `选定版本 · ${formatRevisionLabel(activeRevisionId)}` : '修改后 · 选定版本';
       const beforeBadge = h('span', { class: 'c-compare-badge c-compare-badge-before', text: beforeLabel });
       const afterBadge = h('span', { class: 'c-compare-badge c-compare-badge-after', text: afterLabel });
+      const header = h('div', { class: 'c-swipe-header' }, [beforeBadge, afterBadge]);
       const bboxLayer = buildBboxLayer(annotationBox, showBbox);
-      frame.append(...[afterImg, beforeImg, beforeBadge, afterBadge, bboxLayer, divider].filter(Boolean));
-      stage.append(frame);
+      frame.append(...[afterImg, beforeImg, bboxLayer, divider].filter(Boolean));
+      stage.append(header, frame);
       return stage;
     }
 
@@ -511,8 +534,20 @@ export async function mountCompare(root, params, ctx) {
       beforePanel.append(h('h2', { text: beforeLabel }), beforeImages);
       afterPanel.append(h('h2', { text: afterLabel }), afterImages);
 
+      const wrapMediaWithBbox = (imgEl) => {
+        const mediaBox = h('div', { class: 'c-compare-media-box' });
+        applyExactAspectBox(mediaBox, evidenceVpW, evidenceVpH);
+        imgEl.addEventListener?.('load', () => {
+          if (imgEl.naturalWidth > 0 && imgEl.naturalHeight > 0) {
+            applyExactAspectBox(mediaBox, imgEl.naturalWidth, imgEl.naturalHeight);
+          }
+        });
+        mediaBox.append(...[imgEl, buildBboxLayer(annotationBox, showBbox)].filter(Boolean));
+        return mediaBox;
+      };
+
       if (context.evidence) {
-        beforeImages.append(...[h('img', { src: context.evidence, alt: '提出问题时的现场截图' }), buildBboxLayer(annotationBox, showBbox)].filter(Boolean));
+        beforeImages.append(wrapMediaWithBbox(h('img', { src: context.evidence, alt: '提出问题时的现场截图' })));
       } else {
         beforeImages.append(h('p', { class: 'c-muted', text: '没有可显示的原始现场截图。' }));
       }
@@ -520,12 +555,7 @@ export async function mountCompare(root, params, ctx) {
       if (captureLoading) {
         afterImages.append(buildSkeletonNode('正在渲染所选版本画面…'));
       } else if (afterDataUrl) {
-        afterImages.append(
-          ...[
-            h('img', { src: afterDataUrl, alt: '所选版本在同一页面场景中的初始画面', 'data-revision-id': activeRevisionId }),
-            buildBboxLayer(annotationBox, showBbox),
-          ].filter(Boolean),
-        );
+        afterImages.append(wrapMediaWithBbox(h('img', { src: afterDataUrl, alt: '所选版本在同一页面场景中的初始画面', 'data-revision-id': activeRevisionId })));
       } else {
         afterImages.append(h('p', { class: 'c-muted', text: captureError || '该版本暂无可显示的画面。' }));
       }
@@ -545,6 +575,7 @@ export async function mountCompare(root, params, ctx) {
       }
       const summary = h('div', { class: 'c-diff-summary', text: '正在逐像素对比两帧差异…' });
       const canvasWrap = h('div', { class: 'c-swipe-frame' });
+      applyExactAspectBox(canvasWrap, evidenceVpW, evidenceVpH, { maxHeightVh: 60 });
       const canvas = h('canvas', { class: 'c-diff-canvas', 'aria-label': '像素差异高亮画布' });
       canvasWrap.append(...[canvas, buildBboxLayer(annotationBox, showBbox)].filter(Boolean));
       stage.append(summary, canvasWrap);

@@ -1,6 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import path from 'node:path';
+import {pathToFileURL} from 'node:url';
 import {runInNewContext} from 'node:vm';
 
 const source=readFileSync('src/desktop/handoff-panel.js','utf8');
@@ -155,4 +157,626 @@ test('历史批次问题详情展示冻结历史并隐藏当前草稿编辑、�
   assert.equal(verificationCall?.[1]?.batchId,'batch-old');
   assert.equal(h.calls.includes('openDraft'),false);
   assert.equal(h.calls.includes('relocate'),false);
+});
+
+class HandoffDomNode {
+  nodeType = 1;
+  tagName: string;
+  parentNode: HandoffDomNode | null = null;
+  childNodes: HandoffDomNode[] = [];
+  attrs = new Map<string, string>();
+  style: Record<string, string> = {};
+  listeners = new Map<string, Array<(ev: any) => void>>();
+  _text = '';
+  id = '';
+  name = '';
+  type = '';
+  value = '';
+  title = '';
+  placeholder = '';
+  disabled = false;
+  hidden = false;
+  rows = 0;
+  dataset: Record<string, string>;
+
+  constructor(tagName: string, nodeType = 1) {
+    this.tagName = tagName.toUpperCase();
+    this.nodeType = nodeType;
+    this.dataset = new Proxy({} as Record<string, string>, {
+      get: (_target, prop: string) => this.attrs.get(`data-${prop.replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`)}`),
+      set: (_target, prop: string, val: string) => {
+        this.attrs.set(`data-${prop.replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`)}`, String(val));
+        return true;
+      },
+      deleteProperty: (_target, prop: string) => {
+        this.attrs.delete(`data-${prop.replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`)}`);
+        return true;
+      },
+    });
+  }
+
+  get children(): HandoffDomNode[] { return this.childNodes.filter((n) => n.nodeType === 1); }
+  get isConnected(): boolean {
+    let cur: HandoffDomNode | null = this;
+    while (cur) { if (cur.tagName === 'BODY' || cur.tagName === 'HTML') return true; cur = cur.parentNode; }
+    return false;
+  }
+  get className(): string { return this.attrs.get('class') || ''; }
+  set className(value: string) { this.attrs.set('class', String(value || '')); }
+  get classList() {
+    const getSet = () => new Set(this.className.split(/\s+/).filter(Boolean));
+    return {
+      add: (...names: string[]) => { const s = getSet(); for (const n of names) if (n) s.add(n); this.className = [...s].join(' '); },
+      remove: (...names: string[]) => { const s = getSet(); for (const n of names) s.delete(n); this.className = [...s].join(' '); },
+      contains: (name: string) => getSet().has(name),
+      toggle: (name: string, force?: boolean) => {
+        const s = getSet();
+        const next = force === undefined ? !s.has(name) : Boolean(force);
+        if (next) s.add(name); else s.delete(name);
+        this.className = [...s].join(' ');
+        return next;
+      },
+    };
+  }
+  get textContent(): string {
+    if (this.nodeType === 3) return this._text;
+    if (!this.childNodes.length) return this._text;
+    return this.childNodes.map((c) => c.textContent).join('');
+  }
+  set textContent(value: string) {
+    this._text = String(value ?? '');
+    if (this.nodeType !== 3) {
+      for (const child of this.childNodes) child.parentNode = null;
+      this.childNodes = [];
+    }
+  }
+  setAttribute(name: string, value: string) {
+    const val = String(value);
+    this.attrs.set(name, val);
+    if (name === 'id') this.id = val;
+    if (name === 'name') this.name = val;
+    if (name === 'type') this.type = val;
+    if (name === 'title') this.title = val;
+  }
+  getAttribute(name: string): string | null {
+    if (name === 'id' && this.id) return this.id;
+    if (name === 'class') return this.className || null;
+    return this.attrs.has(name) ? this.attrs.get(name)! : null;
+  }
+  removeAttribute(name: string) { this.attrs.delete(name); }
+  append(...items: Array<HandoffDomNode | string | null | undefined>) {
+    for (const item of items) {
+      if (item === null || item === undefined) continue;
+      if (typeof item === 'string') {
+        const txt = new HandoffDomNode('#TEXT', 3);
+        txt._text = item;
+        txt.parentNode = this;
+        this.childNodes.push(txt);
+      } else if (item.tagName === '#FRAGMENT') {
+        for (const c of [...item.childNodes]) { c.parentNode = this; this.childNodes.push(c); }
+        item.childNodes = [];
+      } else {
+        item.remove();
+        item.parentNode = this;
+        this.childNodes.push(item);
+      }
+    }
+  }
+  replaceChildren(...items: Array<HandoffDomNode | string | null | undefined>) {
+    for (const child of this.childNodes) child.parentNode = null;
+    this.childNodes = [];
+    this.append(...items);
+  }
+  remove() {
+    if (!this.parentNode) return;
+    const idx = this.parentNode.childNodes.indexOf(this);
+    if (idx >= 0) this.parentNode.childNodes.splice(idx, 1);
+    this.parentNode = null;
+  }
+  addEventListener(type: string, fn: (ev: any) => void) {
+    const list = this.listeners.get(type) || [];
+    list.push(fn);
+    this.listeners.set(type, list);
+  }
+  removeEventListener(type: string, fn: (ev: any) => void) {
+    const list = this.listeners.get(type) || [];
+    const idx = list.indexOf(fn);
+    if (idx >= 0) list.splice(idx, 1);
+  }
+  dispatchEvent(ev: any) {
+    const event = { type: ev?.type || '', target: this, currentTarget: this, preventDefault() {}, stopPropagation() {}, ...ev };
+    const propHandler = (this as any)[`on${event.type}`];
+    if (typeof propHandler === 'function') propHandler(event);
+    for (const fn of [...(this.listeners.get(event.type) || [])]) fn(event);
+    return true;
+  }
+  click() { if (!this.disabled) this.dispatchEvent({ type: 'click' }); }
+  focus() {}
+  matches(selector: string): boolean {
+    for (const part of selector.split(',').map((s) => s.trim()).filter(Boolean)) {
+      let rest = part;
+      const tagMatch = rest.match(/^([a-zA-Z0-9_-]+)/);
+      if (tagMatch) { if (this.tagName !== tagMatch[1].toUpperCase()) continue; rest = rest.slice(tagMatch[0].length); }
+      const idMatch = rest.match(/#([a-zA-Z0-9_-]+)/);
+      if (idMatch) { if (this.id !== idMatch[1]) continue; rest = rest.replace(idMatch[0], ''); }
+      let ok = true;
+      for (const m of rest.matchAll(/\[([a-zA-Z0-9_-]+)(?:="([^"]*)")?\]/g)) {
+        const val = this.getAttribute(m[1]);
+        if (m[2] === undefined ? val === null : val !== m[2]) { ok = false; break; }
+        rest = rest.replace(m[0], '');
+      }
+      if (!ok) continue;
+      for (const m of rest.matchAll(/\.([a-zA-Z0-9_-]+)/g)) {
+        if (!this.classList.contains(m[1])) { ok = false; break; }
+      }
+      if (ok) return true;
+    }
+    return false;
+  }
+  querySelectorAll(selector: string): HandoffDomNode[] {
+    const out: HandoffDomNode[] = [];
+    const visit = (node: HandoffDomNode) => {
+      for (const child of node.childNodes) {
+        if (child.nodeType === 1) {
+          if (child.matches(selector)) out.push(child);
+          visit(child);
+        }
+      }
+    };
+    visit(this);
+    return out;
+  }
+  querySelector(selector: string): HandoffDomNode | null { return this.querySelectorAll(selector)[0] ?? null; }
+}
+
+function installHandoffDomEnv() {
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  const prevLoc = globalThis.location;
+  const prevHist = globalThis.history;
+  const prevStorage = globalThis.localStorage;
+  const prevHTML = globalThis.HTMLElement;
+  const prevNode = globalThis.Node;
+
+  const html = new HandoffDomNode('html');
+  const body = new HandoffDomNode('body');
+  const ui = new HandoffDomNode('div');
+  ui.className = 'c-ui';
+  const root = new HandoffDomNode('div');
+  ui.append(root);
+  body.append(ui);
+  html.append(body);
+
+  const storageMap = new Map<string, string>();
+  const storage = {
+    getItem: (k: string) => storageMap.get(k) ?? null,
+    setItem: (k: string, v: string) => { storageMap.set(k, String(v)); },
+    removeItem: (k: string) => { storageMap.delete(k); },
+    clear: () => { storageMap.clear(); },
+  };
+  const locationObj = { hash: '#/handoff', pathname: '/shell.html', search: '' };
+  const historyObj = { state: {}, length: 1, pushState() {}, replaceState() {}, back() {} };
+
+  const doc: any = {
+    documentElement: html,
+    body,
+    activeElement: null,
+    createElement: (tag: string) => new HandoffDomNode(tag),
+    createElementNS: (_ns: string, tag: string) => new HandoffDomNode(tag),
+    createTextNode: (text: string) => { const n = new HandoffDomNode('#TEXT', 3); n._text = text; return n; },
+    createDocumentFragment: () => new HandoffDomNode('#FRAGMENT'),
+    querySelector: (sel: string) => html.querySelector(sel),
+    querySelectorAll: (sel: string) => html.querySelectorAll(sel),
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const win: any = {
+    document: doc,
+    location: locationObj,
+    history: historyObj,
+    localStorage: storage,
+    addEventListener() {},
+    removeEventListener() {},
+    dispatchEvent: () => true,
+    stonemarkFlowContext: () => ({ kind: 'workspace', workspaceId: 'ws-handoff' }),
+    stonemarkDesktop: {},
+  };
+
+  globalThis.document = doc;
+  globalThis.window = win;
+  globalThis.location = locationObj as any;
+  globalThis.history = historyObj as any;
+  globalThis.localStorage = storage as any;
+  globalThis.HTMLElement = HandoffDomNode as any;
+  globalThis.Node = HandoffDomNode as any;
+
+  return {
+    root,
+    win,
+    storageMap,
+    restore() {
+      globalThis.document = prevDoc;
+      globalThis.window = prevWin;
+      globalThis.location = prevLoc;
+      globalThis.history = prevHist;
+      globalThis.localStorage = prevStorage;
+      globalThis.HTMLElement = prevHTML;
+      globalThis.Node = prevNode;
+    },
+  };
+}
+
+const waitTicks = (n = 6) => new Promise<void>((resolve) => {
+  let left = n;
+  const step = () => { if (--left <= 0) resolve(); else setTimeout(step, 0); };
+  step();
+});
+
+test('交接页启动 AI 宿主前会兜底同步本机预配，同步失败也不阻塞启动', async () => {
+  const env = installHandoffDomEnv();
+  const cleanups: Array<() => void> = [];
+  try {
+    env.storageMap.set('stonemark.aiHostPreconfig.dsh', JSON.stringify({
+      host: 'dsh',
+      command: '/opt/dsh/bin/dsh',
+      args: ['--fast'],
+      provider: 'deepseek',
+      model: 'deepseek-chat',
+    }));
+    const order: string[] = [];
+    const savedInputs: any[] = [];
+    const startedInputs: any[] = [];
+    let failSave = false;
+
+    env.win.stonemarkDesktop = {
+      listFeedbackBatches: async () => ({
+        items: [{ batchId: 'batch-pre', host: 'dsh', count: 1, remaining: 1, readyForReviewCount: 0, createdAt: '2026-12-24T00:00:00.000Z' }],
+        nextOffset: null,
+      }),
+      getFeedbackBatch: async () => ({
+        batchId: 'batch-pre',
+        host: 'dsh',
+        createdAt: '2026-12-24T00:00:00.000Z',
+        items: [{ reviewId: 'r-1', status: 'queued', title: '调整按钮对齐' }],
+      }),
+      handoffBatch: async () => ({ instruction: '请修复按钮对齐' }),
+      getAIHostConfiguration: async (host: string) => ({
+        configuration: { host, command: null, args: [], provider: null, model: null },
+        discovery: { available: true, resolvedPath: '/opt/dsh/bin/dsh' },
+      }),
+      saveAIHostConfiguration: async (input: any) => {
+        order.push('save');
+        savedInputs.push(input);
+        if (failSave) throw new Error('模拟保存失败');
+        return { ...input.configuration, version: 1 };
+      },
+      listAIHostRuns: async () => ({ items: [], nextOffset: null }),
+      startAIHostRun: async (input: any) => {
+        order.push('start');
+        startedInputs.push(input);
+        return { run: { runId: 'run-1', batchId: input.batchId, host: 'dsh', status: 'running' } };
+      },
+      onAIHostState: () => () => {},
+    };
+
+    const { mountHandoff } = await import(pathToFileURL(path.resolve('src/desktop/views/handoff.js')).href);
+    await mountHandoff(env.root, {}, {
+      isCurrent: () => true,
+      cleanup: (fn: () => void) => cleanups.push(fn),
+    });
+    await waitTicks(8);
+
+    const startBtn = env.root.querySelector('[data-handoff-start-host]')!;
+    assert.ok(startBtn, '应渲染启动 AI 宿主按钮');
+    startBtn.click();
+    await waitTicks(8);
+
+    assert.deepEqual(order, ['save', 'start'], '启动前应先兜底保存本机预配再调用 startAIHostRun');
+    assert.deepEqual(savedInputs[0], {
+      configuration: {
+        host: 'dsh',
+        command: '/opt/dsh/bin/dsh',
+        args: ['--fast'],
+        provider: 'deepseek',
+        model: 'deepseek-chat',
+      },
+      expectedVersion: null,
+    });
+    assert.equal(startedInputs[0].previousRunId, null);
+
+    // 模拟兜底保存抛错时，仍应放行 startAIHostRun
+    failSave = true;
+    order.length = 0;
+    env.root.querySelector('[data-handoff-start-host]')!.click();
+    await waitTicks(8);
+    assert.deepEqual(order, ['save', 'start']);
+    assert.equal(startedInputs.length, 2);
+  } finally {
+    for (const fn of cleanups) fn();
+    env.restore();
+  }
+});
+
+test('交接页存在可续接历史运行时展示「续接上次会话」按钮并传入最新 previousRunId', async () => {
+  const env = installHandoffDomEnv();
+  const cleanups: Array<() => void> = [];
+  try {
+    const startCalls: any[] = [];
+    env.win.stonemarkDesktop = {
+      listFeedbackBatches: async () => ({
+        items: [{ batchId: 'batch-res', host: 'codex', count: 1, remaining: 1, readyForReviewCount: 0, createdAt: '2026-12-24T00:00:00.000Z' }],
+        nextOffset: null,
+      }),
+      getFeedbackBatch: async () => ({
+        batchId: 'batch-res',
+        host: 'codex',
+        createdAt: '2026-12-24T00:00:00.000Z',
+        items: [{ reviewId: 'r-1', status: 'queued', title: '修复表格滚动' }],
+      }),
+      handoffBatch: async () => ({ instruction: '请修复表格滚动' }),
+      getAIHostConfiguration: async (host: string) => ({
+        configuration: { host, command: '/usr/local/bin/codex', args: [], provider: null, model: null, version: 1 },
+        discovery: { available: true, resolvedPath: '/usr/local/bin/codex' },
+      }),
+      listAIHostRuns: async () => ({
+        items: [
+          // 无 sessionId 的最新失败运行不可续接
+          { runId: 'run-no-session', batchId: 'batch-res', host: 'codex', status: 'failed', sessionId: null, finishedAt: '2026-12-24T08:30:00.000Z' },
+          // 不同宿主的运行不可续接
+          { runId: 'run-other-host', batchId: 'batch-res', host: 'dsh', status: 'stopped', sessionId: 'sess-dsh', finishedAt: '2026-12-24T08:25:00.000Z' },
+          // 最新可续接运行
+          { runId: 'run-latest-ok', batchId: 'batch-res', host: 'codex', status: 'stopped', sessionId: 'sess-2', finishedAt: '2026-12-24T08:20:00.000Z' },
+          // 较早可续接运行
+          { runId: 'run-older-ok', batchId: 'batch-res', host: 'codex', status: 'succeeded', sessionId: 'sess-1', finishedAt: '2026-12-24T08:10:00.000Z' },
+        ],
+        nextOffset: null,
+      }),
+      startAIHostRun: async (input: any) => {
+        startCalls.push(input);
+        return { run: { runId: `started-${startCalls.length}`, batchId: input.batchId, host: 'codex', status: 'running' } };
+      },
+      onAIHostState: () => () => {},
+    };
+
+    const { mountHandoff } = await import(pathToFileURL(path.resolve('src/desktop/views/handoff.js')).href);
+    await mountHandoff(env.root, {}, {
+      isCurrent: () => true,
+      cleanup: (fn: () => void) => cleanups.push(fn),
+    });
+    await waitTicks(8);
+
+    const startBtn = env.root.querySelector('[data-handoff-start-host]')!;
+    const resumeBtn = env.root.querySelector('[data-handoff-resume-session]')!;
+    assert.ok(startBtn, '应保留开新会话的启动/重新启动 AI 宿主按钮');
+    assert.ok(resumeBtn, '应展示「续接上次会话」按钮');
+    assert.equal(resumeBtn.dataset.handoffResumeSession, 'run-latest-ok');
+    assert.match(resumeBtn.textContent, /续接上次会话/u);
+
+    resumeBtn.click();
+    await waitTicks(8);
+    assert.equal(startCalls.length, 1);
+    assert.equal(startCalls[0].batchId, 'batch-res');
+    assert.equal(startCalls[0].previousRunId, 'run-latest-ok');
+
+    // 点击「重新启动 AI 宿主」仍应以 previousRunId: null 开启新会话
+    env.root.querySelector('[data-handoff-start-host]')!.click();
+    await waitTicks(8);
+    assert.equal(startCalls.length, 2);
+    assert.equal(startCalls[1].previousRunId, null);
+  } finally {
+    for (const fn of cleanups) fn();
+    env.restore();
+  }
+});
+
+test('交接页存在非 owned 的 unknown 运行时提供「确认外部宿主已结束」按钮并解除状态', async () => {
+  const env = installHandoffDomEnv();
+  const cleanups: Array<() => void> = [];
+  try {
+    let runState: any = { runId: 'run-orphan', batchId: 'batch-unk', host: 'codex', status: 'unknown', sessionId: 'sess-unk', version: 2 };
+    let ownedState = false;
+    const confirmedIds: string[] = [];
+    let listBatchCalls = 0;
+
+    env.win.stonemarkDesktop = {
+      listFeedbackBatches: async () => {
+        listBatchCalls += 1;
+        return {
+          items: [{ batchId: 'batch-unk', host: 'codex', count: 1, remaining: 1, readyForReviewCount: 0, createdAt: '2026-12-24T00:00:00.000Z' }],
+          nextOffset: null,
+        };
+      },
+      getFeedbackBatch: async () => ({
+        batchId: 'batch-unk',
+        host: 'codex',
+        createdAt: '2026-12-24T00:00:00.000Z',
+        items: [{ reviewId: 'r-1', status: 'queued', title: '排查状态卡死' }],
+      }),
+      handoffBatch: async () => ({ instruction: '请排查' }),
+      getAIHostConfiguration: async (host: string) => ({
+        configuration: { host, command: null, args: [], provider: null, model: null },
+        discovery: { available: true, resolvedPath: '/usr/local/bin/codex' },
+      }),
+      listAIHostRuns: async () => ({ items: [runState], nextOffset: null }),
+      getAIHostRun: async () => ({ run: runState, owned: ownedState, approval: null }),
+      confirmUnknownAIHostRunExit: async (runId: string) => {
+        confirmedIds.push(runId);
+        runState = { ...runState, status: 'failed', version: 3, message: '用户已确认外部宿主结束' };
+        return { run: runState, owned: false, approval: null };
+      },
+      onAIHostState: () => () => {},
+    };
+
+    const { mountHandoff } = await import(pathToFileURL(path.resolve('src/desktop/views/handoff.js')).href);
+    await mountHandoff(env.root, {}, {
+      isCurrent: () => true,
+      cleanup: (fn: () => void) => cleanups.push(fn),
+    });
+    await waitTicks(8);
+
+    const confirmBtn = env.root.querySelector('[data-handoff-confirm-exit]')!;
+    assert.ok(confirmBtn, '非 owned 的 unknown 状态应渲染「确认外部宿主已结束」按钮');
+    assert.match(confirmBtn.textContent, /确认外部宿主已结束/u);
+    assert.equal(confirmBtn.dataset.handoffConfirmExit, 'run-orphan');
+
+    const prevListBatchCalls = listBatchCalls;
+    confirmBtn.click();
+    await waitTicks(10);
+
+    assert.deepEqual(confirmedIds, ['run-orphan']);
+    assert.ok(listBatchCalls > prevListBatchCalls, '确认结束后应刷新批次列表');
+    assert.equal(env.root.querySelector('[data-handoff-confirm-exit]'), null, '解除 unknown 状态后确认按钮应消失');
+    assert.ok(env.root.querySelector('[data-handoff-resume-session="run-orphan"]'), '解除后该会话可作为可续接历史运行');
+
+    // 验证 owned === true 的 unknown 不显示「确认外部宿主已结束」按钮
+    runState = { runId: 'run-owned-unk', batchId: 'batch-unk', host: 'codex', status: 'unknown', sessionId: 'sess-owned', version: 1 };
+    ownedState = true;
+    env.root.querySelector('[data-handoff-refresh]')!.click();
+    await waitTicks(8);
+    assert.equal(env.root.querySelector('[data-handoff-confirm-exit]'), null, 'owned=true 的 unknown 不应展示外部结束确认按钮');
+  } finally {
+    for (const fn of cleanups) fn();
+    env.restore();
+  }
+});
+
+test('交接页点击「继续剩余问题」后刷新批次列表与详情，并在无活跃 run 时给出启动/续接提示', async () => {
+  const env = installHandoffDomEnv();
+  const cleanups: Array<() => void> = [];
+  try {
+    let interrupted = true;
+    let resumeBatchCalls = 0;
+    let listBatchCalls = 0;
+
+    env.win.stonemarkDesktop = {
+      listFeedbackBatches: async () => {
+        listBatchCalls += 1;
+        return {
+          items: [{ batchId: 'batch-cont', host: 'codex', count: 2, remaining: 1, readyForReviewCount: 0, createdAt: '2026-12-24T00:00:00.000Z' }],
+          nextOffset: null,
+        };
+      },
+      getFeedbackBatch: async () => ({
+        batchId: 'batch-cont',
+        host: 'codex',
+        interrupted,
+        createdAt: '2026-12-24T00:00:00.000Z',
+        items: [{ reviewId: 'r-2', status: interrupted ? 'continuable' : 'queued', title: '继续处理剩余项' }],
+      }),
+      handoffBatch: async () => ({ instruction: '请继续处理剩余项' }),
+      getAIHostConfiguration: async (host: string) => ({
+        configuration: { host, command: null, args: [], provider: null, model: null },
+        discovery: { available: true, resolvedPath: '/usr/local/bin/codex' },
+      }),
+      listAIHostRuns: async () => ({
+        items: [{ runId: 'run-prev', batchId: 'batch-cont', host: 'codex', status: 'stopped', sessionId: 'sess-prev', finishedAt: '2026-12-24T07:00:00.000Z' }],
+        nextOffset: null,
+      }),
+      resumeFeedbackBatch: async (batchId: string) => {
+        assert.equal(batchId, 'batch-cont');
+        resumeBatchCalls += 1;
+        interrupted = false;
+        return { batchId };
+      },
+      onAIHostState: () => () => {},
+    };
+
+    const { mountHandoff } = await import(pathToFileURL(path.resolve('src/desktop/views/handoff.js')).href);
+    await mountHandoff(env.root, {}, {
+      isCurrent: () => true,
+      cleanup: (fn: () => void) => cleanups.push(fn),
+    });
+    await waitTicks(8);
+
+    const continueBtn = env.root.querySelector('[data-handoff-continue-batch]')!;
+    assert.ok(continueBtn, 'interrupted 状态下应展示「继续剩余问题」按钮');
+    const beforeListCalls = listBatchCalls;
+    continueBtn.click();
+    await waitTicks(10);
+
+    assert.equal(resumeBatchCalls, 1);
+    assert.ok(listBatchCalls > beforeListCalls, '继续剩余问题后应刷新批次列表');
+    const msg = env.root.querySelector('.c-handoff-message')!.textContent;
+    assert.match(msg, /已准备继续剩余问题/u);
+    assert.match(msg, /启动 AI 宿主/u);
+    assert.match(msg, /续接上次会话/u);
+  } finally {
+    for (const fn of cleanups) fn();
+    env.restore();
+  }
+});
+
+test('交接页支持全局按项目维度与 AI 工具维度筛选，并自动切换批次所属工作区', async () => {
+  const env = installHandoffDomEnv();
+  const cleanups: Array<() => void> = [];
+  let activeWorkspaceId: string | null = 'ws-alpha';
+  const openedWorkspaces: string[] = [];
+  try {
+    env.win.stonemarkFlowContext = () => ({ workspaceId: activeWorkspaceId });
+    env.win.stonemarkViewBridge = { snapshot: () => ({ workspaceId: activeWorkspaceId }) };
+    env.win.stonemarkDesktop = {
+      openRegistered: async (wid: string) => {
+        openedWorkspaces.push(wid);
+        activeWorkspaceId = wid;
+        return { workspaceId: wid };
+      },
+      listGlobalHandoffs: async () => ({
+        projects: [
+          { workspaceId: 'ws-alpha', projectName: 'Alpha 原型' },
+          { workspaceId: 'ws-beta', projectName: 'Beta 原型' },
+        ],
+        items: [
+          { batchId: 'b-alpha-agy', workspaceId: 'ws-alpha', projectName: 'Alpha 原型', host: 'antigravity', count: 2, remaining: 2, readyForReviewCount: 0, createdAt: '2026-12-24T10:00:00.000Z' },
+          { batchId: 'b-beta-codex', workspaceId: 'ws-beta', projectName: 'Beta 原型', host: 'codex', count: 1, remaining: 1, readyForReviewCount: 0, createdAt: '2026-12-24T09:00:00.000Z' },
+        ],
+      }),
+      getFeedbackBatch: async (batchId: string) => ({
+        batchId,
+        host: batchId.includes('codex') ? 'codex' : 'antigravity',
+        createdAt: '2026-12-24T10:00:00.000Z',
+        items: [{ reviewId: `r-${batchId}`, status: 'queued', title: `问题 ${batchId}` }],
+      }),
+      handoffBatch: async (batchId: string) => ({ instruction: `指令 ${batchId}` }),
+      getAIHostConfiguration: async (host: string) => ({
+        configuration: { host, command: null, args: [], provider: null, model: null },
+        discovery: { available: true },
+      }),
+      listAIHostRuns: async () => ({ items: [], nextOffset: null }),
+      onAIHostState: () => () => {},
+    };
+
+    const { mountHandoff } = await import(pathToFileURL(path.resolve('src/desktop/views/handoff.js')).href);
+    await mountHandoff(env.root, {}, {
+      isCurrent: () => true,
+      cleanup: (fn: () => void) => cleanups.push(fn),
+    });
+    await waitTicks(10);
+
+    const toolbar = env.root.querySelector('[data-handoff-toolbar]')!;
+    assert.equal(toolbar.hidden, false, '应显示项目与 AI 工具双维度筛选栏');
+    assert.equal(env.root.querySelectorAll('[data-batch-item]').length, 2, '默认全部项目+全部工具应显示 2 个批次');
+
+    // 按 AI 工具维度筛选 Codex -> 自动切到 ws-beta 并仅展示 Codex 批次
+    const codexTab = env.root.querySelector('[data-handoff-host-tab="codex"]')!;
+    assert.ok(codexTab, '应包含 Codex 工具维度筛选按钮');
+    codexTab.click();
+    await waitTicks(10);
+    assert.equal(env.root.querySelectorAll('[data-batch-item]').length, 1);
+    assert.ok(env.root.querySelector('[data-batch-item="b-beta-codex"]'));
+    assert.ok(openedWorkspaces.includes('ws-beta'), '选中另一项目的批次时应自动切换工作区');
+
+    // 切回全部工具并按项目维度筛选 Alpha
+    env.root.querySelector('[data-handoff-host-tab="all"]')!.click();
+    await waitTicks(10);
+    const projectSelect = env.root.querySelector('[data-handoff-project-filter]')!;
+    projectSelect.value = 'ws-alpha';
+    projectSelect.dispatchEvent({ type: 'change' });
+    await waitTicks(10);
+    assert.equal(env.root.querySelectorAll('[data-batch-item]').length, 1);
+    assert.ok(env.root.querySelector('[data-batch-item="b-alpha-agy"]'));
+    assert.equal(activeWorkspaceId, 'ws-alpha');
+  } finally {
+    for (const fn of cleanups) fn();
+    env.restore();
+  }
 });

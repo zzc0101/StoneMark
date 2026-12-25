@@ -477,3 +477,93 @@ test('D12 V7 升级保留 D11 草稿和发布数据', () => {
     cleanDirectory(directory);
   }
 });
+
+test('D12 降级退出保留宿主实质输出摘要、忽略通用文案并限制在 4000 字符内', () => {
+  const directory = createDirectory();
+  let db: WorkspaceDatabase | undefined;
+  try {
+    db = new WorkspaceDatabase(directory, workspaceId);
+    const batch = setup(db, 'codex', 2);
+
+    // 1. 无匹配领取且包含实质摘要（带通用前缀）
+    const runNoClaim = db.createAIHostRun(createRun(batch.batchId, { runId: 'run-diag-no-claim', requestId: 'req-diag-no-claim' })).run;
+    const noClaimInput = {
+      runId: runNoClaim.runId,
+      expectedVersion: runNoClaim.version,
+      status: 'succeeded' as const,
+      message: 'Antigravity 已完成任务；输出摘要：未检测到 stonemark MCP 服务',
+      exitCode: 0,
+    };
+    const noClaimResult = db.confirmAIHostRunExit(noClaimInput);
+    assert.equal(noClaimResult.status, 'failed');
+    assert.match(noClaimResult.message, /^宿主已退出（退出码 0）。本轮没有匹配的批次领取记录。/);
+    assert.match(noClaimResult.message, /输出摘要：未检测到 stonemark MCP 服务/);
+    assert.doesNotMatch(noClaimResult.message, /Antigravity 已完成任务/);
+    assert.deepEqual(noClaimResult.exitConfirmation, {
+      status: 'succeeded',
+      message: noClaimInput.message,
+      exitCode: 0,
+    });
+    assert.equal(db.confirmAIHostRunExit(noClaimInput).version, noClaimResult.version);
+
+    // 2. 缺少本轮回报且包含实质摘要
+    const runMissingReport = db.createAIHostRun(createRun(batch.batchId, { runId: 'run-diag-missing', requestId: 'req-diag-missing' })).run;
+    const attempt = db.claimBatch(batch.batchId, runMissingReport.claimRequestId);
+    submitReports(db, batch.batchId, attempt, [blockedReport('review-1')], false, 'submit-diag-missing');
+    const missingResult = db.confirmAIHostRunExit({
+      runId: runMissingReport.runId,
+      expectedVersion: runMissingReport.version,
+      status: 'succeeded',
+      message: '输出摘要：第 2 项等待人工确认',
+      exitCode: 0,
+    });
+    assert.equal(missingResult.status, 'failed');
+    assert.match(missingResult.message, /^宿主已退出（退出码 0）。本轮有 1\/2 项缺少本轮处理回报。可从原批次继续。/);
+    assert.match(missingResult.message, /输出摘要：第 2 项等待人工确认/);
+
+    // 3. 默认通用文案不重复附加
+    const genericMessages = [
+      '宿主已正常退出',
+      'Antigravity 已完成任务',
+      'Codex 已完成任务',
+      'Claude 已完成任务',
+      'DSH 已完成任务',
+    ];
+    for (const [index, genericMessage] of genericMessages.entries()) {
+      const genericRun = db.createAIHostRun(createRun(batch.batchId, {
+        runId: `run-diag-generic-${index}`,
+        requestId: `req-diag-generic-${index}`,
+      })).run;
+      const genericResult = db.confirmAIHostRunExit({
+        runId: genericRun.runId,
+        expectedVersion: genericRun.version,
+        status: 'succeeded',
+        message: genericMessage,
+        exitCode: 0,
+      });
+      assert.equal(genericResult.status, 'failed');
+      assert.equal(genericResult.message, '宿主已退出（退出码 0）。本轮没有匹配的批次领取记录。');
+    }
+
+    // 4. 超长实质内容截断到 4000 字符以内，匹配 contract schema
+    const longRun = db.createAIHostRun(createRun(batch.batchId, { runId: 'run-diag-long', requestId: 'req-diag-long' })).run;
+    const longMessage = `输出摘要：${'测'.repeat(3995)}`;
+    assert.equal(longMessage.length, 4000);
+    const longResult = db.confirmAIHostRunExit({
+      runId: longRun.runId,
+      expectedVersion: longRun.version,
+      status: 'succeeded',
+      message: longMessage,
+      exitCode: 0,
+    });
+    assert.equal(longResult.status, 'failed');
+    assert.ok(longResult.message.length <= 4000);
+    assert.match(longResult.message, /^宿主已退出（退出码 0）。本轮没有匹配的批次领取记录。/);
+    assert.match(longResult.message, /输出摘要：/);
+    const { version: _version, updatedAt: _updatedAt, ...payload } = longResult;
+    assert.deepEqual(aiHostRunPayloadSchema.parse(payload), payload);
+  } finally {
+    db?.close();
+    cleanDirectory(directory);
+  }
+});

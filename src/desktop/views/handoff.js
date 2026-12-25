@@ -3,7 +3,9 @@ import { iconEl } from '../ui/icons.js';
 import { formatRevisionLabel } from '../ui/labels.js';
 import { navigate } from '../ui/router.js';
 
+const AI_PRECONFIG_PREFIX = 'stonemark.aiHostPreconfig.';
 const hostNames = { dsh: 'DSH', 'claude-code': 'Claude Code', codex: 'Codex', claude: 'Claude Code', antigravity: 'Antigravity' };
+const HOST_FILTER_ORDER = ['antigravity', 'codex', 'claude-code', 'dsh'];
 const stateNames = {
   queued: ['待领取', 'draft'], pending: ['待领取', 'draft'], starting: ['启动中', 'ai'], running: ['处理中', 'ai'],
   stopping: ['停止中', 'ai'], waitingApproval: ['等待授权', 'review'], 'waiting-approval': ['等待授权', 'review'],
@@ -27,6 +29,30 @@ const cleanIpcError = (error) => String(error?.message ?? error ?? '')
   .trim();
 
 function currentWorkspace() { return window.stonemarkFlowContext?.()?.workspaceId || window.stonemarkViewBridge?.snapshot?.()?.workspaceId || null; }
+
+function safeStorage() { try { return window.localStorage; } catch { return null; } }
+
+function readPreconfiguredHost(targetHost) {
+  try {
+    const raw = safeStorage()?.getItem(`${AI_PRECONFIG_PREFIX}${targetHost}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    const hideProvider = ['claude-code', 'antigravity'].includes(targetHost);
+    const command = typeof parsed.command === 'string' && parsed.command.trim() ? parsed.command.trim() : null;
+    const args = Array.isArray(parsed.args)
+      ? parsed.args.map((line) => String(line).trim()).filter(Boolean)
+      : [];
+    const provider = hideProvider
+      ? null
+      : (typeof parsed.provider === 'string' && parsed.provider.trim() ? parsed.provider.trim() : null);
+    const model = typeof parsed.model === 'string' && parsed.model.trim() ? parsed.model.trim() : null;
+    if (!command && !args.length && !provider && !model) return null;
+    return { host: targetHost, command, args, provider, model };
+  } catch {
+    return null;
+  }
+}
 
 function batchState(batch, batchRuns = []) {
   const items = batch?.items || [];
@@ -118,19 +144,174 @@ function makeTimelineEventNode(event) {
 export async function mountHandoff(root, params = {}, ctx = {}) {
   const page = h('div', { class: 'c-handoff-page' });
   const content = h('section', { class: 'c-handoff-content' });
+  const backToBoardBtn = button([iconEl('chevron-left'), h('span', { text: '返回问题看板' })], {
+    dataset: { handoffBackBoard: '' },
+    onClick: () => navigate(selectedProjectFilter ? `/board?workspace=${encodeURIComponent(selectedProjectFilter)}` : '/board'),
+  });
   const head = h('header', { class: 'c-page-head' }, [
     h('h1', { text: 'AI 协同交接' }),
+    h('div', { class: 'c-actions' }, [backToBoardBtn]),
   ]);
-  page.append(head, content); root.replaceChildren(page);
+  const projectSelect = h('select', {
+    class: 'c-input c-handoff-project-select',
+    'aria-label': '按项目筛选交接记录',
+    dataset: { handoffProjectFilter: '' },
+  });
+  const hostTabsEl = h('div', {
+    class: 'c-handoff-host-tabs',
+    role: 'group',
+    'aria-label': '按 AI 工具筛选',
+    dataset: { handoffHostTabs: '' },
+  });
+  const projectFilterGroup = h('div', { class: 'c-handoff-filter-group' }, [
+    h('span', { class: 'c-handoff-filter-label', text: '项目' }),
+    projectSelect,
+  ]);
+  const hostFilterGroup = h('div', { class: 'c-handoff-filter-group' }, [
+    h('span', { class: 'c-handoff-filter-label', text: 'AI 工具' }),
+    hostTabsEl,
+  ]);
+  const toolbar = h('div', { class: 'c-handoff-toolbar', dataset: { handoffToolbar: '' }, hidden: true }, [
+    projectFilterGroup,
+    hostFilterGroup,
+  ]);
+  page.append(head, toolbar, content); root.replaceChildren(page);
   let batches = []; let selected = null; let details = null; let batchInstruction = ''; let runs = []; let hostDiscovery = null; let host = 'codex'; let busy = false;
   let refreshSerial = 0;
   let pollTimer = null;
   let viewState = null;
   const setMessage = (text, error = false) => { message.textContent = text; message.className = `c-handoff-message${error ? ' c-error' : ''}`; };
   const message = h('p', { class: 'c-handoff-message', role: 'status' });
-  const workspaceId = currentWorkspace();
+  let workspaceId = currentWorkspace();
+  let availableProjects = [];
+  const isGlobalCapable = typeof window.stonemarkDesktop?.listGlobalHandoffs === 'function';
+  let selectedProjectFilter = typeof params?.workspaceId === 'string' ? params.workspaceId.trim() : '';
+  let selectedHostFilter = typeof params?.host === 'string' ? params.host.trim() : '';
+
+  const normalizeHostId = (value) => (value === 'claude' ? 'claude-code' : String(value || ''));
+
+  function filteredBatches() {
+    return batches.filter((item) => {
+      if (selectedProjectFilter && item.workspaceId && item.workspaceId !== selectedProjectFilter) return false;
+      if (selectedHostFilter && normalizeHostId(item.host) !== normalizeHostId(selectedHostFilter)) return false;
+      return true;
+    });
+  }
+
+  function batchesInCurrentProjectScope() {
+    if (!selectedProjectFilter) return batches;
+    return batches.filter((item) => !item.workspaceId || item.workspaceId === selectedProjectFilter);
+  }
+
+  function syncToolbar() {
+    const hasGlobalProjects = isGlobalCapable && availableProjects.length > 0;
+    toolbar.hidden = !hasGlobalProjects && batches.length === 0;
+    if (toolbar.hidden) return;
+    projectFilterGroup.hidden = !hasGlobalProjects;
+    if (hasGlobalProjects) {
+      const validIds = new Set(availableProjects.map((p) => p.workspaceId));
+      if (selectedProjectFilter && !validIds.has(selectedProjectFilter)) selectedProjectFilter = '';
+      projectSelect.replaceChildren(
+        h('option', { value: '', text: `全部项目（${availableProjects.length}）`, selected: !selectedProjectFilter }),
+        ...availableProjects.map((proj) => h('option', {
+          value: proj.workspaceId,
+          text: proj.projectName || proj.name || proj.workspaceId,
+          selected: proj.workspaceId === selectedProjectFilter,
+        })),
+      );
+      projectSelect.value = selectedProjectFilter;
+    }
+    const scoped = batchesInCurrentProjectScope();
+    const hostCounts = new Map();
+    for (const item of scoped) {
+      const key = normalizeHostId(item.host);
+      if (!key) continue;
+      hostCounts.set(key, (hostCounts.get(key) || 0) + 1);
+    }
+    const orderedHosts = [...new Set([...HOST_FILTER_ORDER, ...hostCounts.keys()])];
+    const makeHostTab = (hostId, label, totalCount) => h('button', {
+      type: 'button',
+      class: 'c-handoff-host-tab',
+      'aria-pressed': String(selectedHostFilter === hostId),
+      dataset: { handoffHostTab: hostId || 'all' },
+      onclick: () => {
+        if (selectedHostFilter === hostId) return;
+        selectedHostFilter = hostId;
+        void syncSelectionToFilter();
+      },
+    }, [
+      h('span', { text: label }),
+      h('span', { class: 'c-tab-count', text: String(totalCount) }),
+    ]);
+    hostTabsEl.replaceChildren(
+      makeHostTab('', '全部工具', scoped.length),
+      ...orderedHosts.map((hostId) => makeHostTab(hostId, hostNames[hostId] || hostId, hostCounts.get(hostId) || 0)),
+    );
+  }
+
+  async function ensureWorkspaceActive(targetWorkspaceId) {
+    if (!targetWorkspaceId) return;
+    const active = currentWorkspace();
+    if (active === targetWorkspaceId) {
+      workspaceId = active;
+      return;
+    }
+    if (typeof window.stonemarkDesktop?.openRegistered === 'function') {
+      await window.stonemarkDesktop.openRegistered(targetWorkspaceId);
+      workspaceId = currentWorkspace() || targetWorkspaceId;
+    } else {
+      workspaceId = targetWorkspaceId;
+    }
+  }
+
+  async function syncSelectionToFilter() {
+    syncToolbar();
+    const visible = filteredBatches();
+    if (!visible.length) {
+      selected = null;
+      details = null;
+      runs = [];
+      batchInstruction = '';
+      render();
+      return;
+    }
+    const stillVisible = selected && visible.some((item) => item.batchId === selected.batchId);
+    const nextTarget = stillVisible ? selected : visible[0];
+    if (nextTarget) await selectBatch(nextTarget.batchId);
+    else render();
+  }
+
+  projectSelect.addEventListener('change', () => {
+    selectedProjectFilter = projectSelect.value || '';
+    void syncSelectionToFilter();
+  });
+
+  async function ensureWorkspaceForHandoff() {
+    if (workspaceId) return true;
+    const listFn = window.stonemarkDesktop?.listProjects;
+    if (typeof listFn !== 'function') return false;
+    try {
+      const result = await listFn();
+      if (!ctx.isCurrent?.()) return false;
+      const items = Array.isArray(result) ? result : (Array.isArray(result?.items) ? result.items : []);
+      availableProjects = items.filter((proj) => proj?.workspaceId && proj.lifecycle !== 'deleted' && proj.lifecycle !== 'archived');
+      if (availableProjects.length === 1 && typeof window.stonemarkDesktop?.openRegistered === 'function') {
+        const only = availableProjects[0];
+        await window.stonemarkDesktop.openRegistered(only.workspaceId);
+        if (!ctx.isCurrent?.()) return false;
+        workspaceId = currentWorkspace() || only.workspaceId;
+        return Boolean(workspaceId);
+      }
+    } catch { /* 回退到空态引导 */ }
+    return false;
+  }
 
   async function fetchBatchesList() {
+    if (isGlobalCapable) {
+      const result = await window.stonemarkDesktop.listGlobalHandoffs();
+      if (Array.isArray(result?.projects)) availableProjects = result.projects;
+      return Array.isArray(result?.items) ? result.items : [];
+    }
     if (!workspaceId || !window.stonemarkDesktop?.listFeedbackBatches) return [];
     let offset = 0; const all = [];
     do {
@@ -142,15 +323,27 @@ export async function mountHandoff(root, params = {}, ctx = {}) {
   }
 
   async function load() {
-    if (!workspaceId || !window.stonemarkDesktop?.listFeedbackBatches) { render(); return; }
+    if (!isGlobalCapable && !workspaceId) await ensureWorkspaceForHandoff();
+    if (!isGlobalCapable && (!workspaceId || !window.stonemarkDesktop?.listFeedbackBatches)) { syncToolbar(); render(); return; }
     try {
       batches = await fetchBatchesList();
       if (!ctx.isCurrent?.()) return;
-      if (params?.batchId) selected = batches.find((item) => item.batchId === params.batchId) || null;
-      selected = selected || batches[0] || null;
+      if (params?.batchId) {
+        const matched = batches.find((item) => item.batchId === params.batchId) || null;
+        if (matched) {
+          selected = matched;
+          if (!selectedProjectFilter && matched.workspaceId && params?.workspaceId) {
+            selectedProjectFilter = matched.workspaceId;
+          }
+        }
+      }
+      syncToolbar();
+      const visible = filteredBatches();
+      if (selected && !visible.some((item) => item.batchId === selected.batchId)) selected = null;
+      selected = selected || visible[0] || null;
       if (selected) await selectBatch(selected.batchId);
       else render();
-    } catch { setMessage('交接记录暂时无法读取，请确认项目服务可用后重试。', true); render(); }
+    } catch { syncToolbar(); setMessage('交接记录暂时无法读取，请确认项目服务可用后重试。', true); render(); }
   }
 
   async function selectBatch(batchId, { silent = false } = {}) {
@@ -158,6 +351,15 @@ export async function mountHandoff(root, params = {}, ctx = {}) {
     const batchChanged = selected?.batchId !== batchId;
     selected = batches.find((item) => item.batchId === batchId) || { batchId };
     if (!silent || batchChanged) { batchInstruction = ''; hostDiscovery = null; }
+    if (selected?.workspaceId) {
+      try {
+        await ensureWorkspaceActive(selected.workspaceId);
+        if (serial !== refreshSerial || !ctx.isCurrent?.()) return;
+      } catch {
+        if (serial !== refreshSerial || !ctx.isCurrent?.()) return;
+        if (!silent) setMessage('切换到批次所属项目失败，请检查项目目录是否可用。', true);
+      }
+    }
     try {
       const nextDetails = await window.stonemarkDesktop.getFeedbackBatch(batchId);
       if (serial !== refreshSerial || !ctx.isCurrent?.()) return;
@@ -215,18 +417,104 @@ export async function mountHandoff(root, params = {}, ctx = {}) {
     else if (window.stonemarkHandoff?.open) void window.stonemarkHandoff.open();
     else toast('当前版本暂未连接 AI 对话。');
   }
-  async function startHost() {
+  function findLatestResumableRun(batchId, targetHost) {
+    if (!batchId || !targetHost) return null;
+    const candidates = runs.filter((run) => (
+      run
+      && run.runId
+      && run.batchId === batchId
+      && run.host === targetHost
+      && ['succeeded', 'failed', 'stopped'].includes(run.status)
+      && typeof run.sessionId === 'string'
+      && run.sessionId.trim().length > 0
+    ));
+    if (!candidates.length) return null;
+    const stampOf = (run) => {
+      const raw = run.finishedAt || run.completedAt || run.updatedAt || run.startedAt || run.createdAt;
+      const ts = raw ? new Date(raw).getTime() : NaN;
+      return Number.isFinite(ts) ? ts : null;
+    };
+    let best = candidates[0];
+    let bestTs = stampOf(best);
+    for (let i = 1; i < candidates.length; i += 1) {
+      const cur = candidates[i];
+      const curTs = stampOf(cur);
+      if (curTs !== null && (bestTs === null || curTs > bestTs)) {
+        best = cur;
+        bestTs = curTs;
+      }
+    }
+    return best;
+  }
+
+  async function syncPreconfiguredHostBeforeStart(targetHost) {
+    if (!targetHost) return;
+    if (
+      typeof window.stonemarkDesktop?.getAIHostConfiguration !== 'function'
+      || typeof window.stonemarkDesktop?.saveAIHostConfiguration !== 'function'
+    ) {
+      return;
+    }
+    const normalizedPreconfig = readPreconfiguredHost(targetHost);
+    if (!normalizedPreconfig) return;
+    try {
+      const info = await window.stonemarkDesktop.getAIHostConfiguration(targetHost);
+      const cfg = info?.configuration || {};
+      const isEmptyWorkspaceCfg = !cfg.command
+        && !(Array.isArray(cfg.args) && cfg.args.length)
+        && !cfg.provider
+        && !cfg.model;
+      if (!isEmptyWorkspaceCfg) return;
+      await window.stonemarkDesktop.saveAIHostConfiguration({
+        configuration: normalizedPreconfig,
+        expectedVersion: cfg.version ?? null,
+      });
+    } catch {
+      // 预配兜底同步失败不阻塞原本启动流程
+    }
+  }
+
+  async function startHost(previousRunId = null) {
     if (!selected?.batchId || busy) return;
     const fn = apiMethod(['startAIHostRun', 'startAIHost']); if (!fn) return openAI();
+    const normalizedPreviousRunId = typeof previousRunId === 'string' && previousRunId.trim()
+      ? previousRunId.trim()
+      : null;
+    const targetHost = details?.host || selected?.host || host;
     busy = true; render();
     try {
+      await syncPreconfiguredHostBeforeStart(targetHost);
       const requestId = globalThis.crypto?.randomUUID?.() || `handoff-${Date.now()}`;
-      await window.stonemarkDesktop[fn]({ batchId: selected.batchId, requestId, previousRunId: null });
-      setMessage('已发起 AI 宿主启动，正在连接并领取批次…');
+      await window.stonemarkDesktop[fn]({
+        batchId: selected.batchId,
+        requestId,
+        previousRunId: normalizedPreviousRunId,
+      });
+      setMessage(normalizedPreviousRunId
+        ? '已发起续接上次 AI 会话，正在连接并领取批次…'
+        : '已发起 AI 宿主启动，正在连接并领取批次…');
       await selectBatch(selected.batchId, { silent: true });
     } catch (error) {
       const detail = cleanIpcError(error);
       setMessage(detail ? `AI 宿主未能启动：${detail}` : 'AI 宿主未能启动。请检查宿主配置后重试。', true);
+    } finally {
+      busy = false;
+      if (ctx.isCurrent?.()) render();
+    }
+  }
+  async function confirmUnknownExit(run) {
+    if (!run?.runId || busy) return;
+    const fn = apiMethod(['confirmUnknownAIHostRunExit']);
+    if (!fn) return;
+    busy = true; render();
+    try {
+      await window.stonemarkDesktop[fn](run.runId);
+      setMessage('已确认外部 AI 宿主已结束，现在可重新启动或续接会话。');
+      batches = await fetchBatchesList().catch(() => batches);
+      await selectBatch(selected.batchId, { silent: true });
+    } catch (error) {
+      const detail = cleanIpcError(error);
+      setMessage(detail ? `确认外部宿主结束失败：${detail}` : '确认外部宿主结束失败，请重试。', true);
     } finally {
       busy = false;
       if (ctx.isCurrent?.()) render();
@@ -240,8 +528,27 @@ export async function mountHandoff(root, params = {}, ctx = {}) {
   async function continueBatch() {
     if (!selected?.batchId || busy) return;
     const fn = apiMethod(['resumeFeedbackBatch']); if (!fn) return;
-    try { await window.stonemarkDesktop[fn](selected.batchId); setMessage('已准备继续剩余问题。'); await selectBatch(selected.batchId, { silent: true }); }
-    catch (error) { const detail = cleanIpcError(error); setMessage(detail ? `剩余问题暂时无法继续：${detail}` : '剩余问题暂时无法继续，请稍后重试。', true); }
+    busy = true; render();
+    try {
+      await window.stonemarkDesktop[fn](selected.batchId);
+      batches = await fetchBatchesList().catch(() => batches);
+      await selectBatch(selected.batchId, { silent: true });
+      const hasActiveRun = runs.some((run) => ['starting', 'running', 'waitingApproval', 'stopping'].includes(run?.status));
+      if (!hasActiveRun) {
+        const resumable = findLatestResumableRun(selected.batchId, details?.host || selected?.host || host);
+        setMessage(resumable
+          ? '已准备继续剩余问题，可点击「启动 AI 宿主」或「续接上次会话」继续处理。'
+          : '已准备继续剩余问题，可点击「启动 AI 宿主」继续处理。');
+      } else {
+        setMessage('已准备继续剩余问题。');
+      }
+    } catch (error) {
+      const detail = cleanIpcError(error);
+      setMessage(detail ? `剩余问题暂时无法继续：${detail}` : '剩余问题暂时无法继续，请稍后重试。', true);
+    } finally {
+      busy = false;
+      if (ctx.isCurrent?.()) render();
+    }
   }
   async function copyInstruction() {
     if (!selected?.batchId || !window.stonemarkDesktop?.copyHandoff) return;
@@ -273,7 +580,10 @@ export async function mountHandoff(root, params = {}, ctx = {}) {
     }
     if (latestRun && ['failed', 'stopped', 'unknown'].includes(latestRun.status)) {
       const title = `${runStatusLabels[latestRun.status] || '宿主任务异常'}（${hostLabel}）`;
-      const text = latestRun.message || '宿主未能完成本次批次处理。请检查「配置 AI 接入」中的可执行文件路径，或点击「复制交接指令」在当前 AI 对话中继续。';
+      const defaultHint = latestRun.status === 'unknown' && !latestRun.owned
+        ? '检测到未由当前窗口托管的宿主运行记录。如确认外部宿主进程已结束，请点击「确认外部宿主已结束」解除当前状态。'
+        : '宿主未能完成本次批次处理。请检查「配置 AI 接入」中的可执行文件路径，或点击「复制交接指令」在当前 AI 对话中继续。';
+      const text = latestRun.message || defaultHint;
       return {
         key: `error|${title}|${text}`,
         node: h('div', { class: 'c-handoff-run-banner c-run-error', role: 'alert' }, [
@@ -322,30 +632,37 @@ export async function mountHandoff(root, params = {}, ctx = {}) {
   }
 
   function renderBatchListInto(vs, summary) {
-    const nextListKey = batches.map((b) => b.batchId).join('|');
+    const visibleBatches = filteredBatches();
+    const nextListKey = visibleBatches.map((b) => `${b.workspaceId || ''}:${b.batchId}`).join('|');
     if (vs.listKey !== nextListKey) {
       vs.listEl.replaceChildren();
       vs.listRows.clear();
       vs.listKey = nextListKey;
-      batches.forEach((batch) => {
+      visibleBatches.forEach((batch) => {
         const isSelected = selected?.batchId === batch.batchId;
         const [label, tone] = labelState(batchState(isSelected ? summary : batch, isSelected ? runs : []));
         const count = batch.count || batch.items?.length;
+        const projEl = batch.projectName
+          ? h('span', { class: 'c-project-tag c-handoff-item-project', title: batch.projectName }, [
+            h('span', { class: 'c-project-tag-dot', 'aria-hidden': 'true' }),
+            h('span', { text: batch.projectName }),
+          ])
+          : null;
         const titleEl = h('strong', { text: `${hostNames[batch.host] || batch.host || 'AI'} · ${count || '若干'}条问题` });
         const timeEl = h('span', { class: 'c-muted', text: batch.createdAt ? new Date(batch.createdAt).toLocaleString('zh-CN') : '最近一次交接' });
         const statusSlot = h('span', { class: 'c-handoff-item-status' }, status(label, tone));
         const row = h('button', {
           type: 'button',
           class: `c-handoff-item${isSelected ? ' c-on' : ''}`,
-          dataset: { batchItem: batch.batchId },
+          dataset: { batchItem: batch.batchId, ...(batch.workspaceId ? { batchWorkspace: batch.workspaceId } : {}) },
           onClick: () => void selectBatch(batch.batchId),
-        }, [titleEl, timeEl, statusSlot]);
+        }, [projEl, titleEl, timeEl, statusSlot].filter(Boolean));
         vs.listRows.set(batch.batchId, { row, titleEl, statusSlot, statusKey: `${label}|${tone}` });
         vs.listEl.append(row);
       });
       return;
     }
-    batches.forEach((batch) => {
+    visibleBatches.forEach((batch) => {
       const entry = vs.listRows.get(batch.batchId);
       if (!entry) return;
       const isSelected = selected?.batchId === batch.batchId;
@@ -391,23 +708,58 @@ export async function mountHandoff(root, params = {}, ctx = {}) {
   function renderActionsInto(vs, state, activeRun, latestRun) {
     const canStart = !activeRun && !['running', 'processing', 'inProgress', 'done', 'finished'].includes(state);
     const startLabel = latestRun?.status === 'failed' ? '重新启动 AI 宿主' : '启动 AI 宿主';
+    const currentBatchId = selected?.batchId || details?.batchId || null;
+    const currentHost = details?.host || selected?.host || host;
+    const resumableRun = canStart ? findLatestResumableRun(currentBatchId, currentHost) : null;
+    const unknownRun = runs.find((run) => run?.status === 'unknown' && !run.owned) || null;
+    const canConfirmUnknownExit = Boolean(unknownRun && typeof window.stonemarkDesktop?.confirmUnknownAIHostRunExit === 'function');
     const canStop = Boolean(activeRun?.owned && window.stonemarkDesktop?.stopAIHostRun);
     const canContinue = state === 'interrupted';
-    const nextKey = `${canStart ? startLabel : ''}|${busy ? 1 : 0}|${canStop ? activeRun.runId : ''}|${canContinue ? 1 : 0}`;
+    const nextKey = [
+      canStart ? startLabel : '',
+      resumableRun ? resumableRun.runId : '',
+      canConfirmUnknownExit ? unknownRun.runId : '',
+      busy ? 1 : 0,
+      canStop ? activeRun.runId : '',
+      canContinue ? 1 : 0,
+    ].join('|');
     if (vs.actionsKey === nextKey) return;
     vs.actionsKey = nextKey;
     const buttons = [
       button([iconEl('copy'), h('span', { text: '复制交接指令' })], { tone: 'primary', title: '复制交接指令到剪贴板', onClick: copyInstruction }),
       button([iconEl('settings'), h('span', { text: '配置 AI 接入' })], { title: '配置 AI 宿主与 MCP 接入', onClick: () => navigate('/settings?tab=ai') }),
     ];
-    if (canStart) buttons.push(button([iconEl('play'), h('span', { text: startLabel })], { title: startLabel, onClick: startHost, disabled: busy }));
+    if (canStart) {
+      buttons.push(button([iconEl('play'), h('span', { text: startLabel })], {
+        title: startLabel,
+        dataset: { handoffStartHost: '' },
+        onClick: () => void startHost(null),
+        disabled: busy,
+      }));
+    }
+    if (resumableRun) {
+      buttons.push(button([iconEl('history'), h('span', { text: '续接上次会话' })], {
+        title: '基于上次会话上下文续接处理当前批次',
+        dataset: { handoffResumeSession: resumableRun.runId },
+        onClick: () => void startHost(resumableRun.runId),
+        disabled: busy,
+      }));
+    }
+    if (canConfirmUnknownExit) {
+      buttons.push(button([iconEl('check'), h('span', { text: '确认外部宿主已结束' })], {
+        title: '确认外部宿主进程已退出并解除等待确认状态',
+        dataset: { handoffConfirmExit: unknownRun.runId },
+        onClick: () => void confirmUnknownExit(unknownRun),
+        disabled: busy,
+      }));
+    }
     if (canStop) {
       buttons.push(button([iconEl('stop'), h('span', { text: '停止任务' })], { title: '停止当前 AI 宿主任务', onClick: async () => {
         try { await window.stonemarkDesktop.stopAIHostRun(activeRun.runId); setMessage('已请求停止 AI 宿主任务。'); }
         catch (error) { const detail = cleanIpcError(error); setMessage(detail ? `停止任务失败：${detail}` : '停止任务失败，请重试。', true); }
       } }));
     }
-    if (canContinue) buttons.push(button([iconEl('play'), h('span', { text: '继续剩余问题' })], { title: '继续处理剩余未完成问题', onClick: continueBatch }));
+    if (canContinue) buttons.push(button([iconEl('play'), h('span', { text: '继续剩余问题' })], { title: '继续处理剩余未完成问题', dataset: { handoffContinueBatch: '' }, onClick: continueBatch, disabled: busy }));
     buttons.push(h('button', {
       type: 'button',
       class: 'c-iconbtn c-handoff-refresh-btn',
@@ -607,6 +959,9 @@ export async function mountHandoff(root, params = {}, ctx = {}) {
     const items = summary?.items || [];
     const nextHeading = `${hostNames[summary?.host] || summary?.host || 'AI'} 交接`;
     if (vs.detailTitleEl.textContent !== nextHeading) vs.detailTitleEl.textContent = nextHeading;
+    const projectLabel = selected?.projectName || availableProjects.find((p) => p.workspaceId === (selected?.workspaceId || workspaceId))?.projectName || '';
+    const nextSubtitle = projectLabel ? `${projectLabel} · 本机交接会话` : '本机交接会话';
+    if (vs.detailSubtitleEl && vs.detailSubtitleEl.textContent !== nextSubtitle) vs.detailSubtitleEl.textContent = nextSubtitle;
     renderBatchListInto(vs, summary);
     renderDetailStatusInto(vs, state, stateText, stateTone);
     renderProgressInto(vs, items, summary, state);
@@ -619,14 +974,34 @@ export async function mountHandoff(root, params = {}, ctx = {}) {
   }
 
   function render() {
-    if (!workspaceId) {
+    syncToolbar();
+    if (!isGlobalCapable && !workspaceId) {
       viewState = null;
+      const projectButtons = availableProjects.slice(0, 4).map((proj) => button(proj.projectName || proj.name || proj.workspaceId, {
+        onClick: async () => {
+          if (typeof window.stonemarkDesktop?.openRegistered !== 'function') {
+            navigate('/projects');
+            return;
+          }
+          try {
+            await window.stonemarkDesktop.openRegistered(proj.workspaceId);
+            if (!ctx.isCurrent?.()) return;
+            workspaceId = currentWorkspace() || proj.workspaceId;
+            await load();
+          } catch {
+            setMessage('打开项目失败，请前往项目列表重试。', true);
+          }
+        },
+      }));
       const guide = h('div', { class: 'c-quiet-empty-stage', dataset: { quietEmptyStage: 'handoff' } }, [
         quietEmpty({
           icon: 'sparkles',
           title: '尚未选择要打开的原型项目',
-          description: '从项目列表中选择一个原型项目后，即可打包问题交给 AI 并追踪修复进度。',
+          description: availableProjects.length
+            ? '选择一个原型项目即可查看或启动 AI 协同交接任务。'
+            : '从项目列表中选择一个原型项目后，即可打包问题交给 AI 并追踪修复进度。',
           actions: [
+            ...projectButtons,
             button('返回项目列表', {
               tone: 'primary',
               dataset: { emptyGoProjects: '' },
@@ -641,10 +1016,24 @@ export async function mountHandoff(root, params = {}, ctx = {}) {
     }
     if (!batches.length) {
       viewState = null;
-      content.replaceChildren(empty('还没有交给 AI 的问题。请在工作台选择问题后再开始交接。', button('去工作台', { tone: 'primary', onClick: () => navigate('/workbench') })), message);
+      content.replaceChildren(empty('还没有交给 AI 的问题。请在问题看板或工作台选择问题后再开始交接。', button('返回问题看板', { tone: 'primary', onClick: () => navigate('/board') })), message);
       return;
     }
-    const currentBatchId = selected?.batchId || batches[0]?.batchId || null;
+    const visibleBatches = filteredBatches();
+    if (!visibleBatches.length) {
+      viewState = null;
+      content.replaceChildren(empty('当前项目或 AI 工具筛选条件下暂无交接记录。', button('重置筛选', {
+        tone: 'primary',
+        dataset: { handoffResetFilter: '' },
+        onClick: () => {
+          selectedProjectFilter = '';
+          selectedHostFilter = '';
+          void syncSelectionToFilter();
+        },
+      })), message);
+      return;
+    }
+    const currentBatchId = selected?.batchId || visibleBatches[0]?.batchId || null;
     if (viewState && viewState.batchId === currentBatchId && viewState.layoutEl.isConnected) {
       patchCurrentBatch(viewState);
       return;
@@ -653,6 +1042,7 @@ export async function mountHandoff(root, params = {}, ctx = {}) {
     const listEl = h('aside', { class: 'c-handoff-list', 'aria-label': '交接记录' });
     const mainEl = h('main', { class: 'c-handoff-detail' });
     const detailTitleEl = h('h2', { text: `${hostNames[summary?.host] || summary?.host || 'AI'} 交接` });
+    const detailSubtitleEl = h('p', { class: 'c-muted', text: '本机交接会话' });
     const detailStatusSlot = h('div', { class: 'c-handoff-status-wrap' });
     const progressLabelEl = h('span', { class: 'c-handoff-progress-label' });
     const progressPctEl = h('span', { class: 'c-handoff-progress-pct' });
@@ -673,7 +1063,7 @@ export async function mountHandoff(root, params = {}, ctx = {}) {
     const instructionWrap = h('div', { class: 'c-handoff-instruction-wrap', hidden: true });
     const overviewCard = card([
       h('div', { class: 'c-handoff-detail-head' }, [
-        h('div', {}, [detailTitleEl, h('p', { class: 'c-muted', text: '本机交接会话' })]),
+        h('div', {}, [detailTitleEl, detailSubtitleEl]),
         h('span', { class: 'c-grow' }),
         detailStatusSlot,
       ]),
@@ -705,6 +1095,7 @@ export async function mountHandoff(root, params = {}, ctx = {}) {
       listKey: '',
       listRows: new Map(),
       detailTitleEl,
+      detailSubtitleEl,
       detailStatusSlot,
       detailStatusKey: '',
       progressEl,

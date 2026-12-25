@@ -25,13 +25,13 @@ export type DshPluginBundle = {
 export function handoffServer(input: {
   execPath: string;
   appRoot: string;
-  workspaceId: string;
+  workspaceId?: string;
   pipe: string;
   dataDirectory?: string;
 }): HandoffServer {
   const env: Record<string, string> = {
     ELECTRON_RUN_AS_NODE: '1',
-    STONEMARK_WORKSPACE_ID: input.workspaceId,
+    ...(input.workspaceId ? { STONEMARK_WORKSPACE_ID: input.workspaceId } : {}),
     STONEMARK_PIPE: input.pipe,
   };
   if (input.dataDirectory) env.STONEMARK_DATA_DIR = input.dataDirectory;
@@ -85,6 +85,19 @@ export function dshPluginBundle(server: HandoffServer, version: string): DshPlug
     },
     patch,
   };
+}
+
+export function handoffSetupInstructions(host: FeedbackHost): string[] {
+  if (host === 'antigravity') {
+    return [
+      '将 JSON 配置合并到 ~/.gemini/config/mcp_config.json（或在 Antigravity 菜单 “... > MCP Servers” 中添加，也可使用 agy mcp add 管理；通过 StoneMark 点击“启动 AI 宿主”时也会自动同步该配置）。',
+      '每次处理批次前先读取项目契约和工作区上下文，再领取对应批次。',
+    ];
+  }
+  return [
+    '将配置复制到宿主提供的 MCP 设置中。',
+    '每次处理批次前先读取项目契约和工作区上下文，再领取对应批次。',
+  ];
 }
 
 export function handoffInstructions(input: {

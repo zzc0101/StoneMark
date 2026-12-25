@@ -153,7 +153,15 @@ export async function mountBoard(root, params, ctx) {
     'aria-label': '批量选择',
     'aria-pressed': 'false',
     dataset: { boardBatchToggle: '' },
-    onclick: () => { host.classList.toggle('c-batch', !host.classList.contains('c-batch')); render(); },
+    onclick: () => {
+      const next = !host.classList.contains('c-batch');
+      host.classList.toggle('c-batch', next);
+      if (!next) {
+        selected.clear();
+        closeBatchReturnPopover();
+      }
+      syncSelectionUI();
+    },
   }, [iconEl('list-checks')]);
 
   const handleCreateAnnotate = async () => {
@@ -185,8 +193,20 @@ export async function mountBoard(root, params, ctx) {
     navigate('/workbench/annotate');
   };
 
+  const handoffEntryButton = h('button', {
+    class: 'c-btn c-board-handoff-btn',
+    type: 'button',
+    'data-tooltip': '查看各项目与各 AI 工具的交接进度',
+    dataset: { boardHandoff: '' },
+    onclick: () => {
+      const targetUrl = selectedWorkspaceId
+        ? `/handoff?workspace=${encodeURIComponent(selectedWorkspaceId)}`
+        : '/handoff';
+      navigate(targetUrl);
+    },
+  }, [iconEl('sparkles'), h('span', { text: 'AI 交接' })]);
   const createButton = h('button', { class: 'c-btn c-primary c-board-create', type: 'button', 'data-tooltip': '在画布中新建问题标注', onclick: () => void handleCreateAnnotate() }, [iconEl('plus'), h('span', { text: '新建标注' })]);
-  const headActions = h('div', { class: 'c-actions' }, [refreshButton, batchButton, createButton]);
+  const headActions = h('div', { class: 'c-actions' }, [refreshButton, batchButton, handoffEntryButton, createButton]);
   head.append(headActions);
   tools.append(projectFilter, searchBox, statusFilter, ownerFilter, sortFilter, viewToggle);
   host.append(errorHost, tools);
@@ -197,6 +217,114 @@ export async function mountBoard(root, params, ctx) {
   const batchbar = h('div', { class: 'c-batchbar', hidden: true });
   const count = h('b', { text: '0' });
   const passButton = h('button', { class: 'c-btn', type: 'button', 'data-tooltip': '批量通过选中的待验收问题', onclick: () => void passSelected() }, [iconEl('check'), h('span', { text: '批量通过' })]);
+  const batchCompareButton = h('button', {
+    class: 'c-btn',
+    type: 'button',
+    hidden: true,
+    'data-tooltip': '打开所选待验收问题的卷帘对比',
+    dataset: { batchCompare: '' },
+    onclick: () => openSelectedCompare(),
+  }, [iconEl('compare'), h('span', { text: '对比验收' })]);
+
+  const batchReturnPhrases = ['样式未生效', '间距偏差', '交互异常', '文案不符'];
+  const batchReturnInput = h('textarea', {
+    class: 'c-input c-return-input',
+    rows: 2,
+    placeholder: '请填写退回原因，或点选上方快捷短语…',
+    'aria-label': '批量退回原因',
+    dataset: { batchReturnInput: '' },
+  });
+  const batchReturnPopover = h('div', {
+    class: 'c-return-popover c-batch-return-popover',
+    role: 'dialog',
+    'aria-label': '批量退回修改原因',
+    hidden: true,
+  });
+  const closeBatchReturnPopover = () => {
+    if (batchReturnPopover.hidden) return;
+    batchReturnPopover.hidden = true;
+    batchReturnButton.setAttribute('aria-expanded', 'false');
+  };
+  const openBatchReturnPopover = () => {
+    batchReturnPopover.hidden = false;
+    batchReturnButton.setAttribute('aria-expanded', 'true');
+    batchReturnInput.focus?.();
+  };
+  const batchReturnChips = h('div', { class: 'c-return-chips' }, batchReturnPhrases.map((phrase) => h('button', {
+    class: 'c-return-chip',
+    type: 'button',
+    text: phrase,
+    dataset: { batchReturnPhrase: phrase },
+    onclick: () => {
+      const current = batchReturnInput.value.trim();
+      if (!current) batchReturnInput.value = phrase;
+      else if (!current.includes(phrase)) batchReturnInput.value = `${current}；${phrase}`;
+      batchReturnInput.focus?.();
+    },
+  })));
+  const batchReturnConfirmBtn = h('button', {
+    class: 'c-btn c-sm c-danger',
+    type: 'button',
+    text: '确认退回',
+    dataset: { batchReturnConfirm: '' },
+    onclick: () => void returnSelected(),
+  });
+  batchReturnPopover.append(
+    h('div', { class: 'c-muted', text: '快捷退回原因' }),
+    batchReturnChips,
+    batchReturnInput,
+    h('div', { class: 'c-return-actions' }, [
+      h('button', { class: 'c-btn c-sm c-ghost', type: 'button', text: '取消', onclick: closeBatchReturnPopover }),
+      batchReturnConfirmBtn,
+    ]),
+  );
+  const batchReturnButton = h('button', {
+    class: 'c-btn',
+    type: 'button',
+    'aria-expanded': 'false',
+    'aria-haspopup': 'dialog',
+    'data-tooltip': '批量退回选中的待验收问题',
+    dataset: { batchReturn: '' },
+    onclick: () => {
+      if (batchReturnPopover.hidden) openBatchReturnPopover();
+      else closeBatchReturnPopover();
+    },
+  }, [iconEl('undo'), h('span', { text: '批量退回' })]);
+  const batchReturnAnchor = h('div', { class: 'c-return-anchor', hidden: true, dataset: { batchReturnAnchor: '' } }, [batchReturnButton, batchReturnPopover]);
+
+  const batchHandoffViewButton = h('button', {
+    class: 'c-btn',
+    type: 'button',
+    hidden: true,
+    'data-tooltip': '打开所选问题关联的 AI 交接进度',
+    dataset: { batchViewHandoff: '' },
+    onclick: () => openSelectedHandoff(),
+  }, [iconEl('sparkles'), h('span', { text: '查看 AI 交接' })]);
+  const batchFinishAttemptButton = h('button', {
+    class: 'c-btn',
+    type: 'button',
+    hidden: true,
+    'data-tooltip': '结束当前进行中的 AI 处理尝试以便重新继续',
+    dataset: { batchFinishAttempt: '' },
+    onclick: () => void finishSelectedAttempts(),
+  }, [iconEl('stop'), h('span', { text: '结束尝试' })]);
+  const batchDeliveryButton = h('button', {
+    class: 'c-btn',
+    type: 'button',
+    hidden: true,
+    'data-tooltip': '前往交付与导出页生成原型或评审包',
+    dataset: { batchDelivery: '' },
+    onclick: () => openSelectedDelivery(),
+  }, [iconEl('delivery'), h('span', { text: '前往交付' })]);
+  const batchCopySummaryButton = h('button', {
+    class: 'c-btn',
+    type: 'button',
+    hidden: true,
+    'data-tooltip': '复制所选问题的清单摘要到剪贴板',
+    dataset: { batchCopySummary: '' },
+    onclick: () => void copySelectedSummary(),
+  }, [iconEl('copy'), h('span', { text: '复制摘要' })]);
+
   const hostSelect = hostSelectControl({ value: selectedHost, onChange: (next) => { selectedHost = next; } });
   const handoffButton = h('button', { class: 'c-btn', type: 'button', 'data-tooltip': '打包选中问题交给 AI 处理', onclick: () => void handoffSelected() }, [iconEl('sparkles'), h('span', { text: '一起交给 AI' })]);
   const deleteDraftsButton = h('button', { class: 'c-btn c-danger-subtle', type: 'button', dataset: { batchDeleteDrafts: '' }, onclick: (event) => void deleteSelectedDrafts(event.currentTarget) }, [iconEl('trash'), h('span', { text: '删除草稿' })]);
@@ -206,12 +334,49 @@ export async function mountBoard(root, params, ctx) {
     'data-tooltip': '退出批量选择',
     'aria-label': '退出批量选择',
     dataset: { batchCancel: '' },
-    onclick: () => { selected.clear(); host.classList.remove('c-batch'); render(); },
+    onclick: () => {
+      selected.clear();
+      host.classList.remove('c-batch');
+      closeBatchReturnPopover();
+      syncSelectionUI();
+    },
   }, [iconEl('close')]);
-  batchbar.append(h('span', {}, ['已选 ', count, ' 条']), passButton, hostSelect, handoffButton, deleteDraftsButton, clearButton);
+  batchbar.append(
+    h('span', {}, ['已选 ', count, ' 条']),
+    passButton,
+    batchCompareButton,
+    batchReturnAnchor,
+    batchHandoffViewButton,
+    batchFinishAttemptButton,
+    hostSelect,
+    handoffButton,
+    deleteDraftsButton,
+    batchDeliveryButton,
+    batchCopySummaryButton,
+    clearButton,
+  );
   host.append(boardHost, listHost, pager, batchbar);
   const statusMessage = h('p', { class: 'c-error', role: 'status', hidden: true });
   host.append(statusMessage);
+
+  const onBatchDocPointerDown = (event) => {
+    if (batchReturnPopover.hidden) return;
+    if (batchReturnAnchor.contains?.(event.target) || event.target === batchReturnAnchor || event.target === batchReturnButton) return;
+    closeBatchReturnPopover();
+  };
+  const onBatchDocKeyDown = (event) => {
+    if (event.key === 'Escape' && !batchReturnPopover.hidden) {
+      event.preventDefault();
+      closeBatchReturnPopover();
+      batchReturnButton.focus?.();
+    }
+  };
+  document.addEventListener('pointerdown', onBatchDocPointerDown);
+  document.addEventListener('keydown', onBatchDocKeyDown);
+  ctx.cleanup?.(() => {
+    document.removeEventListener('pointerdown', onBatchDocPointerDown);
+    document.removeEventListener('keydown', onBatchDocKeyDown);
+  });
 
   function makeSelect(label, options, change) {
     const select = h('select', { class: 'c-input', 'aria-label': label, onchange: event => change(event.target.value) });
@@ -262,10 +427,70 @@ export async function mountBoard(root, params, ctx) {
       : String(b.draft?.createdAt || '').localeCompare(String(a.draft?.createdAt || '')));
   }
 
+  let lastRenderedPageIds = [];
+
+  function syncSelectionUI() {
+    for (const cardEl of boardHost.querySelectorAll('.c-icard[data-review-id]')) {
+      const id = cardEl.getAttribute('data-review-id');
+      const isSelected = Boolean(id && selected.has(id));
+      cardEl.classList.toggle('c-selected', isSelected);
+      const box = cardEl.querySelector('.c-pick');
+      if (box && box.checked !== isSelected) box.checked = isSelected;
+    }
+    for (const rowEl of listHost.querySelectorAll('tbody tr[data-review-id]')) {
+      const id = rowEl.getAttribute('data-review-id');
+      const isSelected = Boolean(id && selected.has(id));
+      rowEl.classList.toggle('c-selected', isSelected);
+      const box = rowEl.querySelector('.c-list-check');
+      if (box && box.checked !== isSelected) box.checked = isSelected;
+    }
+    const selectAllInput = listHost.querySelector('[data-board-select-all]');
+    if (selectAllInput) {
+      const pageCount = lastRenderedPageIds.length;
+      const pageSelectedCount = lastRenderedPageIds.filter((id) => selected.has(id)).length;
+      const allPageSelected = pageCount > 0 && pageSelectedCount === pageCount;
+      selectAllInput.checked = allPageSelected;
+      selectAllInput.disabled = pageCount === 0;
+      selectAllInput.indeterminate = pageSelectedCount > 0 && !allPageSelected;
+    }
+
+    const inBatch = host.classList.contains('c-batch');
+    batchbar.hidden = !inBatch && selected.size === 0;
+    count.textContent = String(selected.size);
+    const selectedItems = items.filter(item => selected.has(item.reviewId));
+    const selectedDrafts = selectedItems.filter(item => item.status === 'draft');
+    const selectedReady = selectedItems.filter(item => item.status === 'readyForReview');
+    const selectedAi = selectedItems.filter(item => ['unclaimed', 'processing', 'waitingRevision'].includes(item.status));
+    const selectedAiWithBatch = selectedAi.filter(item => Boolean(item.batchId));
+    const selectedActiveAttempts = selectedAi.filter(item => ['processing', 'waitingRevision'].includes(item.status) && item.batchId && item.attemptId);
+    const selectedPassed = selectedItems.filter(item => item.status === 'passed');
+
+    passButton.disabled = selectedReady.length === 0;
+    handoffButton.disabled = !selectedItems.some(item => ['draft', 'returned'].includes(item.status));
+    deleteDraftsButton.disabled = selectedDrafts.length === 0;
+    const deleteTip = selectedDrafts.length === 0 ? '仅待提交草稿可删除' : `删除选中的 ${selectedDrafts.length} 条草稿`;
+    deleteDraftsButton.setAttribute('data-tooltip', deleteTip);
+    deleteDraftsButton.removeAttribute?.('title');
+
+    batchCompareButton.hidden = selectedReady.length === 0;
+    batchReturnAnchor.hidden = selectedReady.length === 0;
+    if (selectedReady.length === 0) closeBatchReturnPopover();
+    batchHandoffViewButton.hidden = selectedAiWithBatch.length === 0;
+    batchFinishAttemptButton.hidden = selectedActiveAttempts.length === 0 || typeof api?.finishFeedbackAttempt !== 'function';
+    batchDeliveryButton.hidden = selectedPassed.length === 0;
+    batchCopySummaryButton.hidden = selectedItems.length === 0;
+
+    const batchTip = inBatch ? '结束批量选择' : '批量选择';
+    batchButton.classList.toggle('c-on', inBatch);
+    batchButton.setAttribute('aria-pressed', String(inBatch));
+    batchButton.setAttribute('aria-label', batchTip);
+    batchButton.setAttribute('data-tooltip', batchTip);
+  }
+
   function toggleSelected(item) {
     if (selected.has(item.reviewId)) selected.delete(item.reviewId);
     else selected.add(item.reviewId);
-    render();
+    syncSelectionUI();
   }
 
   function navigateWithItemWorkspace(item, targetPath) {
@@ -323,9 +548,17 @@ export async function mountBoard(root, params, ctx) {
         },
       }, [iconEl('compare'), h('span', { text: '对比验收' })])
       : null;
+    const stageSubstate = item.status === 'unclaimed'
+      ? h('span', { class: 'c-card-substate', dataset: { cardSubstate: 'unclaimed' }, text: '排队中 · 待启动' })
+      : item.status === 'processing'
+        ? h('span', { class: 'c-card-substate c-is-running', dataset: { cardSubstate: 'processing' }, text: 'AI 处理中' })
+        : item.status === 'waitingRevision'
+          ? h('span', { class: 'c-card-substate', dataset: { cardSubstate: 'waitingRevision' }, text: '等待更新' })
+          : null;
     const details = h('div', { class: 'c-card-details' }, [
       priority(priorityText, priorityLevel),
       h('span', { class: 'c-evidence-count', text: evidenceCount > 0 ? `截图 ${evidenceCount}` : '暂无截图' }),
+      stageSubstate,
       quickCompare,
       h('span', { class: 'c-owner-avatar', title: `负责人：${ownerLabel}`, text: ownerLabel === 'AI' ? 'AI' : '本' }),
     ]);
@@ -354,9 +587,35 @@ export async function mountBoard(root, params, ctx) {
       ? ['选择', '问题', '所属项目', '页面', '优先级', '截图', '状态', '负责人', '更新时间']
       : ['选择', '问题', '页面', '优先级', '截图', '状态', '负责人', '更新时间'];
     const table = h('table', { class: 'c-table' });
-    table.append(h('thead', {}, h('tr', {}, cols.map(label => h('th', { scope: 'col', text: label })))));
-    const body = h('tbody');
     const pageItems = filtered.slice(page * 20, page * 20 + 20);
+    lastRenderedPageIds = pageItems.map((item) => item.reviewId);
+    const pageSelectedCount = pageItems.filter((item) => selected.has(item.reviewId)).length;
+    const allPageSelected = pageItems.length > 0 && pageSelectedCount === pageItems.length;
+    const selectAllInput = h('input', {
+      type: 'checkbox',
+      class: 'c-list-check-all',
+      checked: allPageSelected,
+      disabled: pageItems.length === 0,
+      'aria-label': '全选当前页问题',
+      dataset: { boardSelectAll: '' },
+      onchange: () => {
+        const currentlyAllSelected = pageItems.length > 0 && pageItems.every((item) => selected.has(item.reviewId));
+        if (currentlyAllSelected) {
+          for (const item of pageItems) selected.delete(item.reviewId);
+        } else {
+          for (const item of pageItems) selected.add(item.reviewId);
+        }
+        syncSelectionUI();
+      },
+    });
+    selectAllInput.indeterminate = pageSelectedCount > 0 && !allPageSelected;
+    const headerCells = cols.map((label, index) => {
+      if (index === 0) return h('th', { scope: 'col', class: 'c-col-select' }, selectAllInput);
+      const colClass = showProjectCol && index === 2 ? 'c-col-project' : undefined;
+      return h('th', { scope: 'col', ...(colClass ? { class: colClass } : {}), text: label });
+    });
+    table.append(h('thead', {}, h('tr', {}, headerCells)));
+    const body = h('tbody');
     if (!pageItems.length) {
       const emptyRow = h('tr', { class: 'c-list-empty-row' }, h('td', { colSpan: String(cols.length), class: 'c-list-empty-cell' }, quietEmpty({
         icon: 'board',
@@ -369,9 +628,12 @@ export async function mountBoard(root, params, ctx) {
       body.append(emptyRow);
     }
     for (const item of pageItems) {
-      const row = h('tr', { class: selected.has(item.reviewId) ? 'c-selected' : '' });
-      const selectCell = h('td');
-      selectCell.append(h('input', { type: 'checkbox', checked: selected.has(item.reviewId), 'aria-label': `选择问题：${item.draft.fields.expected}`, onchange: () => toggleSelected(item) }));
+      const row = h('tr', {
+        class: selected.has(item.reviewId) ? 'c-selected' : '',
+        dataset: { reviewId: item.reviewId },
+      });
+      const selectCell = h('td', { class: 'c-col-select' });
+      selectCell.append(h('input', { type: 'checkbox', class: 'c-list-check', checked: selected.has(item.reviewId), 'aria-label': `选择问题：${item.draft.fields.expected}`, onchange: () => toggleSelected(item) }));
       const titleCell = h('td');
       titleCell.append(h('button', { class: 'c-link', type: 'button', text: item.draft.fields.expected, onclick: () => host.classList.contains('c-batch') ? toggleSelected(item) : void openDrawer(item) }));
       const [priorityText, priorityLevel] = itemPriority(item);
@@ -381,9 +643,11 @@ export async function mountBoard(root, params, ctx) {
       const evidenceCount = itemEvidenceCount(item);
       const cells = [selectCell, titleCell];
       if (showProjectCol) {
-        const projCell = h('td');
+        const projCell = h('td', { class: 'c-col-project' });
         const pName = itemProjectName(item) || '—';
-        projCell.append(h('span', { class: 'c-project-tag', text: pName }));
+        projCell.append(h('span', { class: 'c-project-tag c-list-project-tag', title: pName }, [
+          h('span', { class: 'c-project-tag-label', text: pName }),
+        ]));
         cells.push(projCell);
       }
       cells.push(
@@ -402,6 +666,8 @@ export async function mountBoard(root, params, ctx) {
   }
 
   function render() {
+    const scrollHost = root.closest?.('.c-view') || root.parentElement || null;
+    const prevScrollTop = typeof scrollHost?.scrollTop === 'number' ? scrollHost.scrollTop : null;
     syncProjectFilterOptions();
     if (!loading && loadError && !items.length && !projects.length) {
       errorHost.hidden = false;
@@ -424,32 +690,24 @@ export async function mountBoard(root, params, ctx) {
     boardHost.hidden = view !== 'board';
     listHost.hidden = view !== 'list';
     if (loading && !items.length) {
+      lastRenderedPageIds = [];
       if (view === 'board') renderSkeleton();
       else renderListSkeleton();
     }
-    else if (view === 'board') renderBoard(filtered);
+    else if (view === 'board') {
+      lastRenderedPageIds = [];
+      renderBoard(filtered);
+    }
     else renderList(filtered);
     pager.hidden = view !== 'list';
     pager.replaceChildren(h('span', { text: `第 ${page + 1} / ${totalPages} 页 · 共 ${filtered.length} 条` }));
     const previous = h('button', { class: 'c-btn c-sm', type: 'button', disabled: page === 0, onclick: () => { page -= 1; render(); } }, [iconEl('chevron-left'), h('span', { text: '上一页' })]);
     const next = h('button', { class: 'c-btn c-sm', type: 'button', disabled: page + 1 >= totalPages, onclick: () => { page += 1; render(); } }, [h('span', { text: '下一页' }), iconEl('chevron-right')]);
     pager.append(previous, next);
-    batchbar.hidden = !host.classList.contains('c-batch');
-    count.textContent = String(selected.size);
-    const selectedItems = items.filter(item => selected.has(item.reviewId));
-    const selectedDrafts = selectedItems.filter(item => item.status === 'draft');
-    passButton.disabled = !selectedItems.some(item => item.status === 'readyForReview');
-    handoffButton.disabled = !selectedItems.some(item => ['draft', 'returned'].includes(item.status));
-    deleteDraftsButton.disabled = selectedDrafts.length === 0;
-    const deleteTip = selectedDrafts.length === 0 ? '仅待提交草稿可删除' : `删除选中的 ${selectedDrafts.length} 条草稿`;
-    deleteDraftsButton.setAttribute('data-tooltip', deleteTip);
-    deleteDraftsButton.removeAttribute?.('title');
-    const inBatch = host.classList.contains('c-batch');
-    const batchTip = inBatch ? '结束批量选择' : '批量选择';
-    batchButton.classList.toggle('c-on', inBatch);
-    batchButton.setAttribute('aria-pressed', String(inBatch));
-    batchButton.setAttribute('aria-label', batchTip);
-    batchButton.setAttribute('data-tooltip', batchTip);
+    syncSelectionUI();
+    if (scrollHost && prevScrollTop !== null && prevScrollTop > 0) {
+      scrollHost.scrollTop = prevScrollTop;
+    }
   }
 
   function renderSkeleton() {
@@ -555,6 +813,114 @@ export async function mountBoard(root, params, ctx) {
     } catch {
       showMessage('批量验收未能全部完成，请刷新状态后重试。');
       passButton.disabled = false;
+    }
+  }
+
+  function openSelectedCompare() {
+    const target = items.find(item => selected.has(item.reviewId) && item.status === 'readyForReview');
+    if (!target) return;
+    const compareUrl = `/issues/${encodeURIComponent(target.reviewId)}/compare${target.batchId ? `?batch=${encodeURIComponent(target.batchId)}` : ''}`;
+    navigateWithItemWorkspace(target, compareUrl);
+  }
+
+  async function returnSelected() {
+    const targets = items.filter(item => selected.has(item.reviewId) && item.status === 'readyForReview' && item.reviewRevisionId);
+    if (!targets.length) return;
+    const reason = batchReturnInput.value.trim();
+    if (!reason) {
+      toast('请先填写或点选退回原因。', { tone: 'error' });
+      batchReturnInput.focus?.();
+      return;
+    }
+    batchReturnConfirmBtn.disabled = true;
+    try {
+      for (const item of targets) {
+        await ensureWorkspaceActive(item.workspaceId);
+        await api.decideFeedbackIssue(item.reviewId, item.reviewRevisionId, 'return', reason, item.batchId);
+      }
+      for (const item of targets) selected.delete(item.reviewId);
+      batchReturnInput.value = '';
+      closeBatchReturnPopover();
+      await readAll();
+      window.dispatchEvent(new Event('stonemark:issues-updated'));
+      await window.stonemarkReview?.refresh?.();
+      toast(`已退回 ${targets.length} 条待验收问题`);
+    } catch {
+      showMessage('批量退回未能全部完成，请刷新状态后重试。');
+      toast('批量退回失败，请重试。', { tone: 'error' });
+    } finally {
+      batchReturnConfirmBtn.disabled = false;
+    }
+  }
+
+  function openSelectedHandoff() {
+    const target = items.find(item => selected.has(item.reviewId) && ['unclaimed', 'processing', 'waitingRevision'].includes(item.status) && item.batchId);
+    if (!target) return;
+    const queryParams = new URLSearchParams({ batchId: target.batchId });
+    if (target.workspaceId) queryParams.set('workspace', target.workspaceId);
+    navigateWithItemWorkspace(target, `/handoff?${queryParams.toString()}`);
+  }
+
+  async function finishSelectedAttempts() {
+    const targets = items.filter(item => selected.has(item.reviewId) && ['processing', 'waitingRevision'].includes(item.status) && item.batchId && item.attemptId);
+    if (!targets.length || typeof api?.finishFeedbackAttempt !== 'function') return;
+    const uniqueAttempts = new Map();
+    for (const item of targets) {
+      const key = `${item.workspaceId || ''}|${item.batchId}|${item.attemptId}`;
+      if (!uniqueAttempts.has(key)) uniqueAttempts.set(key, item);
+    }
+    batchFinishAttemptButton.disabled = true;
+    try {
+      for (const item of uniqueAttempts.values()) {
+        await ensureWorkspaceActive(item.workspaceId);
+        await api.finishFeedbackAttempt(item.batchId, item.attemptId);
+      }
+      await readAll();
+      window.dispatchEvent(new Event('stonemark:issues-updated'));
+      toast(`已结束 ${uniqueAttempts.size} 个进行中的处理尝试`);
+    } catch {
+      showMessage('结束处理尝试失败，请刷新状态后重试。');
+      toast('结束处理尝试失败，请重试。', { tone: 'error' });
+    } finally {
+      batchFinishAttemptButton.disabled = false;
+    }
+  }
+
+  function openSelectedDelivery() {
+    const targets = items.filter(item => selected.has(item.reviewId) && item.status === 'passed');
+    const distinctWorkspaces = [...new Set(targets.map((item) => item.workspaceId).filter(Boolean))];
+    if (distinctWorkspaces.length === 1) {
+      navigate(`/delivery?workspace=${encodeURIComponent(distinctWorkspaces[0])}`);
+    } else {
+      navigate('/delivery');
+    }
+  }
+
+  async function copySelectedSummary() {
+    const selectedItems = items.filter(item => selected.has(item.reviewId));
+    if (!selectedItems.length) return;
+    const lines = selectedItems.map((item, index) => {
+      const proj = itemProjectName(item);
+      const pageName = itemPageLabel(item);
+      const stage = statusText[item.status] || item.status;
+      const rev = item.reviewRevisionId ? ` · ${formatRevisionLabel(item.reviewRevisionId)}` : '';
+      const prefix = proj ? `[${proj} / ${pageName}]` : `[${pageName}]`;
+      return `${index + 1}. ${prefix}（${stage}${rev}）${item.draft?.fields?.expected || '未命名问题'}`;
+    });
+    const text = lines.join('\n');
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else if (typeof document.execCommand === 'function') {
+        const area = h('textarea', { value: text, style: { position: 'fixed', opacity: '0' } });
+        document.body.append(area);
+        area.select?.();
+        document.execCommand('copy');
+        area.remove();
+      }
+      toast(`已复制 ${selectedItems.length} 条问题摘要`);
+    } catch {
+      toast('复制摘要失败，请检查剪贴板权限。', { tone: 'error' });
     }
   }
 
@@ -761,6 +1127,21 @@ export async function mountBoard(root, params, ctx) {
         },
       }, [iconEl('check'), h('span', { text: '一键验收通过' })]);
       actionsGroup.append(detail, compareBtn, quickPassBtn);
+    } else if (item.batchId) {
+      const handoffQuery = new URLSearchParams({ batchId: item.batchId });
+      if (item.workspaceId) handoffQuery.set('workspace', item.workspaceId);
+      const handoffUrl = `/handoff?${handoffQuery.toString()}`;
+      const handoffBtn = h('button', {
+        class: 'c-btn c-primary c-qd-handoff',
+        type: 'button',
+        title: '前往 AI 协同交接查看或启动任务',
+        dataset: { drawerHandoff: item.batchId },
+        onclick: () => {
+          close();
+          navigateWithItemWorkspace(item, handoffUrl);
+        },
+      }, [iconEl('sparkles'), h('span', { text: '查看 AI 交接' })]);
+      actionsGroup.append(detail, handoffBtn);
     } else {
       actionsGroup.append(detail);
     }

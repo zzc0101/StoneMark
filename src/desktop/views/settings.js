@@ -65,7 +65,7 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 const AI_HOST_TABS = [
   { id: 'codex', label: 'Codex', format: 'TOML', pathHint: '~/.codex/config.toml' },
   { id: 'claude-code', label: 'Claude Code', format: 'JSON', pathHint: '.mcp.json / claude_desktop_config.json' },
-  { id: 'antigravity', label: 'Antigravity', format: 'JSON', pathHint: '~/.gemini/antigravity/mcp_config.json' },
+  { id: 'antigravity', label: 'Antigravity', format: 'JSON', pathHint: '~/.gemini/config/mcp_config.json' },
   { id: 'dsh', label: 'DSH', format: 'JSON', pathHint: 'DSH MCP 插件配置' },
 ];
 
@@ -170,6 +170,31 @@ function writePreconfiguredHost(host, configuration) {
       model: configuration.model || '',
     }));
   } catch { /* ignore */ }
+}
+
+function normalizeAIHostConfig(host, raw) {
+  const hideProvider = ['claude-code', 'antigravity'].includes(host);
+  const command = typeof raw?.command === 'string' && raw.command.trim() ? raw.command.trim() : null;
+  const args = Array.isArray(raw?.args)
+    ? raw.args.map((line) => String(line).trim()).filter(Boolean)
+    : [];
+  const provider = hideProvider
+    ? null
+    : (typeof raw?.provider === 'string' && raw.provider.trim() ? raw.provider.trim() : null);
+  const model = typeof raw?.model === 'string' && raw.model.trim() ? raw.model.trim() : null;
+  return { host, command, args, provider, model };
+}
+
+function hasNonEmptyAIHostConfig(cfg) {
+  return Boolean(
+    cfg
+    && (
+      cfg.command
+      || (Array.isArray(cfg.args) && cfg.args.length > 0)
+      || cfg.provider
+      || cfg.model
+    ),
+  );
 }
 
 /** 未打开项目时生成的本机通用 MCP 配置模板（打开项目后会自动填入真实工作区 ID 与路径） */
@@ -1180,7 +1205,7 @@ export async function mountSettings(root, _params = {}, routeCtx = {}) {
       modelGrid.classList.toggle('c-single-col', hideProvider);
 
       if (targetHost === 'antigravity') {
-        mcpPathDetail.textContent = 'Antigravity 配置位置：将上述 JSON 合并到 ~/.gemini/antigravity/mcp_config.json（或在 Antigravity 菜单 “... > MCP Servers” 中添加）。';
+        mcpPathDetail.textContent = 'Antigravity 配置位置：将上述 JSON 合并到 ~/.gemini/config/mcp_config.json（或在 Antigravity 菜单 “... > MCP Servers” 中添加）；石标启动 Antigravity 宿主时也会自动同步该配置。';
         mcpPathDetail.hidden = false;
       } else {
         mcpPathDetail.textContent = '';
@@ -1215,8 +1240,52 @@ export async function mountSettings(root, _params = {}, routeCtx = {}) {
         const cfg = info?.configuration || {};
         const isEmptyWorkspaceCfg = !cfg.command && !(Array.isArray(cfg.args) && cfg.args.length) && !cfg.provider && !cfg.model;
         hostConfigVersion = cfg.version ?? null;
-        hostConfigBase = isEmptyWorkspaceCfg ? preconfig : cfg;
-        restoreHostSnapshot();
+        const normalizedPreconfig = normalizeAIHostConfig(targetHost, preconfig);
+        const hasPreconfig = hasNonEmptyAIHostConfig(normalizedPreconfig);
+        if (isEmptyWorkspaceCfg && hasPreconfig) {
+          let synced = false;
+          if (typeof window.stonemarkDesktop?.saveAIHostConfiguration === 'function') {
+            try {
+              const saved = await window.stonemarkDesktop.saveAIHostConfiguration({
+                configuration: normalizedPreconfig,
+                expectedVersion: hostConfigVersion,
+              });
+              if (disposed || selectedAIHost !== targetHost) return;
+              const savedCfg = saved?.configuration || saved || normalizedPreconfig;
+              hostConfigVersion = saved?.version ?? savedCfg?.version ?? hostConfigVersion;
+              hostConfigBase = {
+                host: targetHost,
+                command: savedCfg.command || '',
+                args: Array.isArray(savedCfg.args) ? savedCfg.args : [],
+                provider: savedCfg.provider || '',
+                model: savedCfg.model || '',
+              };
+              restoreHostSnapshot();
+              synced = true;
+              say('已将本机预配自动同步到当前项目。');
+            } catch {
+              if (disposed || selectedAIHost !== targetHost) return;
+              synced = false;
+            }
+          }
+          if (!synced) {
+            hostConfigBase = {
+              host: targetHost,
+              command: cfg.command || '',
+              args: Array.isArray(cfg.args) ? cfg.args : [],
+              provider: cfg.provider || '',
+              model: cfg.model || '',
+            };
+            cmdInput.value = normalizedPreconfig.command || '';
+            argsInput.value = normalizedPreconfig.args.join('\n');
+            providerInput.value = normalizedPreconfig.provider || '';
+            modelInput.value = normalizedPreconfig.model || '';
+            say('检测到本机预配参数尚未同步到当前项目，请点击「保存更改」写入项目配置。', 'warn');
+          }
+        } else {
+          hostConfigBase = cfg;
+          restoreHostSnapshot();
+        }
         syncAIState();
         const disc = info?.discovery;
         if (disc?.available) {

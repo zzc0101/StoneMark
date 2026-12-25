@@ -584,8 +584,8 @@ html[data-theme="dark"] .c-ui[data-c-ui-overlays]{
 .c-ui .c-icard .c-accent{position:absolute;left:-1px;top:9px;bottom:9px;width:2px;border-radius:2px}
 .c-ui .c-icard .c-top{display:flex;align-items:center;gap:6px;font-size:11px;font-variant-numeric:tabular-nums;color:var(--faint)}
 .c-ui .c-icard .c-t{font-size:12.5px;line-height:1.5;color:var(--ink);margin-top:6px;font-weight:500}
-.c-ui .c-icard .c-m{display:flex;align-items:center;gap:6px;margin-top:8px;font-size:11px;font-variant-numeric:tabular-nums;color:var(--faint)}
-.c-ui .c-icard .c-m .c-who{margin-left:auto;display:flex;align-items:center;gap:4px;color:var(--ink-2)}
+.c-ui .c-icard>.c-m{display:flex;align-items:center;gap:6px;margin-top:8px;font-size:11px;font-variant-numeric:tabular-nums;color:var(--faint)}
+.c-ui .c-icard>.c-m .c-who{margin-left:auto;display:flex;align-items:center;gap:4px;color:var(--ink-2)}
 .c-ui .c-who .c-a{width:18px;height:18px;border-radius:50%;background:var(--sage-soft);border:1px solid transparent;display:grid;place-items:center;font-size:11px;color:var(--sage-ink)}
 .c-ui .c-who .c-a.c-ai{background:var(--clay-soft);border-color:transparent;color:var(--clay-deep)}
 .c-ui .c-col.c-done .c-icard{opacity:.76}

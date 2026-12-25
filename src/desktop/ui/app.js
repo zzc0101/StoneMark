@@ -51,7 +51,7 @@ const pageRoutes = [
   { title: '问题详情', path: '/issues/:id', key: 'issue', nav: 'board' },
   { title: '验收对比', path: '/compare', key: 'compare', nav: 'board' },
   { title: '流程与回放', path: '/flows', key: 'flows', nav: 'flows' },
-  { title: '交给 AI', path: '/handoff', key: 'handoff', nav: 'projects' },
+  { title: '交给 AI', path: '/handoff', key: 'handoff', nav: 'board' },
   { title: '导出与评审包', path: '/delivery', key: 'delivery', nav: 'delivery' },
   { title: '设置与诊断', path: '/settings', key: 'settings', nav: 'settings' },
 ];
@@ -385,8 +385,6 @@ function mountShell() {
       if (page.key === 'board') {
         boardBadgeEl = h('span', { class: 'c-nav-badge', dataset: { navBadge: 'board' }, hidden: true });
         link.append(boardBadgeEl);
-      }
-      if (page.key === 'projects') {
         approvalDotEl = h('span', {
           class: 'c-nav-approval-dot',
           dataset: { approvalDot: '' },
@@ -881,6 +879,7 @@ function routePage(page, ctx) {
   onRouteChangedHook?.(page);
   const section = sections.get(page.key);
   section.replaceChildren();
+  if (page.key !== 'annotate') void window.stonemarkDesktop?.setAnnotateAdjustMode?.({ active: false, dragScroll: false })?.catch?.(() => undefined);
   if (!['workbench', 'record', 'present'].includes(page.key)) void window.stonemarkViewBridge?.bindCanvas(null);
   if (page.key === 'workbench') { void window.stonemarkDesktop?.setProductSurface?.('workbench'); const result = mountWorkbench(section, page.params, ctx); installNarrowWorkbench(ctx); return result; }
   if (page.key === 'annotate') return mountAnnotate(section, page.query, ctx);
@@ -897,7 +896,7 @@ function routePage(page, ctx) {
   if (page.key === 'trash') return mountProjectsTrash(section, page.params, ctx);
   if (page.key === 'templates') return mountProjectsTemplates(section, page.params, ctx);
   if (page.key === 'flows') return mountFlows(section, page.params, ctx);
-  if (page.key === 'handoff') return mountHandoff(section, { ...page.params, batchId: ctx.search?.get('batchId') || ctx.search?.get('batch') }, ctx);
+  if (page.key === 'handoff') return mountHandoff(section, { ...page.params, batchId: ctx.search?.get('batchId') || ctx.search?.get('batch'), workspaceId: ctx.search?.get('workspace') || ctx.search?.get('workspaceId') || '', host: ctx.search?.get('host') || '' }, ctx);
   if (page.key === 'delivery') return mountExport(section, { ...page.params, tab: ctx.search?.get('tab') || ctx.search?.get('view') }, ctx);
   if (page.key === 'share') return mountViewer(section, { ...page.params, token: ctx.search?.get('token') }, ctx);
   if (page.key === 'settings') return mountSettings(section, page.params, ctx);

@@ -374,9 +374,9 @@ export async function mountIssue(root, params, ctx) {
 
     const shortcutLabel = isMacPlatform() ? '⌘ + Enter 发送' : 'Ctrl + Enter 发送';
     const commentInput = h('textarea', {
-      class: 'c-input',
-      rows: 2,
-      placeholder: `添加评论或补充说明…（${shortcutLabel}）`,
+      class: 'c-input c-issue-comment-input',
+      rows: 3,
+      placeholder: '添加评论或补充说明…',
       'aria-label': '添加评论',
       dataset: { issueCommentInput: '' },
     });

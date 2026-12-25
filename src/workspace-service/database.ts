@@ -1009,10 +1009,10 @@ export class WorkspaceDatabase {
       const exitDescription=request.exitCode===null?'未知':String(request.exitCode);
       if(request.status==='succeeded'&&!attemptMatches){
         finalStatus='failed';
-        finalMessage=`宿主已退出（退出码 ${exitDescription}）。本轮没有匹配的批次领取记录。`;
+        finalMessage=this.appendAIHostExitDetail(`宿主已退出（退出码 ${exitDescription}）。本轮没有匹配的批次领取记录。`,request.message);
       }else if(request.status==='succeeded'&&missingReportCount>0){
         finalStatus='failed';
-        finalMessage=`宿主已退出（退出码 ${exitDescription}）。本轮有 ${missingReportCount}/${itemCount} 项缺少本轮处理回报。可从原批次继续。`;
+        finalMessage=this.appendAIHostExitDetail(`宿主已退出（退出码 ${exitDescription}）。本轮有 ${missingReportCount}/${itemCount} 项缺少本轮处理回报。可从原批次继续。`,request.message);
       }
       if(attemptRow?.status==='active')this.finishAttemptWithinTransaction(current.batchId,attemptRow.attempt_id);
       const now=new Date().toISOString();
@@ -1023,6 +1023,31 @@ export class WorkspaceDatabase {
       if(Number(result.changes)!==1)throw error('AI_HOST_RUN_CONFLICT','宿主运行已被更新，请重新读取');
       return {value:{...payload,version,updatedAt:now},changed:true};
     });
+  }
+  private appendAIHostExitDetail(prefix:string,rawMessage:string):string {
+    const trimmed=rawMessage.trim();
+    if(!trimmed)return prefix;
+    const genericMessages=[
+      '宿主已正常退出',
+      '宿主正常退出',
+      'Antigravity 已完成任务',
+      'Codex 已完成任务',
+      'Claude 已完成任务',
+      'DSH 已完成任务',
+    ];
+    let detail=trimmed;
+    for(const generic of genericMessages){
+      if(detail===generic)return prefix;
+      if(detail.startsWith(generic)){
+        const remainder=detail.slice(generic.length).replace(/^[：:；;，,。\-\s]+/u,'').trim();
+        if(!remainder)return prefix;
+        detail=remainder;
+        break;
+      }
+    }
+    const separator=detail.startsWith('输出摘要')||detail.startsWith('宿主')?' ':' 宿主说明：';
+    const combined=`${prefix}${separator}${detail}`;
+    return combined.length<=4000?combined:`${combined.slice(0,3999)}…`;
   }
   recoverInterruptedAIHostRuns():number {
     this.ensureOpen();

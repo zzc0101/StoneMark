@@ -689,3 +689,32 @@ test('workbench.js 支持空白画布直接滚轮缩放、抓手模式、拖拽�
   assert.equal((canvasWrap.listeners.get('pointerdown') || []).length, 0, '卸载工作台后必须移除拖拽监听');
   assert.equal(viewportListener, null);
 });
+
+test('main.ts 在跨文档导航及加载完成后无条件清空 d06Key 并重新应用画布视口仿真，避免工作台默认适应窗口切页后缩放失效', () => {
+  const source = readFileSync('src/desktop/main.ts', 'utf8');
+  assert.match(
+    source,
+    /function reapplyMainCanvasViewport\(view: WebContentsView\): void \{[\s\S]*?d06Key = undefined;[\s\S]*?setBounds\(\);[\s\S]*?\}/u,
+    '应提供 reapplyMainCanvasViewport 清空 d06Key 并重新应用 setBounds',
+  );
+  assert.match(
+    source,
+    /view\.webContents\.on\('did-navigate',[\s\S]*?reapplyMainCanvasViewport\(view\);[\s\S]*?\}\);/u,
+    'did-navigate 后应重新应用画布视口仿真（覆盖切页与 BFCache 前进/后退）',
+  );
+  assert.match(
+    source,
+    /view\.webContents\.on\('dom-ready',[\s\S]*?reapplyMainCanvasViewport\(view\);[\s\S]*?\}\);/u,
+    'dom-ready 时应尽早重新应用画布视口仿真以减少首帧闪动',
+  );
+  assert.match(
+    source,
+    /view\.webContents\.on\('did-finish-load',[\s\S]*?reapplyMainCanvasViewport\(view\);[\s\S]*?\}\);/u,
+    'did-finish-load 后应无条件兜底重新应用画布视口仿真，不得漏掉工作台默认适应窗口状态',
+  );
+  assert.doesNotMatch(
+    source,
+    /if \(productSurface === 'present' \|\| workbenchZoomScale !== null \|\| workbenchPanX !== 0 \|\| workbenchPanY !== 0\)/u,
+    '不应再使用仅限演示模式或自定义缩放平移的残缺条件限制视口重设',
+  );
+});

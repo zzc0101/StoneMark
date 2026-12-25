@@ -1,7 +1,7 @@
 import { StringDecoder } from 'node:string_decoder';
 import { applicationVersion } from '../shared/app-version.js';
 import { contract } from '../contracts/index.js';
-import { constants as fsConstants } from 'node:fs';
+import { constants as fsConstants, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { access, readFile, realpath, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -255,8 +255,14 @@ export async function discoverHostCommand(configuration: AIHostConfigurationPayl
       }
       if (configuration.host === 'codex') args.push('app-server');
       else if (configuration.host === 'claude-code') {
-        args.push('-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'manual', '--permission-prompts', 'host');
-        if (configuration.model) args.push(`--model=${configuration.model}`);
+        const hasFlag = (flags: string[]) => args.some((argument) => flags.some((flag) => argument === flag || argument.startsWith(`${flag}=`)));
+        if (!hasFlag(['-p', '--print'])) args.push('-p');
+        if (!hasFlag(['--input-format'])) args.push('--input-format', 'stream-json');
+        if (!hasFlag(['--output-format'])) args.push('--output-format', 'stream-json');
+        if (!hasFlag(['--verbose'])) args.push('--verbose');
+        if (!hasFlag(['--permission-mode'])) args.push('--permission-mode', 'manual');
+        if (!hasFlag(['--permission-prompts'])) args.push('--permission-prompts', 'host');
+        if (configuration.model && !hasFlag(['--model'])) args.push(`--model=${configuration.model}`);
       } else if (configuration.host === 'antigravity') {
         if (!args.some(argument => argument === '--output-format' || argument.startsWith('--output-format='))) {
           args.push('--output-format', 'stream-json');
@@ -277,6 +283,16 @@ export async function discoverHostCommand(configuration: AIHostConfigurationPayl
   return { command: null, args: [...configuration.args], available: false, message: `未找到 ${command}。可在宿主设置中指定可执行文件路径和参数。` };
 }
 
+function formatInvalidLineExcerpt(raw: string): string {
+  const cleaned = raw
+    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return '';
+  const sanitized = safeApprovalText(cleaned, 200);
+  return cleaned.length > 200 ? `${sanitized}…` : sanitized;
+}
+
 export class JsonLineDecoder {
   private readonly decoder = new StringDecoder('utf8');
   private pending = '';
@@ -293,8 +309,19 @@ export class JsonLineDecoder {
       this.pending = this.pending.slice(newline + 1);
       if (!line) continue;
       if (Buffer.byteLength(line, 'utf8') > this.maxLineBytes) throw new Error(`宿主响应行超过 ${this.limitLabel()} 限制`);
-      const parsed: unknown = JSON.parse(line);
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('宿主响应不是 JSON 对象');
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(line);
+      } catch {
+        const excerpt = formatInvalidLineExcerpt(line);
+        throw new SyntaxError(excerpt
+          ? `宿主未返回合法 JSON 行，请检查启动入口和 SDK 模式（收到输出片段：${excerpt}）`
+          : '宿主未返回合法 JSON 行，请检查启动入口和 SDK 模式');
+      }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        const excerpt = formatInvalidLineExcerpt(line);
+        throw new Error(excerpt ? `宿主响应不是 JSON 对象（收到输出片段：${excerpt}）` : '宿主响应不是 JSON 对象');
+      }
       messages.push(parsed as JsonRecord);
     }
     if (Buffer.byteLength(this.pending, 'utf8') > this.maxLineBytes) throw new Error(`宿主响应行超过 ${this.limitLabel()} 限制`);
@@ -303,7 +330,11 @@ export class JsonLineDecoder {
 
   finish(): void {
     this.pending += this.decoder.end();
-    if (this.pending.trim()) throw new Error('宿主输出在 JSON 行中途结束');
+    if (this.pending.trim()) {
+      const excerpt = formatInvalidLineExcerpt(this.pending);
+      this.pending = '';
+      throw new Error(excerpt ? `宿主输出在 JSON 行中途结束（尾部输出片段：${excerpt}）` : '宿主输出在 JSON 行中途结束');
+    }
     this.pending = '';
   }
 
@@ -430,9 +461,11 @@ export function spawnJsonHost(input: {
         for (const listener of listeners) listener(message);
       }
     } catch (error) {
-      const message = error instanceof SyntaxError
-        ? '宿主未返回合法 JSON 行，请检查启动入口和 SDK 模式'
-        : error instanceof Error ? error.message : '宿主协议输出无效';
+      const message = error instanceof Error && error.message.startsWith('宿主')
+        ? error.message
+        : error instanceof SyntaxError
+          ? '宿主未返回合法 JSON 行，请检查启动入口和 SDK 模式'
+          : error instanceof Error ? error.message : '宿主协议输出无效';
       input.onProtocolError?.(message);
       protocolFault.resolve(`宿主协议连接异常：${message}`);
       failPending('宿主协议连接中断');
@@ -568,15 +601,38 @@ function safeApprovalText(value: string, maxLength = 700): string {
     .slice(0, maxLength);
 }
 
+const SENSITIVE_APPROVAL_KEY = /(?:password|passwd|secret|token|credential|authorization|api[_-]?key|private[_-]?key)/i;
+const HIDDEN_TEXT_APPROVAL_KEY = /^(?:content|prompt|text|body|message)$/i;
+const FOLDABLE_EDIT_APPROVAL_KEY = /^(?:old_string|new_string|oldText|newText|old_str|new_str|patch|diff|edits|replacement|replacementContent|targetContent|file_text|code|html|source)$/i;
+
 function safeApprovalInput(value: unknown, depth = 0): unknown {
   if (depth > 5) return '[已省略过深参数]';
   if (Array.isArray(value)) return value.slice(0, 20).map(item => safeApprovalInput(item, depth + 1));
   if (!value || typeof value !== 'object') return typeof value === 'string' ? safeApprovalText(value) : value;
   const result: JsonRecord = {};
   for (const [key, entry] of Object.entries(value as JsonRecord).slice(0, 30)) {
-    if (/(?:password|passwd|secret|token|credential|authorization|api[_-]?key|private[_-]?key)/i.test(key)) result[key] = '[已隐藏]';
-    else if (typeof entry === 'string' && /^(?:content|prompt|text|body|message)$/i.test(key)) result[key] = `[文本内容 ${entry.length} 字符已隐藏]`;
-    else result[key] = safeApprovalInput(entry, depth + 1);
+    if (SENSITIVE_APPROVAL_KEY.test(key)) {
+      result[key] = '[已隐藏]';
+    } else if (typeof entry === 'string' && HIDDEN_TEXT_APPROVAL_KEY.test(key)) {
+      result[key] = `[文本内容 ${entry.length} 字符已隐藏]`;
+    } else if (FOLDABLE_EDIT_APPROVAL_KEY.test(key)) {
+      if (typeof entry === 'string') {
+        result[key] = entry.length > 200 ? `[内容 ${entry.length} 字符已折叠]` : safeApprovalText(entry, 200);
+      } else if (entry && typeof entry === 'object') {
+        const folded = safeApprovalInput(entry, depth + 1);
+        const foldedText = JSON.stringify(folded);
+        if (foldedText && foldedText.length > 400) {
+          const rawLength = JSON.stringify(entry)?.length ?? foldedText.length;
+          result[key] = `[内容 ${rawLength} 字符已折叠]`;
+        } else {
+          result[key] = folded;
+        }
+      } else {
+        result[key] = entry;
+      }
+    } else {
+      result[key] = safeApprovalInput(entry, depth + 1);
+    }
   }
   return result;
 }
@@ -585,11 +641,74 @@ function approvalDetail(value: unknown): { text: string; complete: boolean } {
   const safe = safeApprovalInput(value);
   const serialized = JSON.stringify(safe);
   const meaningful = Object.entries(asRecord(value)).some(([key, entry]) =>
-    !/(?:password|passwd|secret|token|credential|authorization|api[_-]?key|private[_-]?key)/i.test(key)
-      && !/^(?:content|prompt|text|body|message)$/i.test(key)
+    !SENSITIVE_APPROVAL_KEY.test(key)
+      && !HIDDEN_TEXT_APPROVAL_KEY.test(key)
       && entry !== null
       && !(typeof entry === 'string' && !entry.trim()));
   return { text: (serialized ?? '').slice(0, 1600), complete: meaningful && serialized !== undefined && serialized.length <= 1600 };
+}
+
+export function syncAntigravityMcpConfig(
+  mcpServer: HandoffServer,
+  options?: { configPath?: string; env?: NodeJS.ProcessEnv; homeDir?: string },
+): string {
+  const env = options?.env ?? process.env;
+  const homeDir = options?.homeDir || env.HOME || os.homedir();
+  const configPath = (
+    options?.configPath?.trim()
+    || env.STONEMARK_ANTIGRAVITY_MCP_CONFIG_PATH?.trim()
+    || path.join(homeDir, '.gemini', 'config', 'mcp_config.json')
+  );
+  let existing: JsonRecord = {};
+  let hasFile = true;
+  let raw = '';
+  try {
+    raw = readFileSync(configPath, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+      hasFile = false;
+    } else {
+      throw new Error(`无法读取 Antigravity MCP 配置文件（${configPath}）：${error instanceof Error ? error.message : '未知错误'}`);
+    }
+  }
+  if (hasFile && raw.trim()) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      throw new Error(`Antigravity MCP 配置文件 JSON 格式损坏（${configPath}），已中止写入以避免覆盖原有配置`);
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error(`Antigravity MCP 配置文件顶层必须是 JSON 对象（${configPath}），已中止写入以避免覆盖原有配置`);
+    }
+    existing = parsed as JsonRecord;
+    if (existing.mcpServers !== undefined && (!existing.mcpServers || typeof existing.mcpServers !== 'object' || Array.isArray(existing.mcpServers))) {
+      throw new Error(`Antigravity MCP 配置文件中的 mcpServers 必须是 JSON 对象（${configPath}），已中止写入以避免覆盖原有配置`);
+    }
+  }
+  const existingServers = existing.mcpServers ? { ...(existing.mcpServers as JsonRecord) } : {};
+  const nextConfig: JsonRecord = {
+    ...existing,
+    mcpServers: {
+      ...existingServers,
+      stonemark: {
+        command: mcpServer.command,
+        args: [...mcpServer.args],
+        env: { ...mcpServer.env },
+      },
+    },
+  };
+  const directory = path.dirname(configPath);
+  mkdirSync(directory, { recursive: true });
+  const tempPath = path.join(directory, `.${path.basename(configPath)}.${process.pid}.${randomUUID()}.tmp`);
+  try {
+    writeFileSync(tempPath, `${JSON.stringify(nextConfig, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+    renameSync(tempPath, configPath);
+  } catch (error) {
+    try { rmSync(tempPath, { force: true }); } catch { /* 忽略临时文件清理失败 */ }
+    throw new Error(`写入 Antigravity MCP 配置文件失败（${configPath}）：${error instanceof Error ? error.message : '未知错误'}`);
+  }
+  return configPath;
 }
 
 export type AIHostLaunchInput = {
@@ -617,7 +736,9 @@ function launchClaude(input: AIHostLaunchInput): OwnedHostSession {
   const base = spawnJsonHost({ command: input.command, args: [...input.args, '--mcp-config', input.mcpConfigPath, ...(input.previousSessionId ? [`--resume=${input.previousSessionId}`] : [])], cwd: input.cwd, env: input.env });
   const ready = deferred<void>();
   const result = deferred<HostExit>();
-  const approvals = new Map<string, { requestId: string; originalInput: unknown }>();
+  type ClaudePendingApproval = { approval: HostApproval; requestId: string; originalInput: unknown };
+  const approvalQueue: ClaudePendingApproval[] = [];
+  let activeApproval: ClaudePendingApproval | null = null;
   const controlResponses = new Map<string, ReturnType<typeof deferred<JsonRecord>>>();
   const inflightTasks = new Set<string>();
   const deferringTaskTypes = new Set(['local_agent', 'local_workflow']);
@@ -629,9 +750,40 @@ function launchClaude(input: AIHostLaunchInput): OwnedHostSession {
   let sessionState: string | null = null;
   let runEndTimer: NodeJS.Timeout | null = null;
   let finishing = false;
+  let stopped = false;
   let remove: () => void = () => undefined;
+  const hasPendingApprovals = () => Boolean(activeApproval || approvalQueue.length > 0);
+  const enqueueApproval = (pending: ClaudePendingApproval) => {
+    if (stopped || finishing) {
+      try {
+        base.writeRaw({ type: 'control_response', response: { subtype: 'success', request_id: pending.requestId, response: { behavior: 'deny', message: '任务已结束或停止，无法处理权限请求' } } });
+      } catch { /* 通道已关闭时忽略 */ }
+      return;
+    }
+    if (activeApproval) approvalQueue.push(pending);
+    else {
+      activeApproval = pending;
+      input.onApproval(pending.approval);
+    }
+  };
+  const presentNextApproval = () => {
+    if (activeApproval || stopped || finishing) return;
+    activeApproval = approvalQueue.shift() ?? null;
+    if (activeApproval) input.onApproval(activeApproval.approval);
+  };
+  const clearPendingApprovals = (reason: string) => {
+    const pendingList = [activeApproval, ...approvalQueue];
+    activeApproval = null;
+    approvalQueue.length = 0;
+    for (const pending of pendingList) {
+      if (!pending) continue;
+      try {
+        base.writeRaw({ type: 'control_response', response: { subtype: 'success', request_id: pending.requestId, response: { behavior: 'deny', message: reason } } });
+      } catch { /* 传输通道已关闭时仍继续清理其余待审批项 */ }
+    }
+  };
   const finishInput = () => {
-    if (finishing || !finalResult || approvals.size || inflightTasks.size > 0 || sessionState === 'running' || sessionState === 'requires_action') return;
+    if (finishing || !finalResult || hasPendingApprovals() || inflightTasks.size > 0 || sessionState === 'running' || sessionState === 'requires_action') return;
     finishing = true;
     if (runEndTimer) clearTimeout(runEndTimer);
     base.session.closeInput?.();
@@ -668,20 +820,29 @@ function launchClaude(input: AIHostLaunchInput): OwnedHostSession {
       const processExit = await base.session.waitForExit();
       return completed.status === 'succeeded' && processExit.exitCode !== 0 ? processExit : completed;
     },
-    stop: async () => { await sendControlRequest('interrupt').catch(() => undefined); await base.session.stop(); },
+    stop: async () => {
+      stopped = true;
+      clearPendingApprovals('用户停止了任务');
+      await sendControlRequest('interrupt').catch(() => undefined);
+      await base.session.stop();
+    },
     respondApproval: async (approvalId, decision) => {
-      const request = approvals.get(approvalId);
-      if (!request) throw new Error('Claude 权限请求已过期');
+      if (!activeApproval || activeApproval.approval.approvalId !== approvalId) throw new Error('Claude 权限请求已过期');
+      if (decision === 'allow' && !activeApproval.approval.canAllow) throw new Error('该 Claude 权限请求信息不完整，不能批准');
+      const current = activeApproval;
       const response = decision === 'allow'
-        ? { behavior: 'allow', updatedInput: request.originalInput }
+        ? { behavior: 'allow', updatedInput: current.originalInput }
         : { behavior: 'deny', message: decision === 'cancel' ? '用户取消了本次权限请求' : '用户拒绝了本次权限请求' };
-      base.writeRaw({ type: 'control_response', response: { subtype: 'success', request_id: request.requestId, response } });
-      approvals.delete(approvalId);
+      base.writeRaw({ type: 'control_response', response: { subtype: 'success', request_id: current.requestId, response } });
+      activeApproval = null;
+      presentNextApproval();
       finishInput();
     },
   };
   void base.session.waitForExit().then(exit => {
     remove();
+    activeApproval = null;
+    approvalQueue.length = 0;
     for (const pending of controlResponses.values()) pending.reject(new Error('Claude 进程已退出'));
     if (!promptSent) ready.reject(new Error(`Claude 在初始化完成前退出（${exit.exitCode ?? '未知'}）`));
   });
@@ -710,8 +871,13 @@ function launchClaude(input: AIHostLaunchInput): OwnedHostSession {
       return;
     }
     if (message.type === 'control_cancel_request' && typeof message.request_id === 'string') {
-      for (const [approvalId, approval] of approvals) {
-        if (approval.requestId === message.request_id) approvals.delete(approvalId);
+      if (activeApproval?.requestId === message.request_id) {
+        activeApproval = null;
+        presentNextApproval();
+      } else {
+        for (let index = approvalQueue.length - 1; index >= 0; index -= 1) {
+          if (approvalQueue[index]?.requestId === message.request_id) approvalQueue.splice(index, 1);
+        }
       }
       finishInput();
       return;
@@ -746,17 +912,12 @@ function launchClaude(input: AIHostLaunchInput): OwnedHostSession {
         void base.session.stop();
         return;
       }
-      if (approvals.size > 0) {
-        base.writeRaw({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id, response: { behavior: 'deny', message: '当前已有待处理的权限请求' } } });
-        return;
-      }
       const toolName = textFrom(request.tool_name);
       const description = textFrom(request.title ?? request.display_name ?? request.description);
       const inputInfo = approvalDetail(request.input);
       const detail = [description, `工具：${toolName || '未知'}`, `参数：${inputInfo.text || '未提供'}`].filter(Boolean).join('\n');
       const approval = createApproval(`Claude 权限请求：${toolName || '工具操作'}`, detail, Boolean(toolName && inputInfo.complete));
-      approvals.set(approval.approvalId, { requestId: message.request_id, originalInput: request.input ?? {} });
-      input.onApproval(approval);
+      enqueueApproval({ approval, requestId: message.request_id, originalInput: request.input ?? {} });
     }
     if (message.type === 'result') {
       const errorItems = Array.isArray(message.errors) ? message.errors.filter((item): item is string => typeof item === 'string') : [];
@@ -769,6 +930,9 @@ function launchClaude(input: AIHostLaunchInput): OwnedHostSession {
           : 'Claude 已完成任务',
         exitCode: message.is_error === true ? 1 : 0,
       };
+      if (message.is_error === true && inflightTasks.size === 0 && sessionState !== 'running') {
+        clearPendingApprovals('Claude 任务已报错结束');
+      }
       finishInput();
     }
   });
@@ -795,16 +959,17 @@ function launchCodex(input: AIHostLaunchInput): OwnedHostSession {
   let awaitingTurnStart = false;
   let finalResult: HostExit | null = null;
   let intentionalExit = false;
-  type CodexPendingApproval = { approval: HostApproval; id: string | number; elicitation: boolean };
+  type CodexPendingApproval =
+    | { approval: HostApproval; id: string | number; kind: 'decision' | 'elicitation' }
+    | { approval: HostApproval; id: string | number; kind: 'permissions'; grantedPermissions: JsonRecord };
   const approvalQueue: CodexPendingApproval[] = [];
   let activeApproval: CodexPendingApproval | null = null;
   let acceptingApprovals = true;
-  const enqueueApproval = (approval: HostApproval, id: string | number, elicitation: boolean) => {
-    const pending = { approval, id, elicitation };
+  const enqueueApproval = (pending: CodexPendingApproval) => {
     if (activeApproval) approvalQueue.push(pending);
     else {
       activeApproval = pending;
-      input.onApproval(approval);
+      input.onApproval(pending.approval);
     }
   };
   const presentNextApproval = () => {
@@ -812,13 +977,21 @@ function launchCodex(input: AIHostLaunchInput): OwnedHostSession {
     activeApproval = approvalQueue.shift() ?? null;
     if (activeApproval) input.onApproval(activeApproval.approval);
   };
+  const respondCodexPending = (pending: CodexPendingApproval, decision: 'allow' | 'deny' | 'cancel') => {
+    if (pending.kind === 'permissions') {
+      base.respond(pending.id, { permissions: decision === 'allow' ? pending.grantedPermissions : {}, scope: 'turn' });
+      return;
+    }
+    const answer = decision === 'allow' ? 'accept' : decision === 'cancel' ? 'cancel' : 'decline';
+    base.respond(pending.id, pending.kind === 'elicitation' ? { action: answer } : { decision: answer });
+  };
   const clearPendingApprovals = (decision: 'cancel' | 'decline') => {
     const pendingApprovals = [activeApproval, ...approvalQueue];
     activeApproval = null;
     approvalQueue.length = 0;
     for (const pending of pendingApprovals) {
       if (!pending) continue;
-      try { base.respond(pending.id, pending.elicitation ? { action: decision } : { decision }); }
+      try { respondCodexPending(pending, decision === 'cancel' ? 'cancel' : 'deny'); }
       catch { /* 传输通道已关闭时仍继续清理其余待审批项 */ }
     }
   };
@@ -827,8 +1000,7 @@ function launchCodex(input: AIHostLaunchInput): OwnedHostSession {
     if (!activeApproval || activeApproval.approval.approvalId !== approvalId) throw new Error('Codex 权限请求已过期');
     if (decision === 'allow' && !activeApproval.approval.canAllow) throw new Error('该 Codex 权限请求信息不完整，不能批准');
     const current = activeApproval;
-    const answer = decision === 'allow' ? 'accept' : decision === 'cancel' ? 'cancel' : 'decline';
-    base.respond(current.id, current.elicitation ? { action: answer } : { decision: answer });
+    respondCodexPending(current, decision);
     activeApproval = null;
     presentNextApproval();
     finish();
@@ -856,7 +1028,6 @@ function launchCodex(input: AIHostLaunchInput): OwnedHostSession {
     },
     respondApproval,
   };
-  void base.session.waitForExit().then(exit => ready.reject(new Error(`Codex 在初始化完成前退出（${exit.exitCode ?? '未知'}）`)));
   const onMessage = base.onMessage((message) => {
     if (awaitingTurnStart && !turnId && isJsonRpcResponse(message) && !('error' in message)) {
       const turnData = asRecord(message.result);
@@ -870,17 +1041,22 @@ function launchCodex(input: AIHostLaunchInput): OwnedHostSession {
         const params = asRecord(message.params);
         const metadata = asRecord(params._meta);
         const requestThreadId = typeof params.threadId === 'string' ? params.threadId : null;
-        const requestTurnId = typeof params.turnId === 'string' && params.turnId ? params.turnId : null;
-        const scopedToActiveRun = acceptingApprovals && !finalResult && Boolean(threadId && turnId)
-          && requestThreadId === threadId && requestTurnId === turnId;
+        const turnIdOmitted = params.turnId === null || params.turnId === undefined;
+        const requestTurnId = typeof params.turnId === 'string' ? params.turnId : null;
+        const turnMatches = turnIdOmitted || (Boolean(turnId) && requestTurnId === turnId);
+        const scopedToActiveRun = acceptingApprovals && !finalResult && Boolean(threadId)
+          && requestThreadId === threadId && turnMatches;
         if (!scopedToActiveRun) {
           base.respond(message.id, { action: 'decline' });
           return;
         }
+        const mode = params.mode;
+        const isFormMode = mode === 'form' || mode === 'openai/form' || mode === 'openaiForm';
         const requestedSchema = asRecord(params.requestedSchema);
         const schemaProperties = asRecord(requestedSchema.properties);
-        if (params.serverName !== 'stonemark' || params.mode !== 'form' || metadata.codex_approval_kind !== 'mcp_tool_call'
-          || requestedSchema.type !== 'object' || Object.keys(schemaProperties).length > 0) {
+        const emptyFormSchema = (requestedSchema.type === 'object' || (mode !== 'form' && Object.keys(requestedSchema).length === 0))
+          && Object.keys(schemaProperties).length === 0;
+        if (params.serverName !== 'stonemark' || !isFormMode || metadata.codex_approval_kind !== 'mcp_tool_call' || !emptyFormSchema) {
           base.respondError(message.id, -32601, '石标仅支持当前运行中 stonemark 工具的表单审批请求');
           return;
         }
@@ -899,7 +1075,44 @@ function launchCodex(input: AIHostLaunchInput): OwnedHostSession {
           `调用参数：${JSON.stringify(safeParams) ?? '未提供'}`,
         ].filter(Boolean).join('\n');
         const approval = createApproval(`Codex 请求调用 石标 工具：${toolName}`, detail, detail.length <= 2000);
-        enqueueApproval(approval, message.id, true);
+        enqueueApproval({ approval, id: message.id, kind: 'elicitation' });
+        return;
+      }
+      if (message.method === 'item/permissions/requestApproval') {
+        const params = asRecord(message.params);
+        const requestThreadId = typeof params.threadId === 'string' ? params.threadId : null;
+        const requestTurnId = typeof params.turnId === 'string' ? params.turnId : null;
+        const requestItemId = typeof params.itemId === 'string' ? params.itemId : null;
+        const startedAtMs = params.startedAtMs;
+        if (!threadId || !turnId || requestThreadId !== threadId || requestTurnId !== turnId
+          || !requestItemId || typeof startedAtMs !== 'number' || !Number.isSafeInteger(startedAtMs)
+          || !acceptingApprovals || finalResult) {
+          base.respond(message.id, { permissions: {}, scope: 'turn' });
+          return;
+        }
+        const rawPermissions = asRecord(params.permissions);
+        const grantedPermissions: JsonRecord = {};
+        const hasNetwork = Boolean(rawPermissions.network && typeof rawPermissions.network === 'object' && !Array.isArray(rawPermissions.network));
+        const hasFileSystem = Boolean(rawPermissions.fileSystem && typeof rawPermissions.fileSystem === 'object' && !Array.isArray(rawPermissions.fileSystem));
+        if (hasNetwork) grantedPermissions.network = rawPermissions.network;
+        if (hasFileSystem) grantedPermissions.fileSystem = rawPermissions.fileSystem;
+        const reason = textFrom(params.reason);
+        const cwd = safeApprovalText(typeof params.cwd === 'string' ? params.cwd : '', 500);
+        const safePermissions = JSON.stringify(safeApprovalInput(grantedPermissions)) ?? '';
+        const rawPermissionsText = JSON.stringify(grantedPermissions) ?? '';
+        const permissionsComplete = (hasNetwork || hasFileSystem) && safePermissions.length <= 1400 && rawPermissionsText.length <= 16000;
+        const permissionsText = permissionsComplete
+          ? safePermissions
+          : safePermissions
+            ? `${safePermissions.slice(0, 1200)}…[权限描述过长，信息不完整，不能批准]`
+            : '未提供';
+        const detail = [
+          reason ? `原因：${safeApprovalText(reason)}` : '',
+          cwd ? `工作目录：${cwd}` : '',
+          `申请权限：${permissionsText}`,
+        ].filter(Boolean).join('\n');
+        const approval = createApproval('Codex 请求额外权限', detail, Boolean(permissionsComplete && detail.length <= 2000));
+        enqueueApproval({ approval, id: message.id, kind: 'permissions', grantedPermissions });
         return;
       }
       const allowed = message.method === 'item/commandExecution/requestApproval' || message.method === 'item/fileChange/requestApproval';
@@ -926,11 +1139,19 @@ function launchCodex(input: AIHostLaunchInput): OwnedHostSession {
       const grantRoot = safeApprovalText(rawGrantRoot, 1200);
       const actions = Array.isArray(params.commandActions) ? params.commandActions.slice(0, 8).map(action => safeApprovalInput(action)) : [];
       const isCommand = message.method.includes('commandExecution');
+      const fileChangeDetailLines = [
+        reason ? `原因：${safeApprovalText(reason)}` : '',
+        grantRoot ? `申请写入目录：${grantRoot}` : '',
+      ].filter(Boolean);
       const detail = isCommand
         ? [`命令：${command || '未提供'}`, `工作目录：${cwd || '未提供'}`, reason ? `原因：${safeApprovalText(reason)}` : '', actions.length ? `命令操作：${JSON.stringify(actions)}` : ''].filter(Boolean).join('\n')
-        : [`原因：${safeApprovalText(reason) || '未提供'}`, grantRoot ? `申请写入目录：${grantRoot}` : ''].filter(Boolean).join('\n');
-      const approval = createApproval(isCommand ? 'Codex 请求执行命令' : 'Codex 请求应用文件更改', detail, isCommand ? Boolean(command && cwd && commandFits && detail.length <= 2000) : Boolean(reason || grantRoot));
-      enqueueApproval(approval, message.id, false);
+        : (fileChangeDetailLines.length > 0 ? fileChangeDetailLines.join('\n') : '申请应用工作区文件更改');
+      const approval = createApproval(
+        isCommand ? 'Codex 请求执行命令' : 'Codex 请求应用文件更改',
+        detail,
+        isCommand ? Boolean(command && commandFits && detail.length <= 2000) : detail.length <= 2000,
+      );
+      enqueueApproval({ approval, id: message.id, kind: 'decision' });
     }
     if (message.method === 'turn/started') {
       const params = asRecord(message.params);
@@ -943,11 +1164,28 @@ function launchCodex(input: AIHostLaunchInput): OwnedHostSession {
       if (params.threadId !== threadId || typeof turn.id !== 'string' || (turnId && turnId !== turn.id)) return;
       turnId = turn.id;
       const status = turn.status;
-      finalResult = { status: status === 'completed' ? 'succeeded' : status === 'interrupted' ? 'stopped' : 'failed', message: status === 'completed' ? 'Codex 已完成任务' : status === 'interrupted' ? 'Codex 已中断任务' : 'Codex 未能完成任务', exitCode: status === 'completed' ? 0 : status === 'interrupted' ? null : 1 };
+      const turnError = asRecord(turn.error);
+      const safeErrorMessage = typeof turnError.message === 'string' ? safeApprovalText(turnError.message) : '';
+      finalResult = {
+        status: status === 'completed' ? 'succeeded' : status === 'interrupted' ? 'stopped' : 'failed',
+        message: status === 'completed'
+          ? 'Codex 已完成任务'
+          : status === 'interrupted'
+            ? 'Codex 已中断任务'
+            : safeErrorMessage ? `Codex 未能完成任务：${safeErrorMessage}` : 'Codex 未能完成任务',
+        exitCode: status === 'completed' ? 0 : status === 'interrupted' ? null : 1,
+      };
       acceptingApprovals = false;
       clearPendingApprovals('cancel');
       finish();
     }
+  });
+  void base.session.waitForExit().then(exit => {
+    onMessage();
+    acceptingApprovals = false;
+    activeApproval = null;
+    approvalQueue.length = 0;
+    ready.reject(new Error(`Codex 在初始化完成前退出（${exit.exitCode ?? '未知'}）`));
   });
   void (async () => {
     try {
@@ -993,11 +1231,38 @@ function launchDsh(input: AIHostLaunchInput): OwnedHostSession {
   const ready = deferred<void>();
   const result = deferred<HostExit>();
   const sessionId = input.previousSessionId ?? randomUUID();
-  const pendingApprovals = new Map<string, string | number>();
-  const responseRequest = new Map<string, (decision: 'allow' | 'deny' | 'cancel') => Promise<void>>();
+  type DshPendingApproval = { approval: HostApproval; requestId: string | number };
+  const approvalQueue: DshPendingApproval[] = [];
+  let activeApproval: DshPendingApproval | null = null;
+  let acceptingApprovals = true;
   const knownSessionIds = new Set([sessionId]);
   const recentToolCalls = new Map<string, { sessionId: string; name: string; args: string; complete: boolean }>();
   const processExit = base.session.waitForExit();
+  const enqueueApproval = (pending: DshPendingApproval) => {
+    if (!acceptingApprovals) {
+      try { base.respond(pending.requestId, { outcome: 'rejected' }); } catch { /* 通道已关闭时忽略 */ }
+      return;
+    }
+    if (activeApproval) approvalQueue.push(pending);
+    else {
+      activeApproval = pending;
+      input.onApproval(pending.approval);
+    }
+  };
+  const presentNextApproval = () => {
+    if (activeApproval || !acceptingApprovals) return;
+    activeApproval = approvalQueue.shift() ?? null;
+    if (activeApproval) input.onApproval(activeApproval.approval);
+  };
+  const clearPendingApprovals = (outcome: 'cancelled' | 'rejected') => {
+    const pendingList = [activeApproval, ...approvalQueue];
+    activeApproval = null;
+    approvalQueue.length = 0;
+    for (const pending of pendingList) {
+      if (!pending) continue;
+      try { base.respond(pending.requestId, { outcome }); } catch { /* 通道已关闭时忽略 */ }
+    }
+  };
   const session: OwnedHostSession = {
     pid: base.session.pid,
     sessionId,
@@ -1009,18 +1274,45 @@ function launchDsh(input: AIHostLaunchInput): OwnedHostSession {
       return expected.status === 'succeeded' && exited.exitCode !== 0 ? exited : expected;
     },
     stop: async () => {
-      await base.request('shutdown', undefined, 2000).catch(() => undefined);
+      acceptingApprovals = false;
+      clearPendingApprovals('cancelled');
+      await base.request('shutdown', {}, 2000).catch(() => undefined);
       await base.session.stop();
     },
     respondApproval: async (approvalId, decision) => {
-      const requestId = responseRequest.get(approvalId);
-      if (!requestId) throw new Error('DSH 权限请求已过期');
-      await requestId(decision);
-      responseRequest.delete(approvalId);
-      pendingApprovals.delete(approvalId);
+      if (!activeApproval || activeApproval.approval.approvalId !== approvalId) throw new Error('DSH 权限请求已过期');
+      if (decision === 'allow' && !activeApproval.approval.canAllow) throw new Error('该 DSH 权限请求信息不完整，不能批准');
+      const current = activeApproval;
+      base.respond(current.requestId, { outcome: decision === 'allow' ? 'allowed-once' : decision === 'cancel' ? 'cancelled' : 'rejected' });
+      activeApproval = null;
+      presentNextApproval();
     },
   };
-  void processExit.then(exit => ready.reject(new Error(`DSH 在初始化完成前退出（${exit.exitCode ?? '未知'}）`)));
+  void processExit.then(exit => {
+    acceptingApprovals = false;
+    activeApproval = null;
+    approvalQueue.length = 0;
+    ready.reject(new Error(`DSH 在初始化完成前退出（${exit.exitCode ?? '未知'}）`));
+  });
+  const formatDshToolArgs = (rawArguments: unknown): { args: string; complete: boolean } => {
+    if (typeof rawArguments === 'string') {
+      try {
+        const parsed = JSON.parse(rawArguments) as unknown;
+        const args = JSON.stringify(safeApprovalInput(parsed)) ?? '';
+        const complete = rawArguments.length <= 512 * 1024 && args.length <= 1400;
+        return { args: !complete && args ? `${args.slice(0, 1400)}…[参数过长，不能批准]` : args, complete };
+      } catch {
+        return { args: '参数格式无效，不能安全展示', complete: false };
+      }
+    }
+    if (rawArguments && typeof rawArguments === 'object') {
+      const rawText = JSON.stringify(rawArguments) ?? '';
+      const args = JSON.stringify(safeApprovalInput(rawArguments)) ?? '';
+      const complete = rawText.length <= 512 * 1024 && args.length <= 1400;
+      return { args: !complete && args ? `${args.slice(0, 1400)}…[参数过长，不能批准]` : args, complete };
+    }
+    return { args: '', complete: false };
+  };
   const remove = base.onMessage((message) => {
     if (message.method === 'subagent.started') {
       const params = asRecord(message.params);
@@ -1038,39 +1330,38 @@ function launchDsh(input: AIHostLaunchInput): OwnedHostSession {
       const data = asRecord(event.data);
       if (typeof params.sessionId === 'string' && knownSessionIds.has(params.sessionId)
         && event.type === 'tool/call' && typeof data.callId === 'string' && typeof data.name === 'string') {
-        let args = '';
-        let complete = false;
-        if (typeof data.arguments === 'string') {
-          try {
-            const parsed = JSON.parse(data.arguments) as unknown;
-            args = JSON.stringify(safeApprovalInput(parsed)) ?? '';
-            complete = data.arguments.length <= 12000 && args.length <= 1400;
-            if (!complete && args) args = `${args.slice(0, 1400)}…[参数过长，不能批准]`;
-          } catch { args = '参数格式无效，不能安全展示'; }
-        }
+        const formatted = formatDshToolArgs(data.arguments);
         const key = `${params.sessionId}:${data.callId}`;
-        recentToolCalls.set(key, { sessionId: params.sessionId, name: safeApprovalText(data.name), args, complete });
+        recentToolCalls.set(key, { sessionId: params.sessionId, name: safeApprovalText(data.name), args: formatted.args, complete: formatted.complete });
         while (recentToolCalls.size > 64) recentToolCalls.delete(recentToolCalls.keys().next().value!);
       }
       return;
     }
     if (isJsonRpcRequest(message)) {
       if (message.method === 'approval/request') {
-        if (pendingApprovals.size > 0) { base.respond(message.id, { outcome: 'rejected' }); return; }
         const params = asRecord(message.params);
         const requestSessionId = typeof params.sessionId === 'string' ? params.sessionId : '';
-        if (!knownSessionIds.has(requestSessionId)) { base.respond(message.id, { outcome: 'rejected' }); return; }
+        if (!acceptingApprovals || !knownSessionIds.has(requestSessionId)) { base.respond(message.id, { outcome: 'rejected' }); return; }
         const toolName = safeApprovalText(textFrom(params.toolName));
         const reason = safeApprovalText(textFrom(params.reason));
         const callId = safeApprovalText(textFrom(params.callId));
         const call = callId ? recentToolCalls.get(`${requestSessionId}:${callId}`) : undefined;
         if (callId && (!call || call.name !== toolName)) { base.respond(message.id, { outcome: 'rejected' }); return; }
         if (call) recentToolCalls.delete(`${requestSessionId}:${callId}`);
-        const detail = [`工具：${toolName || '未提供'}`, reason ? `原因：${reason}` : '', call ? `调用参数（session.event）：${call.args || '未提供'}` : '', callId ? `调用标识：${callId}` : ''].filter(Boolean).join('\n');
-        const approval = createApproval(`DSH 权限请求：${toolName || '工具操作'}`, detail, Boolean(toolName && call && call.complete && detail.length <= 2000));
-        pendingApprovals.set(approval.approvalId, message.id);
-        responseRequest.set(approval.approvalId, async (decision) => base.respond(message.id, { outcome: decision === 'allow' ? 'allowed-once' : decision === 'cancel' ? 'cancelled' : 'rejected' }));
-        input.onApproval(approval);
+        const inlineArgsRaw = !callId ? (params.arguments ?? params.args ?? params.input) : undefined;
+        const inlineArgs = inlineArgsRaw !== undefined ? formatDshToolArgs(inlineArgsRaw) : null;
+        const detail = [
+          `工具：${toolName || '未提供'}`,
+          reason ? `原因：${reason}` : '',
+          call ? `调用参数（session.event）：${call.args || '未提供'}` : '',
+          !call && inlineArgs ? `调用参数：${inlineArgs.args || '未提供'}` : '',
+          callId ? `调用标识：${callId}` : '',
+        ].filter(Boolean).join('\n');
+        const argsComplete = callId
+          ? Boolean(call && call.complete)
+          : (inlineArgs ? inlineArgs.complete : true);
+        const approval = createApproval(`DSH 权限请求：${toolName || '工具操作'}`, detail, Boolean(toolName && argsComplete && detail.length <= 2000));
+        enqueueApproval({ approval, requestId: message.id });
       } else {
         base.respondError(message.id, -32601, '石标未实现此 DSH 请求，已拒绝');
       }
@@ -1087,11 +1378,15 @@ function launchDsh(input: AIHostLaunchInput): OwnedHostSession {
       await base.request('session/prompt', { sessionId, contentBlocks: [{ type: 'text', text: input.instruction }] });
       ready.resolve();
       await base.request('session/wait', { sessionId }, 60 * 60 * 1000);
-      await base.request('shutdown', undefined, 5000).catch(() => undefined);
+      acceptingApprovals = false;
+      clearPendingApprovals('cancelled');
+      await base.request('shutdown', {}, 5000).catch(() => undefined);
       const exited = await processExit;
       result.resolve({ status: exited.exitCode === 0 ? 'succeeded' : 'failed', message: exited.exitCode === 0 ? 'DSH 已完成任务' : 'DSH 进程异常退出', exitCode: exited.exitCode });
       remove();
     } catch (error) {
+      acceptingApprovals = false;
+      clearPendingApprovals('cancelled');
       ready.reject(error instanceof Error ? error : new Error('DSH 初始化或运行失败'));
       void base.session.stop();
       const exited = await processExit;
@@ -1102,10 +1397,62 @@ function launchDsh(input: AIHostLaunchInput): OwnedHostSession {
   return session;
 }
 
+function extractTextFragments(value: unknown, depth = 0): string {
+  if (depth > 4 || value === null || value === undefined) return '';
+  if (typeof value === 'string') return value.trim();
+  if (Array.isArray(value)) {
+    const parts: string[] = [];
+    for (const item of value) {
+      if (typeof item === 'string') {
+        const trimmed = item.trim();
+        if (trimmed) parts.push(trimmed);
+      } else if (item && typeof item === 'object' && !Array.isArray(item)) {
+        const record = item as JsonRecord;
+        if (record.type === 'thinking' || record.type === 'tool_use' || record.type === 'tool_result' || record.role === 'user') continue;
+        const fragment = extractTextFragments(record.text ?? record.content ?? record.delta ?? record.output ?? record.message, depth + 1);
+        if (fragment) parts.push(fragment);
+      }
+    }
+    return parts.join('\n').trim();
+  }
+  if (typeof value === 'object') {
+    const record = value as JsonRecord;
+    if (record.role === 'user') return '';
+    for (const key of ['text', 'content', 'output', 'result', 'response', 'summary', 'delta', 'message', 'step', 'update', 'data'] as const) {
+      if (record[key] === undefined || record[key] === null) continue;
+      const fragment = extractTextFragments(record[key], depth + 1);
+      if (fragment) return fragment;
+    }
+  }
+  return '';
+}
+
+const ANTIGRAVITY_PRINT_PERMISSION_SETTINGS = JSON.stringify({
+  permissions: {
+    allow: [
+      'mcp(stonemark/*)',
+    ],
+    deny: [
+      'command(git commit)',
+      'command(git push)',
+      'command(sudo)',
+    ],
+  },
+});
+
 function launchAntigravity(input: AIHostLaunchInput): OwnedHostSession {
+  if (input.env.STONEMARK_SKIP_ANTIGRAVITY_MCP_SYNC !== '1') {
+    syncAntigravityMcpConfig(input.mcpServer, { env: input.env });
+  }
   const launchArgs = [...input.args];
   if (!launchArgs.some(argument => argument === '--output-format' || argument.startsWith('--output-format='))) {
     launchArgs.push('--output-format', 'stream-json');
+  }
+  if (!launchArgs.some(argument => argument === '--mode' || argument.startsWith('--mode='))) {
+    launchArgs.push('--mode', 'auto');
+  }
+  if (!launchArgs.some(argument => argument === '--settings' || argument.startsWith('--settings='))) {
+    launchArgs.push('--settings', ANTIGRAVITY_PRINT_PERMISSION_SETTINGS);
   }
   if (input.previousSessionId && !launchArgs.some(argument => argument === '--resume' || argument.startsWith('--resume='))) {
     launchArgs.push('--resume', input.previousSessionId);
@@ -1135,11 +1482,68 @@ function launchAntigravity(input: AIHostLaunchInput): OwnedHostSession {
   let turnId: string | null = null;
   let finalResult: HostExit | null = null;
   let stopped = false;
-  const approvals = new Map<string, { kind: 'control' | 'rpc'; requestId: string | number; originalInput: unknown }>();
+  let acceptingApprovals = true;
+  let lastReplyText = '';
+  let streamedReplyText = '';
+  let lastAgentStepIndex: number | null = null;
+  let lastAgentStepBuffer = '';
+  type AntigravityPendingApproval = { approval: HostApproval; kind: 'control' | 'rpc'; requestId: string | number; originalInput: unknown };
+  const approvalQueue: AntigravityPendingApproval[] = [];
+  let activeApproval: AntigravityPendingApproval | null = null;
   let remove = () => {};
 
+  const formatSuccessMessage = () => {
+    const raw = (lastReplyText || streamedReplyText).replace(/\s+/g, ' ').trim();
+    if (!raw) return 'Antigravity 已完成任务';
+    const safe = safeApprovalText(raw, 400);
+    const summary = raw.length > 400 ? `${safe}…` : safe;
+    return `Antigravity 已完成任务；输出摘要：${summary}`;
+  };
+
   const finishInput = () => {
-    if (finalResult && approvals.size === 0) base.session.closeInput?.();
+    if (finalResult && !activeApproval && approvalQueue.length === 0) base.session.closeInput?.();
+  };
+
+  const respondAntigravityPending = (pending: AntigravityPendingApproval, decision: 'allow' | 'deny' | 'cancel', cancelMessage?: string) => {
+    if (pending.kind === 'rpc') {
+      base.respond(pending.requestId, {
+        outcome: decision === 'allow' ? 'allowed-once' : decision === 'cancel' ? 'cancelled' : 'rejected',
+        decision,
+      });
+    } else {
+      const response = decision === 'allow'
+        ? { behavior: 'allow', updatedInput: pending.originalInput }
+        : { behavior: 'deny', message: cancelMessage ?? (decision === 'cancel' ? '用户取消了本次权限请求' : '用户拒绝了本次权限请求') };
+      base.writeRaw({ type: 'control_response', response: { subtype: 'success', request_id: pending.requestId, response } });
+    }
+  };
+
+  const enqueueApproval = (pending: AntigravityPendingApproval) => {
+    if (!acceptingApprovals || stopped) {
+      try { respondAntigravityPending(pending, 'deny', '任务已停止或结束，无法处理权限请求'); } catch { /* 通道已关闭时忽略 */ }
+      return;
+    }
+    if (activeApproval) approvalQueue.push(pending);
+    else {
+      activeApproval = pending;
+      input.onApproval(pending.approval);
+    }
+  };
+
+  const presentNextApproval = () => {
+    if (activeApproval || !acceptingApprovals || stopped) return;
+    activeApproval = approvalQueue.shift() ?? null;
+    if (activeApproval) input.onApproval(activeApproval.approval);
+  };
+
+  const clearPendingApprovals = (reason: string) => {
+    const pendingList = [activeApproval, ...approvalQueue];
+    activeApproval = null;
+    approvalQueue.length = 0;
+    for (const pending of pendingList) {
+      if (!pending) continue;
+      try { respondAntigravityPending(pending, 'cancel', reason); } catch { /* 通道已关闭时忽略 */ }
+    }
   };
 
   const session: OwnedHostSession = {
@@ -1151,6 +1555,9 @@ function launchAntigravity(input: AIHostLaunchInput): OwnedHostSession {
     waitForExit: async () => {
       const exit = await base.session.waitForExit();
       remove();
+      acceptingApprovals = false;
+      activeApproval = null;
+      approvalQueue.length = 0;
       if (stopped) {
         failReady(new Error('Antigravity 运行已停止'));
         return { status: 'stopped', message: '已停止 Antigravity 运行', exitCode: exit.exitCode };
@@ -1161,7 +1568,7 @@ function launchAntigravity(input: AIHostLaunchInput): OwnedHostSession {
       }
       if (exit.exitCode === 0) {
         markReady();
-        return { status: 'succeeded', message: 'Antigravity 已完成任务', exitCode: 0 };
+        return { status: 'succeeded', message: formatSuccessMessage(), exitCode: 0 };
       }
       const errMsg = exit.message || `Antigravity 进程异常退出（${exit.exitCode ?? '未知'}）`;
       failReady(new Error(errMsg));
@@ -1169,30 +1576,17 @@ function launchAntigravity(input: AIHostLaunchInput): OwnedHostSession {
     },
     stop: async () => {
       stopped = true;
-      for (const [approvalId, pending] of approvals) {
-        try {
-          if (pending.kind === 'rpc') base.respond(pending.requestId, { outcome: 'cancelled', decision: 'cancel' });
-          else base.writeRaw({ type: 'control_response', response: { subtype: 'success', request_id: pending.requestId, response: { behavior: 'deny', message: '用户停止了任务' } } });
-        } catch { /* 通道已关闭时忽略 */ }
-        approvals.delete(approvalId);
-      }
+      acceptingApprovals = false;
+      clearPendingApprovals('用户停止了任务');
       await base.session.stop();
     },
     respondApproval: async (approvalId, decision) => {
-      const request = approvals.get(approvalId);
-      if (!request) throw new Error('Antigravity 权限请求已过期');
-      if (request.kind === 'rpc') {
-        base.respond(request.requestId, {
-          outcome: decision === 'allow' ? 'allowed-once' : decision === 'cancel' ? 'cancelled' : 'rejected',
-          decision,
-        });
-      } else {
-        const response = decision === 'allow'
-          ? { behavior: 'allow', updatedInput: request.originalInput }
-          : { behavior: 'deny', message: decision === 'cancel' ? '用户取消了本次权限请求' : '用户拒绝了本次权限请求' };
-        base.writeRaw({ type: 'control_response', response: { subtype: 'success', request_id: request.requestId, response } });
-      }
-      approvals.delete(approvalId);
+      if (!activeApproval || activeApproval.approval.approvalId !== approvalId) throw new Error('Antigravity 权限请求已过期');
+      if (decision === 'allow' && !activeApproval.approval.canAllow) throw new Error('该 Antigravity 权限请求信息不完整，不能批准');
+      const current = activeApproval;
+      respondAntigravityPending(current, decision);
+      activeApproval = null;
+      presentNextApproval();
       finishInput();
     },
   };
@@ -1205,8 +1599,72 @@ function launchAntigravity(input: AIHostLaunchInput): OwnedHostSession {
     }
     const candidateTurn = message.turn_id ?? message.turnId;
     if (typeof candidateTurn === 'string' && candidateTurn.trim()) turnId = candidateTurn.trim();
-    if (message.type === 'init' || (message.type === 'system' && message.subtype === 'init')) {
+    if (message.event === 'init' || message.type === 'init' || (message.type === 'system' && message.subtype === 'init')) {
       markReady();
+      return;
+    }
+    if (message.event === 'step_update') {
+      markReady();
+      const step = asRecord(message.step_update);
+      if (typeof step.conversation_id === 'string' && step.conversation_id.trim()) {
+        sessionId = step.conversation_id.trim();
+      }
+      if (step.step_type === 'agent_response') {
+        const delta = typeof step.text_delta === 'string'
+          ? step.text_delta
+          : typeof step.text === 'string'
+            ? step.text
+            : '';
+        if (delta) {
+          const stepIdx = typeof step.step_index === 'number' ? step.step_index : null;
+          if (stepIdx !== null && stepIdx !== lastAgentStepIndex) {
+            lastAgentStepIndex = stepIdx;
+            lastAgentStepBuffer = '';
+          }
+          if (lastAgentStepBuffer.length < 4000) lastAgentStepBuffer += delta;
+          if (lastAgentStepBuffer.trim()) lastReplyText = lastAgentStepBuffer.trim();
+        }
+      }
+      return;
+    }
+    if (message.event === 'result') {
+      markReady();
+      const resultObj = asRecord(message.result);
+      if (typeof resultObj.conversation_id === 'string' && resultObj.conversation_id.trim()) {
+        sessionId = resultObj.conversation_id.trim();
+      }
+      const statusStr = typeof resultObj.status === 'string' ? resultObj.status.toUpperCase() : '';
+      const isError = Boolean(resultObj.error) || (Boolean(statusStr) && statusStr !== 'SUCCESS' && statusStr !== 'OK' && statusStr !== 'COMPLETED');
+      const extracted = extractTextFragments(resultObj.response ?? resultObj.output ?? resultObj.text ?? resultObj.summary ?? resultObj.message);
+      if (!isError && extracted) lastReplyText = extracted;
+      const errText = textFrom(resultObj.error ?? resultObj.message) || extracted;
+      const safeReason = safeApprovalText(errText);
+      finalResult = {
+        status: isError ? 'failed' : 'succeeded',
+        message: isError
+          ? (safeReason ? `Antigravity 报告任务失败：${safeReason}` : 'Antigravity 报告任务失败')
+          : formatSuccessMessage(),
+        exitCode: isError ? 1 : 0,
+      };
+      if (isError) {
+        acceptingApprovals = false;
+        clearPendingApprovals('Antigravity 任务已报错结束');
+      }
+      finishInput();
+      return;
+    }
+    if (message.type === 'control_cancel_request' && typeof message.request_id === 'string') {
+      if (activeApproval?.kind === 'control' && activeApproval.requestId === message.request_id) {
+        activeApproval = null;
+        presentNextApproval();
+      } else {
+        for (let index = approvalQueue.length - 1; index >= 0; index -= 1) {
+          if (approvalQueue[index]?.kind === 'control' && approvalQueue[index]?.requestId === message.request_id) {
+            approvalQueue.splice(index, 1);
+          }
+        }
+      }
+      finishInput();
       return;
     }
     if (message.type === 'control_request' && typeof message.request_id === 'string') {
@@ -1216,34 +1674,24 @@ function launchAntigravity(input: AIHostLaunchInput): OwnedHostSession {
         base.writeRaw({ type: 'control_response', response: { subtype: 'error', request_id: message.request_id, error: { message: '石标不支持此类 Antigravity 控制请求' } } });
         return;
       }
-      if (approvals.size > 0) {
-        base.writeRaw({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id, response: { behavior: 'deny', message: '当前已有待处理的权限请求' } } });
-        return;
-      }
       const toolName = textFrom(request.tool_name ?? request.toolName ?? request.tool);
       const description = textFrom(request.title ?? request.display_name ?? request.description ?? request.reason);
       const inputInfo = approvalDetail(request.input ?? request.args);
       const detail = [description, `工具：${toolName || '未知'}`, `参数：${inputInfo.text || '未提供'}`].filter(Boolean).join('\n');
       const approval = createApproval(`Antigravity 权限请求：${toolName || '工具操作'}`, detail, Boolean(toolName && inputInfo.complete));
-      approvals.set(approval.approvalId, { kind: 'control', requestId: message.request_id, originalInput: request.input ?? request.args ?? {} });
-      input.onApproval(approval);
+      enqueueApproval({ approval, kind: 'control', requestId: message.request_id, originalInput: request.input ?? request.args ?? {} });
       return;
     }
     if (isJsonRpcRequest(message)) {
       markReady();
       if (message.method === 'permission/request' || message.method === 'approval/request') {
-        if (approvals.size > 0) {
-          base.respond(message.id, { outcome: 'rejected', decision: 'deny' });
-          return;
-        }
         const params = asRecord(message.params);
         const toolName = textFrom(params.toolName ?? params.tool_name ?? params.tool);
         const reason = textFrom(params.reason ?? params.description);
         const inputInfo = approvalDetail(params.input ?? params.args);
         const detail = [reason, `工具：${toolName || '未知'}`, `参数：${inputInfo.text || '未提供'}`].filter(Boolean).join('\n');
         const approval = createApproval(`Antigravity 权限请求：${toolName || '工具操作'}`, detail, Boolean(toolName && inputInfo.complete));
-        approvals.set(approval.approvalId, { kind: 'rpc', requestId: message.id, originalInput: params.input ?? params.args ?? {} });
-        input.onApproval(approval);
+        enqueueApproval({ approval, kind: 'rpc', requestId: message.id, originalInput: params.input ?? params.args ?? {} });
       } else {
         base.respondError(message.id, -32601, '石标未实现此 Antigravity 请求，已拒绝');
       }
@@ -1253,17 +1701,36 @@ function launchAntigravity(input: AIHostLaunchInput): OwnedHostSession {
       markReady();
       const isError = message.type === 'error' || message.is_error === true || message.ok === false;
       const errorItems = Array.isArray(message.errors) ? message.errors.filter((item): item is string => typeof item === 'string') : [];
-      const resultText = textFrom(message.error ?? message.message ?? message.result);
+      const extracted = extractTextFragments(message.result ?? message.output ?? message.text ?? message.summary ?? message.message ?? message.content);
+      if (!isError && extracted) lastReplyText = extracted;
+      const resultText = textFrom(message.error ?? message.message ?? message.result) || extracted;
       const safeReason = safeApprovalText(errorItems.join('；') || resultText);
       finalResult = {
         status: isError ? 'failed' : 'succeeded',
         message: isError
           ? (safeReason ? `Antigravity 报告任务失败：${safeReason}` : 'Antigravity 报告任务失败')
-          : 'Antigravity 已完成任务',
+          : formatSuccessMessage(),
         exitCode: isError ? 1 : 0,
       };
+      if (isError) {
+        acceptingApprovals = false;
+        clearPendingApprovals('Antigravity 任务已报错结束');
+      }
       finishInput();
       return;
+    }
+    if (message.type === 'assistant' || message.type === 'message' || message.type === 'step_update' || message.type === 'content_block_delta' || message.type === 'response' || message.type === 'text') {
+      if (message.role !== 'user') {
+        const isDeltaOnly = (typeof message.delta === 'string' || (message.delta && typeof message.delta === 'object' && typeof asRecord(message.delta).text === 'string'))
+          && message.content === undefined && message.result === undefined && message.output === undefined;
+        if (isDeltaOnly) {
+          const deltaText = typeof message.delta === 'string' ? message.delta : String(asRecord(message.delta).text ?? '');
+          if (deltaText && streamedReplyText.length < 4000) streamedReplyText += deltaText;
+        } else {
+          const extracted = extractTextFragments(message);
+          if (extracted) lastReplyText = extracted;
+        }
+      }
     }
     markReady();
   });

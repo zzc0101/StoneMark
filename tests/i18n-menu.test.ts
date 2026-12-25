@@ -83,3 +83,17 @@ test('主进程、preload、侧栏、设置页与打包脚本均已完整接入�
   assert.match(settingsSource, /data-settings-language/u);
   assert.match(prepareSource, /'locales'/u);
 });
+
+test('桌面端应用菜单与按键拦截禁用 Cmd+R / Ctrl+R / F5 整窗刷新', () => {
+  for (const locale of ['zh-CN', 'en-US'] as const) {
+    const menu = buildApplicationMenuTemplate(locale, { isMac: true });
+    const viewMenu = menu.find((item) => item.label === (locale === 'en-US' ? 'View' : '视图'));
+    assert.ok(viewMenu && Array.isArray(viewMenu.submenu));
+    const roles = viewMenu.submenu.map((item) => item.role);
+    assert.ok(!roles.includes('reload'), `${locale} 视图菜单不应包含 reload`);
+    assert.ok(!roles.includes('forceReload'), `${locale} 视图菜单不应包含 forceReload`);
+  }
+  const mainSource = readFileSync('src/desktop/main.ts', 'utf8');
+  assert.match(mainSource, /function isAppReloadKeyInput\(/u);
+  assert.match(mainSource, /if\s*\(isAppReloadKeyInput\(input\)\)\s*\{\s*event\.preventDefault\(\);\s*return;\s*\}/u);
+});

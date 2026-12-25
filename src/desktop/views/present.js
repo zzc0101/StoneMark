@@ -1,112 +1,209 @@
 import { h, button } from '../ui/components.js';
 import { iconEl } from '../ui/icons.js';
 import { navigate } from '../ui/router.js';
-import { pageLabel, scenarioLabel, scenarioValue } from '../ui/labels.js';
+import { moduleLabel, pageLabel, scenarioCatalog, scenarioLabel, scenarioValue } from '../ui/labels.js';
+import { getLocale, isEnglish } from '../ui/i18n.js';
+
+function resolveCurrentTheme() {
+  const fromApi = window.stonemarkTheme?.get?.();
+  if (fromApi === 'dark' || fromApi === 'light') return fromApi;
+  return document.documentElement?.dataset?.theme === 'dark' ? 'dark' : 'light';
+}
+
+function buildOverlayPayload(snapshot, locale) {
+  const presentPages = snapshot.index?.pages?.filter((item) => item.status === 'present') || [];
+  const modules = snapshot.index?.project?.modules || [];
+  const moduleMap = new Map(modules.map((mod) => [mod.id, moduleLabel(mod, locale)]));
+  const pages = presentPages.map((page) => ({
+    pageId: page.pageId,
+    name: pageLabel(page, snapshot.index, locale),
+    path: page.path || '',
+    moduleName: page.moduleId ? (moduleMap.get(page.moduleId) || '') : '',
+  }));
+
+  const rawScenarios = scenarioCatalog(snapshot.index).length
+    ? scenarioCatalog(snapshot.index)
+    : scenarioCatalog(snapshot.index?.project);
+  const defaultScenarioText = isEnglish(locale) ? 'Default Scenario' : '默认场景';
+  const scenarios = rawScenarios.length > 0
+    ? [
+      { id: '', name: defaultScenarioText, entryPageId: snapshot.index?.project?.entryPageId || '' },
+      ...rawScenarios.map((item) => ({
+        id: String(item.scenarioId ?? item.id ?? ''),
+        name: String(item.name || item.scenarioId || item.id || defaultScenarioText),
+        entryPageId: item.entryPageId || '',
+      })).filter((item) => item.id),
+    ]
+    : [];
+
+  const currentScenarioId = scenarioValue(snapshot.preview) || '';
+  const currentScenarioName = currentScenarioId
+    ? scenarioLabel(snapshot.preview, snapshot.index, locale)
+    : defaultScenarioText;
+
+  return {
+    visible: Boolean(snapshot.preview && presentPages.length > 0),
+    theme: resolveCurrentTheme(),
+    locale,
+    pages,
+    currentPageId: snapshot.preview?.pageId || '',
+    scenarios,
+    currentScenarioId,
+    currentScenarioName,
+  };
+}
 
 export async function mountPresent(root, params, ctx) {
   const slot = h('div', { class: 'c-present-demo', id: 'c-present-canvas' });
-  const stage = h('div', { class: 'c-present-screen' }, slot);
-  const dots = h('span', { class: 'c-dots', role: 'tablist', 'aria-label': '演示页面' });
-  const count = h('span', { class: 'c-count' });
-  const sceneText = h('span', { text: '默认演示' });
-  const scene = h('span', { class: 'c-present-scene', title: '当前演示场景' }, [
-    iconEl('layers', 'c-present-scene-icon'),
-    sceneText,
-  ]);
-  const prevBtn = button([iconEl('chevron-left'), h('span', { text: '上一页' })], { class: 'c-sm', 'aria-label': '上一页', title: '上一页 (←)', onClick: () => move(-1) });
-  const nextBtn = button([h('span', { text: '下一页' }), iconEl('chevron-right')], { class: 'c-sm', 'aria-label': '下一页', title: '下一页 (→ / 空格)', onClick: () => move(1) });
-  const chrome = h('div', { class: 'c-present-chrome' }, [
-    h('span', { text: '演示模式' }),
-    h('span', { class: 'c-vsep' }),
-    scene,
-    h('span', { class: 'c-grow' }),
-    prevBtn,
-    dots,
-    count,
-    nextBtn,
-    button([iconEl('annotate'), h('span', { text: '标注' })], { title: '切换到标注模式记录问题', onClick: () => navigate('/workbench/annotate') }),
-    button('退出演示', { tone: 'primary', title: '退出演示模式并返回工作台 (Esc)', onClick: () => navigate('/workbench') }),
-  ]);
-  const pillHintCount = h('span', { class: 'c-present-pill-count', text: '0 / 0' });
-  const pillHint = h('button', {
-    class: 'c-present-pill-hint',
-    type: 'button',
-    'aria-label': '展开演示控制条',
-    onClick: () => show(),
-  }, [
-    pillHintCount,
-    h('span', { class: 'c-present-pill-sep', 'aria-hidden': 'true', text: '·' }),
-    h('span', { text: '← / → / 空格翻页 · 移至底边展开控制条' }),
-  ]);
-  const hotzone = h('div', { class: 'c-present-hotzone', 'aria-hidden': 'true' });
-  root.replaceChildren(stage, hotzone, pillHint, chrome);
+  const deviceFrame = h('div', { class: 'c-present-device-frame', 'aria-hidden': 'true', hidden: true });
+  const stage = h('div', { class: 'c-present-screen' }, [deviceFrame, slot]);
+
+  const useNativeOverlay = typeof window.stonemarkDesktop?.syncPresentOverlayState === 'function';
+
+  // 非 Electron 原生透明浮层环境下的轻量降级底栏（纯 DOM/测试兼容）
+  const fallbackNodes = [];
+  let fallbackRatio = null;
+  let fallbackPrevBtn = null;
+  let fallbackNextBtn = null;
+  let fallbackChrome = null;
+  if (!useNativeOverlay) {
+    fallbackRatio = h('span', { class: 'c-count', text: '0 / 0' });
+    fallbackPrevBtn = button([iconEl('chevron-left')], {
+      class: 'c-sm',
+      'aria-label': '上一页',
+      title: '上一页 (←)',
+      onClick: () => move(-1),
+    });
+    fallbackNextBtn = button([iconEl('chevron-right')], {
+      class: 'c-sm',
+      'aria-label': '下一页',
+      title: '下一页 (→ / 空格)',
+      onClick: () => move(1),
+    });
+    fallbackChrome = h('div', { class: 'c-present-chrome' }, [
+      fallbackPrevBtn,
+      fallbackRatio,
+      fallbackNextBtn,
+      button([iconEl('annotate')], {
+        class: 'c-sm',
+        'aria-label': '标注当前页',
+        title: '标注当前页',
+        onClick: () => navigate('/workbench/annotate'),
+      }),
+      button('退出演示', {
+        tone: 'primary',
+        title: '退出演示 (Esc)',
+        onClick: () => navigate('/workbench'),
+      }),
+    ]);
+    fallbackNodes.push(fallbackChrome);
+  }
+
+  root.replaceChildren(stage, ...fallbackNodes);
   const product = document.querySelector('.c-ui');
   product?.classList.add('c-present');
 
   let currentPages = [];
   let currentIndex = -1;
-  let hoveringChrome = false;
-  let focusedInsideChrome = false;
-  let timer = null;
+  let activeDisplayMode = 'fill';
+  let latestViewport = null;
 
-  const clearHideTimer = () => {
-    if (timer !== null) {
-      clearTimeout(timer);
-      timer = null;
+  const updateDeviceBackdrop = () => {
+    const vp = latestViewport;
+    const isDeviceBackdrop = Boolean(
+      activeDisplayMode === 'device'
+      || (vp && vp.mode !== 'responsive' && vp.artboardRect && vp.stageSize
+        && (vp.artboardRect.width < vp.stageSize.width - 2 || vp.artboardRect.height < vp.stageSize.height - 2)),
+    );
+    stage.classList.toggle('c-present-device-backdrop', isDeviceBackdrop);
+    if (isDeviceBackdrop && vp?.artboardRect) {
+      deviceFrame.hidden = false;
+      deviceFrame.style.left = `${Math.round(vp.artboardRect.x)}px`;
+      deviceFrame.style.top = `${Math.round(vp.artboardRect.y)}px`;
+      deviceFrame.style.width = `${Math.round(vp.artboardRect.width)}px`;
+      deviceFrame.style.height = `${Math.round(vp.artboardRect.height)}px`;
+    } else {
+      deviceFrame.hidden = true;
     }
-  };
-  const setChromeVisible = (visible) => {
-    chrome.classList.toggle('c-hide', !visible);
-    pillHint.classList.toggle('c-show', !visible);
-  };
-  const scheduleHide = (delayMs = 2600) => {
-    clearHideTimer();
-    if (hoveringChrome || focusedInsideChrome) return;
-    timer = setTimeout(() => {
-      timer = null;
-      if (!hoveringChrome && !focusedInsideChrome) setChromeVisible(false);
-    }, delayMs);
-    timer?.unref?.();
-  };
-  const show = () => {
-    setChromeVisible(true);
-    scheduleHide(2600);
   };
 
   const renderControls = () => {
     const snapshot = window.stonemarkViewBridge?.snapshot?.() || {};
+    const locale = getLocale();
     currentPages = snapshot.index?.pages?.filter((item) => item.status === 'present') || [];
     const currentId = snapshot.preview?.pageId;
     currentIndex = currentPages.findIndex((page) => page.pageId === currentId);
-    dots.replaceChildren();
-    currentPages.forEach((page, index) => {
-      dots.append(h('button', {
-        class: `c-dot${page.pageId === currentId ? ' c-on' : ''}`,
-        type: 'button',
-        'aria-label': `第 ${index + 1} 页：${pageLabel(page, snapshot.index)}`,
-        title: `${index + 1}. ${pageLabel(page, snapshot.index)}`,
-        onclick: () => open(page),
-      }));
-    });
     const ratioText = currentPages.length ? `${Math.max(1, currentIndex + 1)} / ${currentPages.length}` : '0 / 0';
-    count.textContent = ratioText;
-    pillHintCount.textContent = ratioText;
-    sceneText.textContent = scenarioLabel(snapshot.preview, snapshot.index);
-    prevBtn.disabled = currentPages.length <= 1 || currentIndex <= 0;
-    nextBtn.disabled = currentPages.length <= 1 || (currentIndex >= 0 && currentIndex >= currentPages.length - 1);
+
     if (!snapshot.preview || !currentPages.length) {
       slot.replaceChildren(h('div', { class: 'c-empty c-present-empty' }, [
         h('b', { text: '暂无可演示页面' }),
         h('span', { text: '请先在工作台打开一个已登记页面。' }),
         button([iconEl('arrow-left'), h('span', { text: '返回工作台' })], { tone: 'primary', onClick: () => navigate('/workbench') }),
       ]));
+    } else if (slot.childNodes.length) {
+      slot.replaceChildren();
+    }
+
+    if (useNativeOverlay) {
+      const payload = buildOverlayPayload(snapshot, locale);
+      void Promise.resolve(window.stonemarkDesktop?.syncPresentOverlayState?.(payload))
+        .then((result) => {
+          if (!ctx.isCurrent?.()) return;
+          if (result && (result.displayMode === 'fill' || result.displayMode === 'device')) {
+            activeDisplayMode = result.displayMode;
+            updateDeviceBackdrop();
+          }
+        })
+        .catch(() => undefined);
+    } else if (fallbackRatio && fallbackPrevBtn && fallbackNextBtn) {
+      fallbackRatio.textContent = ratioText;
+      fallbackPrevBtn.disabled = currentPages.length <= 1 || currentIndex <= 0;
+      fallbackNextBtn.disabled = currentPages.length <= 1 || (currentIndex >= 0 && currentIndex >= currentPages.length - 1);
     }
   };
 
-  const open = (page) => {
+  const openPageById = (pageId) => {
     const snapshot = window.stonemarkViewBridge?.snapshot?.() || {};
-    if (snapshot.workspaceId && snapshot.preview?.revisionId) {
-      void window.stonemarkDesktop?.openPage?.(snapshot.workspaceId, snapshot.preview.revisionId, scenarioValue(snapshot.preview), page.pageId);
+    if (snapshot.workspaceId && snapshot.preview?.revisionId && pageId) {
+      void window.stonemarkDesktop?.openPage?.(
+        snapshot.workspaceId,
+        snapshot.preview.revisionId,
+        scenarioValue(snapshot.preview),
+        pageId,
+      );
+    }
+  };
+
+  const openScenario = (scenarioId) => {
+    const snapshot = window.stonemarkViewBridge?.snapshot?.() || {};
+    const targetScenario = scenarioId || null;
+    if (!snapshot.preview?.revisionId) return;
+    const rawScenarios = scenarioCatalog(snapshot.index).length
+      ? scenarioCatalog(snapshot.index)
+      : scenarioCatalog(snapshot.index?.project);
+    const matchedScenario = targetScenario
+      ? rawScenarios.find((item) => (item.scenarioId ?? item.id) === targetScenario)
+      : null;
+    const targetPageId = matchedScenario?.entryPageId
+      || snapshot.preview.pageId
+      || snapshot.index?.project?.entryPageId
+      || currentPages[0]?.pageId;
+    if (snapshot.workspaceId && targetPageId) {
+      void window.stonemarkDesktop?.openPage?.(
+        snapshot.workspaceId,
+        snapshot.preview.revisionId,
+        targetScenario,
+        targetPageId,
+      );
+    } else if (snapshot.workspaceId && typeof window.stonemarkDesktop?.openRevision === 'function') {
+      void window.stonemarkDesktop.openRevision(
+        snapshot.workspaceId,
+        snapshot.preview.revisionId,
+        targetScenario,
+        false,
+        targetPageId,
+      );
     }
   };
 
@@ -117,39 +214,9 @@ export async function mountPresent(root, params, ctx) {
     const index = list.findIndex((page) => page.pageId === snapshot.preview?.pageId);
     const base = index < 0 ? 0 : index;
     const next = list[base + delta];
-    show();
-    if (next) open(next);
+    if (next) openPageById(next.pageId);
   };
 
-  const onChromeEnter = () => {
-    hoveringChrome = true;
-    clearHideTimer();
-    setChromeVisible(true);
-  };
-  const onChromeLeave = () => {
-    hoveringChrome = false;
-    scheduleHide(1800);
-  };
-  const onChromeFocusIn = () => {
-    focusedInsideChrome = true;
-    clearHideTimer();
-    setChromeVisible(true);
-  };
-  const onChromeFocusOut = () => {
-    focusedInsideChrome = Boolean(chrome.contains?.(document.activeElement));
-    if (!focusedInsideChrome) scheduleHide(1800);
-  };
-  const onHotzoneEnter = () => show();
-  const onDocMouseMove = (event) => {
-    if (hoveringChrome) {
-      clearHideTimer();
-      setChromeVisible(true);
-      return;
-    }
-    const vh = typeof window !== 'undefined' ? window.innerHeight || 0 : 0;
-    const nearBottom = vh > 0 && Number.isFinite(event?.clientY) ? event.clientY >= vh - 96 : true;
-    if (nearBottom || !chrome.classList.contains('c-hide')) show();
-  };
   const onKeyDown = (event) => {
     const target = event.target;
     const editing = target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
@@ -160,6 +227,16 @@ export async function mountPresent(root, params, ctx) {
       return;
     }
     if (editing || event.metaKey || event.ctrlKey || event.altKey) return;
+    const lower = String(event.key || '').toLowerCase();
+    if (lower === 'h') {
+      event.preventDefault();
+      if (useNativeOverlay) {
+        void window.stonemarkDesktop?.togglePresentOverlayHidden?.();
+      } else if (fallbackChrome) {
+        fallbackChrome.classList.toggle('c-hide');
+      }
+      return;
+    }
     if (event.key === 'ArrowLeft' || event.key === 'PageUp') {
       event.preventDefault();
       move(-1);
@@ -173,47 +250,52 @@ export async function mountPresent(root, params, ctx) {
     }
   };
 
-  chrome.addEventListener('pointerenter', onChromeEnter);
-  chrome.addEventListener('mouseenter', onChromeEnter);
-  chrome.addEventListener('pointerleave', onChromeLeave);
-  chrome.addEventListener('mouseleave', onChromeLeave);
-  chrome.addEventListener('focusin', onChromeFocusIn);
-  chrome.addEventListener('focusout', onChromeFocusOut);
-  hotzone.addEventListener('pointerenter', onHotzoneEnter);
-  hotzone.addEventListener('mouseenter', onHotzoneEnter);
-  pillHint.addEventListener('pointerenter', onHotzoneEnter);
-  pillHint.addEventListener('mouseenter', onHotzoneEnter);
-  document.addEventListener('mousemove', onDocMouseMove);
+  const onThemeOrLocaleChanged = () => renderControls();
+
   document.addEventListener('keydown', onKeyDown);
+  window.addEventListener('stonemark:theme-changed', onThemeOrLocaleChanged);
+  window.addEventListener('stonemark:locale-changed', onThemeOrLocaleChanged);
 
   const unsubscribeSignal = window.stonemarkDesktop?.onProductPreviewSignal?.((signal) => {
     if (!ctx.isCurrent?.() || signal?.type !== 'present-key') return;
-    if (signal.direction === 'prev' || signal.key === 'ArrowLeft' || (signal.shiftKey && (signal.key === 'Space' || signal.key === ' '))) {
+    if (signal.direction === 'toggle-hidden' || signal.code === 'KeyH') return;
+    if (signal.direction === 'prev' || signal.key === 'ArrowLeft' || signal.key === 'PageUp' || (signal.shiftKey && (signal.key === 'Space' || signal.key === ' '))) {
       move(-1);
-    } else if (signal.direction === 'next' || signal.key === 'ArrowRight' || signal.key === 'Space' || signal.key === ' ') {
+    } else if (signal.direction === 'next' || signal.key === 'ArrowRight' || signal.key === 'PageDown' || signal.key === 'Space' || signal.key === ' ') {
       move(1);
     }
   });
 
-  show();
+  const unsubscribeOverlayAction = window.stonemarkDesktop?.onPresentOverlayAction?.((action) => {
+    if (!ctx.isCurrent?.() || !action || typeof action !== 'object') return;
+    if (action.type === 'prev') move(-1);
+    else if (action.type === 'next') move(1);
+    else if (action.type === 'open-page') openPageById(action.pageId);
+    else if (action.type === 'select-scenario') openScenario(action.scenarioId);
+    else if (action.type === 'annotate') navigate('/workbench/annotate');
+    else if (action.type === 'exit') navigate('/workbench');
+    else if (action.type === 'display-mode-changed') {
+      activeDisplayMode = action.displayMode === 'device' ? 'device' : 'fill';
+      updateDeviceBackdrop();
+    }
+  });
+
+  const unsubscribeViewport = window.stonemarkDesktop?.onPreviewViewport?.((vp) => {
+    if (!ctx.isCurrent?.()) return;
+    latestViewport = vp || null;
+    updateDeviceBackdrop();
+  });
+
   const unsubscribe = window.stonemarkViewBridge?.subscribe?.(() => renderControls());
   renderControls();
 
   ctx.cleanup?.(() => {
-    clearHideTimer();
-    chrome.removeEventListener('pointerenter', onChromeEnter);
-    chrome.removeEventListener('mouseenter', onChromeEnter);
-    chrome.removeEventListener('pointerleave', onChromeLeave);
-    chrome.removeEventListener('mouseleave', onChromeLeave);
-    chrome.removeEventListener('focusin', onChromeFocusIn);
-    chrome.removeEventListener('focusout', onChromeFocusOut);
-    hotzone.removeEventListener('pointerenter', onHotzoneEnter);
-    hotzone.removeEventListener('mouseenter', onHotzoneEnter);
-    pillHint.removeEventListener('pointerenter', onHotzoneEnter);
-    pillHint.removeEventListener('mouseenter', onHotzoneEnter);
-    document.removeEventListener('mousemove', onDocMouseMove);
     document.removeEventListener('keydown', onKeyDown);
+    window.removeEventListener('stonemark:theme-changed', onThemeOrLocaleChanged);
+    window.removeEventListener('stonemark:locale-changed', onThemeOrLocaleChanged);
     unsubscribeSignal?.();
+    unsubscribeOverlayAction?.();
+    unsubscribeViewport?.();
     unsubscribe?.();
     product?.classList.remove('c-present');
     void window.stonemarkDesktop?.setProductSurface?.('workbench');
@@ -228,4 +310,5 @@ export async function mountPresent(root, params, ctx) {
     await window.stonemarkViewBridge?.bindCanvas?.(null);
     return;
   }
+  renderControls();
 }
