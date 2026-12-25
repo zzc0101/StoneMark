@@ -59,7 +59,9 @@
 .c-ui .c-setting-row-desc{font-size:11.5px;color:var(--muted);line-height:1.45;margin-top:2px}
 .c-ui .c-setting-row-control{flex:none;display:flex;align-items:center;justify-content:flex-end;gap:8px}
 .c-ui .c-settings-field-compact{width:196px}
-.c-ui .c-settings-field-compact select{width:100%;height:32px;min-height:32px;font-size:12.5px}
+.c-ui .c-settings-field-compact .c-dropdown{width:100%}
+.c-ui .c-settings-field-compact select:not(.c-dropdown-native){width:100%;height:30px;min-height:30px;font-size:12px}
+.c-ui .c-settings-field .c-dropdown>.c-dropdown-native{width:1px;height:1px;min-height:0;padding:0;border:0}
 .c-ui .c-settings-seg{flex:none}
 .c-ui .c-settings-seg button{height:28px;min-height:28px;padding:0 11px;font-size:12px}
 

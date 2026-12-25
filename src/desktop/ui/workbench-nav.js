@@ -1,4 +1,4 @@
-import { h, button } from './components.js';
+import { h, button, closeAllDropdowns } from './components.js';
 import { iconEl } from './icons.js';
 import { moduleLabel, pageLabel, formatProjectDisplayName } from './labels.js';
 
@@ -65,6 +65,52 @@ export function getAdjacentPages(allPages, activePageId) {
 }
 
 /**
+ * 将下拉弹层精准定位到触发按钮正下方：上下紧挨、水平优先与触发按钮左边缘对齐，
+ * 超出容器右/左边界时自动钳位在容器内侧留白内；在无真实布局测量环境返回 null 以回退 CSS 默认位置。
+ */
+export function positionPopoverToTrigger(popover, trigger, container, options = {}) {
+  if (!popover || !trigger || !container) return null;
+  if (typeof trigger.getBoundingClientRect !== 'function' || typeof container.getBoundingClientRect !== 'function') {
+    return null;
+  }
+  const triggerRect = trigger.getBoundingClientRect();
+  const containerRect = container.getBoundingClientRect();
+  if (
+    !triggerRect || !containerRect
+    || !(triggerRect.width > 0 && triggerRect.height > 0)
+    || !(containerRect.width > 0 && containerRect.height > 0)
+  ) {
+    return null;
+  }
+  const gap = Number.isFinite(options.gap) ? Number(options.gap) : 4;
+  const edgePadding = Number.isFinite(options.edgePadding) ? Number(options.edgePadding) : 8;
+  const preferredWidth = Number.isFinite(options.preferredWidth) ? Number(options.preferredWidth) : 332;
+  const measuredWidth = typeof popover.getBoundingClientRect === 'function'
+    ? Number(popover.getBoundingClientRect()?.width) || 0
+    : 0;
+  const width = Math.min(measuredWidth > 0 ? measuredWidth : preferredWidth, Math.max(220, containerRect.width - edgePadding * 2));
+  const rawLeft = triggerRect.left - containerRect.left;
+  const maxLeft = Math.max(edgePadding, containerRect.width - edgePadding - width);
+  const left = Math.round(Math.min(Math.max(edgePadding, rawLeft), maxLeft));
+  const top = Math.max(edgePadding, Math.round(triggerRect.bottom - containerRect.top + gap));
+  const maxHeight = Math.max(140, Math.min(520, Math.floor(containerRect.height - top - 10)));
+
+  popover.style.top = `${top}px`;
+  popover.style.left = `${left}px`;
+  popover.style.right = 'auto';
+  popover.style.maxHeight = `${maxHeight}px`;
+
+  return {
+    left: containerRect.left + left,
+    top: containerRect.top + top,
+    right: containerRect.left + left + width,
+    bottom: containerRect.top + top + maxHeight,
+    width,
+    height: maxHeight,
+  };
+}
+
+/**
  * 构建工作台查看模式与标注模式共享的顶栏导航区（面包屑、上下页、动态页签栏与全部页面可搜索弹层）。
  * @param {{
  *   container: HTMLElement,
@@ -80,6 +126,7 @@ export function getAdjacentPages(allPages, activePageId) {
  *   onBackProjects: () => void,
  *   onSelectPage: (page: object) => void,
  *   onBeforeOpenPopover?: () => void,
+ *   onPopoverBoundsChange?: (rect: object|null) => void,
  *   tabAriaLabel?: string,
  * }} options
  */
@@ -90,6 +137,7 @@ export function createWorkbenchNav(options) {
     onBackProjects,
     onSelectPage,
     onBeforeOpenPopover,
+    onPopoverBoundsChange,
     tabAriaLabel = '项目页面',
   } = options;
 
@@ -132,6 +180,7 @@ export function createWorkbenchNav(options) {
       pagePopoverEl = null;
     }
     container?.classList?.remove('c-page-open');
+    onPopoverBoundsChange?.(null);
     if (pageTriggerEl) {
       pageTriggerEl.setAttribute('aria-expanded', 'false');
       pageTriggerEl.classList.remove('c-open');
@@ -242,6 +291,7 @@ export function createWorkbenchNav(options) {
     }
     const st = readState();
     if (st.disabled) return;
+    closeAllDropdowns();
     onBeforeOpenPopover?.();
     const allPages = st.pages;
     if (!allPages.length) return;
@@ -251,7 +301,7 @@ export function createWorkbenchNav(options) {
     const fileStem = (item) => String(item.path || '').split('/').filter(Boolean).pop() || '';
 
     const popover = h('div', {
-      class: 'c-rev-popover c-page-popover',
+      class: 'c-rev-popover c-page-popover c-popover-surface',
       role: 'dialog',
       'aria-label': '全部页面',
       dataset: { pagePopover: '' },
@@ -451,13 +501,21 @@ export function createWorkbenchNav(options) {
         closePagePopover({ restoreFocus: true });
       }
     };
+    const syncPopoverPosition = () => {
+      if (!pagePopoverEl || !pageTriggerEl) return;
+      const rect = positionPopoverToTrigger(pagePopoverEl, pageTriggerEl, container, { gap: 4, edgePadding: 8, preferredWidth: 332 });
+      onPopoverBoundsChange?.(rect);
+    };
+    const onWinResize = () => syncPopoverPosition();
     popover.addEventListener('wheel', onWheelStop);
     document.addEventListener?.('pointerdown', onDocPointerDown, true);
     document.addEventListener?.('keydown', onDocKeyDown, true);
+    window.addEventListener?.('resize', onWinResize);
     pagePopoverCleanup = () => {
       popover.removeEventListener('wheel', onWheelStop);
       document.removeEventListener?.('pointerdown', onDocPointerDown, true);
       document.removeEventListener?.('keydown', onDocKeyDown, true);
+      window.removeEventListener?.('resize', onWinResize);
     };
 
     pagePopoverEl = popover;
@@ -467,6 +525,7 @@ export function createWorkbenchNav(options) {
       pageTriggerEl.classList.add('c-open');
     }
     container?.append(popover);
+    syncPopoverPosition();
     listWrap.querySelector('.c-page-item.c-is-current')?.scrollIntoView?.({ block: 'nearest' });
     searchInput.focus?.();
   };

@@ -25,7 +25,7 @@ import { mountSettings } from '../views/settings.js';
 import { findIssueSources } from '../views/issue-data.js';
 import { h } from './dom.js';
 import { iconEl, svgIcon } from './icons.js';
-import { brandLogo, toast } from './components.js';
+import { brandLogo, closeAllDropdowns, enhanceSelect, toast } from './components.js';
 import { createBootSplashController } from './boot-splash.js';
 import { formatProjectDisplayName, moduleLabel, pageLabel, scenarioLabel, scenarioValue } from './labels.js';
 
@@ -869,6 +869,7 @@ function mountShell() {
 }
 
 function routePage(page, ctx) {
+  closeAllDropdowns();
   currentRouteKey = page.key;
   document.body.classList.toggle('c-standalone-viewer', page.key === 'share');
   const isCanvasRoute = ['workbench', 'annotate', 'record', 'present'].includes(page.key);
@@ -903,7 +904,7 @@ function routePage(page, ctx) {
   const title = document.createElement('h1');
   title.textContent = page.title;
   section.append(title);
-  if (page.key === 'import') return renderImport(section);
+  if (page.key === 'import') return renderImport(section, ctx);
   if (page.key === 'share') return paragraph(section, '分享将在后续阶段提供。');
   const legacyActions = {
     annotate: ['标注', () => document.querySelector('#capture')?.click()],
@@ -929,8 +930,18 @@ function emptyCard(title, description, label, action) {
   return h('section', { class: 'c-card c-empty c-empty-card' }, [h('b', { text: title }), h('span', { text: description }), action ? h('button', { class: 'c-btn c-primary', type: 'button', text: label, onclick: action }) : null]);
 }
 
-function renderImport(section) {
+function renderImport(section, ctx = {}) {
   section.replaceChildren();
+  let activeDropdowns = [];
+  const disposeDropdowns = () => {
+    for (const dd of activeDropdowns) dd.destroy?.();
+    activeDropdowns = [];
+  };
+  const registerDropdown = (dd) => {
+    activeDropdowns.push(dd);
+    return dd;
+  };
+  ctx?.cleanup?.(disposeDropdowns);
   const host = h('div', { class: 'c-import-page' });
   host.append(pageHead('START / 导入项目', '把这里登记成一个可评审的项目', '扫描本地目录，确认页面归属、默认入口和测试场景后开始评审。'));
   const body = h('div', { class: 'c-import-content' });
@@ -952,6 +963,7 @@ function renderImport(section) {
   }
 
   function renderInspected(inspected, { switchedFromChild = false } = {}) {
+    disposeDropdowns();
     const scanCount = scan.querySelector('.c-count');
     pathBar.querySelector('code').textContent = inspected.directory || inspected.name || '已选择目录';
     status.textContent = switchedFromChild
@@ -966,9 +978,12 @@ function renderImport(section) {
     const scenarios = index.scenarios || index.project?.scenarios || inspected.scenarios || [];
     const pageSelect = pages.map((page) => h('option', { value: page.pageId || page.path, text: pageLabel(page, index) }));
     const entry = h('select', { class: 'c-input', 'aria-label': '默认入口' }, pageSelect); entry.value = index.project?.entryPageId || inspected.suggestedEntryPath || pages[0]?.pageId || pages[0]?.path || '';
+    const entryDropdown = registerDropdown(enhanceSelect(entry, { size: 'md', className: 'c-dropdown-block' }));
     const name = h('input', { class: 'c-input', value: index.project?.name || inspected.name || '新项目', 'aria-label': '项目名称' });
     const viewport = h('select', { class: 'c-input', 'aria-label': '默认视口' }, [['responsive', '自适应 · 随画布'], ['desktop', '桌面 · 1440 × 900'], ['mobile', '手机 · 390 × 844']].map(([value, label]) => h('option', { value, text: label })));
+    const viewportDropdown = registerDropdown(enhanceSelect(viewport, { size: 'md', className: 'c-dropdown-block' }));
     const scenario = h('select', { class: 'c-input', 'aria-label': '默认场景' }, [h('option', { value: '', text: '继承项目默认' }), ...scenarios.map((item) => h('option', { value: scenarioValue(item), text: scenarioLabel(item, scenarios) }))]);
+    const scenarioDropdown = registerDropdown(enhanceSelect(scenario, { size: 'md', className: 'c-dropdown-block' }));
     const applyImportDefaults = async (opened) => {
       const wid = opened?.context?.workspaceId || opened?.workspaceId;
       if (!wid || !window.stonemarkDesktop?.getWorkspaceSettings || !window.stonemarkDesktop?.saveWorkspaceSettings) return;
@@ -992,7 +1007,7 @@ function renderImport(section) {
         await window.stonemarkDesktop.setPreviewViewport?.(vp, wid);
       } catch { /* 默认设置应用失败不阻断打开项目 */ }
     };
-    settings.replaceChildren(h('h2', { text: '导入设置' }), h('label', { text: '项目名称' }), name, h('label', { text: '默认入口' }), entry, h('label', { text: '默认视口' }), viewport, h('label', { text: '默认场景' }), scenario, h('p', { class: 'c-muted', text: '共享资源由项目清单统一管理；外部网络请求默认拦截，可在「项目 → 项目管理」配置外部访问域名白名单。' }));
+    settings.replaceChildren(h('h2', { text: '导入设置' }), h('label', { text: '项目名称' }), name, h('label', { text: '默认入口' }), entryDropdown, h('label', { text: '默认视口' }), viewportDropdown, h('label', { text: '默认场景' }), scenarioDropdown, h('p', { class: 'c-muted', text: '共享资源由项目清单统一管理；外部网络请求默认拦截，可在「项目 → 项目管理」配置外部访问域名白名单。' }));
     if (inspected.kind === 'project') {
       result.append(h('div', { class: 'c-import-summary' }, [h('strong', { text: `已识别项目清单：${index.project?.name || inspected.name || '未命名项目'}` }), h('span', { text: `${modules.length} 模块 · ${pages.length} 页` })]));
       const moduleList = h('div', { class: 'c-import-module-list' }); for (const module of modules) { const listed = pages.filter((page) => page.moduleId === module.id); moduleList.append(h('div', { class: 'c-import-module-row' }, [h('b', { text: moduleLabel(module) }), h('span', { text: `${listed.length} 个页面` }), h('span', { class: 'c-status c-done', text: '已识别' })])); } result.append(moduleList);
@@ -1047,7 +1062,12 @@ function renderImport(section) {
       ]));
     }
     start.textContent = '开始导入';
-    const moduleList = h('div', { class: 'c-import-page-list' }); for (const page of pages) moduleList.append(h('div', { class: 'c-import-page-row' }, [h('span', { text: pageLabel(page, index) }), h('select', { class: 'c-input c-module-select', 'aria-label': `模块归属：${pageLabel(page, index)}` }, [h('option', { value: page.suggestedModuleDirectory || '.', text: moduleLabel(page.suggestedModuleDirectory || '.') })]), h('span', { class: 'c-status c-clay', text: '待登记' })]));
+    const moduleList = h('div', { class: 'c-import-page-list' });
+    for (const page of pages) {
+      const moduleSelect = h('select', { class: 'c-input c-module-select', 'aria-label': `模块归属：${pageLabel(page, index)}` }, [h('option', { value: page.suggestedModuleDirectory || '.', text: moduleLabel(page.suggestedModuleDirectory || '.') })]);
+      const moduleDropdown = registerDropdown(enhanceSelect(moduleSelect, { size: 'md', className: 'c-dropdown-block' }));
+      moduleList.append(h('div', { class: 'c-import-page-row' }, [h('span', { text: pageLabel(page, index) }), moduleDropdown, h('span', { class: 'c-status c-clay', text: '待登记' })]));
+    }
     result.append(h('div', { class: 'c-import-summary' }, [h('strong', { text: `发现 ${pages.length} 个页面` }), h('span', { text: `${new Set(pages.map((page) => page.suggestedModuleDirectory || '.')).size} 个模块` })]), h('h3', { text: '模块状态' }), moduleList, h('h3', { text: '待登记' }), h('div', { class: 'c-chip-row' }, pages.map((page) => h('span', { class: 'c-chip c-clay', text: pageLabel(page, index) }))));
     start.onclick = async () => { start.disabled = true; try { const pageInputs = [...moduleList.querySelectorAll('.c-module-select')]; const initializedPages = pages.map((page, index) => ({ path: page.path, moduleDirectory: pageInputs[index]?.value || page.suggestedModuleDirectory || '.' })); const opened = await window.stonemarkDesktop.initializeProject(inspected.selectionToken, { name: name.value.trim() || inspected.name || '新项目', entryPath: entry.value, pages: initializedPages }); await window.stonemarkViewBridge?.adoptWorkspace?.(opened); await applyImportDefaults(opened); window.dispatchEvent(new Event('stonemark:issues-updated')); navigate('/workbench'); } catch { status.textContent = '导入失败，请检查目录后重试。'; start.disabled = false; } };
   }

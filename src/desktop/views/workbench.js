@@ -1,11 +1,25 @@
 import { navigate } from '../ui/router.js';
 import { statusText, shortHistoryMessage } from './issue-data.js';
-import { h, button, quietEmpty, timeline, toast, confirmDeleteDrafts, formatDeleteDraftsToast, getDefaultAIHost, hostDisplayName, hostSelectControl } from '../ui/components.js';
+import {
+  h,
+  button,
+  quietEmpty,
+  timeline,
+  toast,
+  confirmDeleteDrafts,
+  formatDeleteDraftsToast,
+  getDefaultAIHost,
+  hostDisplayName,
+  hostSelectControl,
+  enhanceSelect,
+  createPopoverMenu,
+  closeAllDropdowns,
+} from '../ui/components.js';
 import { iconEl } from '../ui/icons.js';
 import { moduleLabel, pageLabel, scenarioLabel, scenarioValue, formatRevisionLabel } from '../ui/labels.js';
 import { isEnglish, onLocaleChange } from '../ui/i18n.js';
 import { registerWorkbenchKeyHandler } from '../ui/shortcuts.js';
-import { createWorkbenchNav } from '../ui/workbench-nav.js';
+import { createWorkbenchNav, positionPopoverToTrigger } from '../ui/workbench-nav.js';
 
 const ONBOARDING_STORAGE_KEY = 'stonemark.onboarding.v1';
 const STAGE_HANDOFF_TTL_MS = 15000;
@@ -66,7 +80,8 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
   const page = h('div', { class: 'c-workbench-view' });
   const header = h('header', { class: 'c-page-head c-workbench-head' });
   const artboardFrame = h('div', { class: 'c-artboard-frame', 'aria-hidden': 'true' });
-  const canvasSlot = h('div', { class: 'c-artboard c-product-canvas', id: 'c-product-canvas' }, [artboardFrame]);
+  const canvasFreezeImg = h('img', { class: 'c-canvas-freeze-frame', alt: '', 'aria-hidden': 'true', hidden: true });
+  const canvasSlot = h('div', { class: 'c-artboard c-product-canvas', id: 'c-product-canvas' }, [artboardFrame, canvasFreezeImg]);
   const loadingBar = h('div', { class: 'c-canvas-loading-bar', 'aria-hidden': 'true' });
   const canvasWrap = h('div', { class: 'c-canvas' }, [loadingBar, canvasSlot]);
   const canvasBar = h('div', { class: 'c-canvas-bar', role: 'region', 'aria-label': '画布停靠控制栏' });
@@ -120,11 +135,13 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
   let previewLoading = false;
   let previewLoadingTimer = null;
   let locatedRowTimer = null;
-  let activePopover = null;
-  let activePopoverCleanup = null;
-  let activePopoverOwner = null;
   let customVpDialog = null;
   let customVpOwner = null;
+  let sceneDropdown = null;
+  let vpPopoverMenu = null;
+  let morePopoverMenu = null;
+  let zoomPopoverMenu = null;
+  let hostSelectDropdown = null;
   let canvasBoundToSlot = false;
   let revExtraItems = [];
   let revNextOffset = current.history?.nextOffset ?? null;
@@ -262,6 +279,77 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
     updateCanvasBar();
   };
 
+  const pagePopoverCanvasOwner = Symbol('workbench-page-popover');
+  const revPopoverCanvasOwner = Symbol('workbench-rev-popover');
+  const sceneDropdownCanvasOwner = Symbol('workbench-scene-dropdown');
+  const vpMenuCanvasOwner = Symbol('workbench-vp-menu');
+  const zoomMenuCanvasOwner = Symbol('workbench-zoom-menu');
+  const moreMenuCanvasOwner = Symbol('workbench-more-menu');
+  const hostSelectCanvasOwner = Symbol('workbench-host-select');
+  const frozenOverlayOwners = new Set();
+  const overlayFreezeTokens = new Map();
+
+  const hideCanvasFreezeFrame = () => {
+    canvasFreezeImg.hidden = true;
+    if (typeof canvasFreezeImg.removeAttribute === 'function') canvasFreezeImg.removeAttribute('src');
+    else canvasFreezeImg.src = '';
+  };
+
+  const rectsOverlap = (a, b) => Boolean(
+    a && b
+    && a.width > 0 && a.height > 0
+    && b.width > 0 && b.height > 0
+    && a.left < b.right && a.right > b.left
+    && a.top < b.bottom && a.bottom > b.top,
+  );
+
+  const releaseOverlayCanvasFreeze = (owner) => {
+    overlayFreezeTokens.set(owner, (overlayFreezeTokens.get(owner) || 0) + 1);
+    if (!frozenOverlayOwners.delete(owner)) return;
+    const restorePromise = window.stonemarkReviewCanvas?.restore?.(owner);
+    void Promise.resolve(restorePromise).catch(() => undefined).finally(() => {
+      if (frozenOverlayOwners.size === 0) hideCanvasFreezeFrame();
+    });
+  };
+
+  const syncOverlayCanvasFreeze = (owner, popoverRect) => {
+    const slotRect = typeof canvasSlot.getBoundingClientRect === 'function' ? canvasSlot.getBoundingClientRect() : null;
+    const overlapsCanvas = rectsOverlap(popoverRect, slotRect);
+    if (!overlapsCanvas) {
+      releaseOverlayCanvasFreeze(owner);
+      return;
+    }
+    if (frozenOverlayOwners.has(owner)) return;
+    const token = (overlayFreezeTokens.get(owner) || 0) + 1;
+    overlayFreezeTokens.set(owner, token);
+    const needSnapshot = frozenOverlayOwners.size === 0 && typeof window.stonemarkDesktop?.snapshotPreviewFrame === 'function';
+    frozenOverlayOwners.add(owner);
+    void (async () => {
+      if (needSnapshot) {
+        try {
+          const snap = await window.stonemarkDesktop.snapshotPreviewFrame();
+          if (overlayFreezeTokens.get(owner) !== token || !ctx.isCurrent?.()) return;
+          if (snap?.dataUrl && snap?.bounds?.width > 0 && snap?.bounds?.height > 0) {
+            canvasFreezeImg.style.left = `${snap.bounds.x}px`;
+            canvasFreezeImg.style.top = `${snap.bounds.y}px`;
+            canvasFreezeImg.style.width = `${snap.bounds.width}px`;
+            canvasFreezeImg.style.height = `${snap.bounds.height}px`;
+            canvasFreezeImg.src = snap.dataUrl;
+            await canvasFreezeImg.decode?.().catch(() => undefined);
+            if (overlayFreezeTokens.get(owner) !== token || !ctx.isCurrent?.()) return;
+            canvasFreezeImg.hidden = false;
+          }
+        } catch { /* 截图不可用时仍继续挂起防原生画布裁切弹层 */ }
+      }
+      if (overlayFreezeTokens.get(owner) !== token || !ctx.isCurrent?.()) return;
+      await window.stonemarkReviewCanvas?.suspend?.(owner);
+      if (overlayFreezeTokens.get(owner) !== token || !ctx.isCurrent?.()) {
+        void window.stonemarkReviewCanvas?.restore?.(owner);
+        if (frozenOverlayOwners.size === 0) hideCanvasFreezeFrame();
+      }
+    })();
+  };
+
   const closePagePopover = ({ restoreFocus = false } = {}) => {
     workbenchNav?.closePagePopover({ restoreFocus });
   };
@@ -277,6 +365,7 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
     }
     renderRevPopoverContent = null;
     page.classList.remove('c-rev-open');
+    releaseOverlayCanvasFreeze(revPopoverCanvasOwner);
     if (revTriggerEl) {
       revTriggerEl.setAttribute('aria-expanded', 'false');
       revTriggerEl.classList.remove('c-open');
@@ -284,26 +373,55 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
     }
   };
 
+  const closeCustomPopovers = () => {
+    closeRevisionPopover();
+    closePagePopover();
+  };
+
   const closeNonPagePopovers = () => {
     closeRevisionPopover();
-    if (activePopoverCleanup) {
-      activePopoverCleanup();
-      activePopoverCleanup = null;
-    }
-    if (activePopover) {
-      activePopover.remove();
-      activePopover = null;
-    }
-    if (activePopoverOwner) {
-      const owner = activePopoverOwner;
-      activePopoverOwner = null;
-      void window.stonemarkReviewCanvas?.restore?.(owner);
-    }
+    closeAllDropdowns();
   };
 
   const closeActivePopover = () => {
     closeNonPagePopovers();
     closePagePopover();
+  };
+
+  const destroyHeaderDropdowns = () => {
+    sceneDropdown?.destroy?.();
+    sceneDropdown = null;
+    vpPopoverMenu?.destroy?.();
+    vpPopoverMenu = null;
+    morePopoverMenu?.destroy?.();
+    morePopoverMenu = null;
+  };
+
+  const destroyCanvasBarMenus = () => {
+    zoomPopoverMenu?.destroy?.();
+    zoomPopoverMenu = null;
+  };
+
+  const destroyItemsDropdowns = () => {
+    hostSelectDropdown?.destroy?.();
+    hostSelectDropdown = null;
+  };
+
+  const bindMenuTriggerKeys = (triggerEl, getMenu) => {
+    triggerEl.addEventListener('keydown', (event) => {
+      if (triggerEl.disabled) return;
+      const menu = getMenu();
+      if (!menu || menu.isOpen()) return;
+      if (event.key === 'ArrowDown' || event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        event.stopPropagation();
+        menu.open({ initialFocus: 'selected' });
+      } else if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        event.stopPropagation();
+        menu.open({ initialFocus: 'last' });
+      }
+    });
   };
 
   const closeCustomViewportDialog = () => {
@@ -317,37 +435,6 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
       customVpOwner = null;
       void window.stonemarkReviewCanvas?.restore?.(owner);
     }
-  };
-
-  const openDomPopover = async (hostContainer, menuEl, suspendCanvas = true) => {
-    closeActivePopover();
-    const owner = suspendCanvas ? Symbol('workbench-popover') : null;
-    if (owner) {
-      activePopoverOwner = owner;
-      await window.stonemarkReviewCanvas?.suspend?.(owner);
-      if (!ctx.isCurrent?.() || activePopoverOwner !== owner) {
-        void window.stonemarkReviewCanvas?.restore?.(owner);
-        return;
-      }
-    }
-    activePopover = menuEl;
-    hostContainer.append(menuEl);
-    const onDocPointerDown = (event) => {
-      if (!hostContainer.contains?.(event.target)) closeActivePopover();
-    };
-    const onDocKeyDown = (event) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopPropagation();
-        closeActivePopover();
-      }
-    };
-    document.addEventListener?.('pointerdown', onDocPointerDown, true);
-    document.addEventListener?.('keydown', onDocKeyDown, true);
-    activePopoverCleanup = () => {
-      document.removeEventListener?.('pointerdown', onDocPointerDown, true);
-      document.removeEventListener?.('keydown', onDocKeyDown, true);
-    };
   };
 
   const syncArtboardFrame = () => {
@@ -645,127 +732,37 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
     widthInput.select?.();
   };
 
-  const openViewportMenu = async (trigger, hostContainer) => {
+  const buildViewportMenuItems = () => {
     const activeId = matchPresetId(viewportState);
-    if (typeof window.stonemarkDesktop?.showContextMenu === 'function') {
-      closeActivePopover();
-      const menuItems = [
-        ...VIEWPORT_PRESETS.map((preset) => ({
-          id: `vp:${preset.id}`,
-          label: preset.label,
-          type: 'radio',
-          checked: preset.id === activeId,
-        })),
-        { type: 'separator' },
-        { id: 'vp:custom', label: '自定义宽高…', type: 'radio', checked: activeId === 'custom' },
-      ];
-      let anchor = null;
-      if (trigger && typeof trigger.getBoundingClientRect === 'function') {
-        const rect = trigger.getBoundingClientRect();
-        if (rect && Number.isFinite(rect.left) && Number.isFinite(rect.bottom)) {
-          anchor = { x: Math.round(rect.left), y: Math.round(rect.bottom + 4) };
-        }
-      }
-      try {
-        const chosenId = await window.stonemarkDesktop.showContextMenu(menuItems, anchor);
-        if (!chosenId || !ctx.isCurrent?.()) return;
-        if (chosenId === 'vp:custom') {
-          await openCustomViewportDialog();
-          return;
-        }
-        const targetPreset = VIEWPORT_PRESETS.find((item) => `vp:${item.id}` === chosenId);
-        if (targetPreset) await applyViewportInput(targetPreset.input);
-      } catch { /* 忽略取消或原生菜单不可用 */ }
-      return;
-    }
-
-    if (activePopover && activePopover.parentElement === hostContainer) {
-      closeActivePopover();
-      return;
-    }
-    const popover = h('div', { class: 'c-wb-vp-popover', role: 'menu', 'aria-label': '预览视口断点' }, [
-      ...VIEWPORT_PRESETS.map((preset) => button([
-        h('span', { class: 'c-wb-vp-opt-main' }, [
-          iconEl(preset.icon, 'c-wb-vp-opt-icon'),
-          h('span', { text: preset.shortLabel }),
-        ]),
-        h('span', { class: 'c-wb-vp-dim', text: preset.dim }),
-      ], {
-        class: `c-wb-vp-option${preset.id === activeId ? ' c-on' : ''}`,
-        role: 'menuitemradio',
-        'aria-checked': String(preset.id === activeId),
-        onClick: () => {
-          closeActivePopover();
-          void applyViewportInput(preset.input);
-        },
+    return [
+      ...VIEWPORT_PRESETS.map((preset) => ({
+        id: preset.id,
+        label: preset.shortLabel,
+        meta: preset.dim,
+        icon: preset.icon,
+        selected: preset.id === activeId,
       })),
-      h('div', { class: 'c-wb-more-sep', role: 'separator' }),
-      button([
-        h('span', { class: 'c-wb-vp-opt-main' }, [
-          iconEl('settings', 'c-wb-vp-opt-icon'),
-          h('span', { text: '自定义宽高…' }),
-        ]),
-        h('span', { class: 'c-wb-vp-dim', text: activeId === 'custom' ? `${viewportState.width}×${viewportState.height}` : '240–2560' }),
-      ], {
-        class: `c-wb-vp-option${activeId === 'custom' ? ' c-on' : ''}`,
-        role: 'menuitem',
-        onClick: () => {
-          closeActivePopover();
-          void openCustomViewportDialog();
-        },
-      }),
-    ]);
-    await openDomPopover(hostContainer, popover, true);
+      { type: 'separator' },
+      {
+        id: 'custom',
+        label: '自定义宽高…',
+        meta: activeId === 'custom' ? `${viewportState.width}×${viewportState.height}` : '240–2560',
+        icon: 'settings',
+        selected: activeId === 'custom',
+      },
+    ];
   };
 
-  const openZoomPresetMenu = async (trigger, hostContainer) => {
+  const buildZoomPresetMenuItems = () => {
     const currentScale = Number(viewportState.displayScale) || 1;
     const isFit = !viewportState.isCustomZoom && !viewportState.isPanned;
-    if (typeof window.stonemarkDesktop?.showContextMenu === 'function') {
-      closeActivePopover();
-      const menuItems = ZOOM_PRESET_ITEMS.map((item) => ({
-        id: `zoom:${item.id}`,
-        label: item.shortcut ? `${item.label} (${item.shortcut})` : item.label,
-        type: 'radio',
-        checked: item.id === 'fit' ? isFit : (!isFit && Math.abs(currentScale - item.scale) <= 0.02),
-      }));
-      let anchor = null;
-      if (trigger && typeof trigger.getBoundingClientRect === 'function') {
-        const rect = trigger.getBoundingClientRect();
-        if (rect && Number.isFinite(rect.left) && Number.isFinite(rect.top)) {
-          anchor = { x: Math.round(rect.left), y: Math.round(Math.max(8, rect.top - 148)) };
-        }
-      }
-      try {
-        const chosenId = await window.stonemarkDesktop.showContextMenu(menuItems, anchor);
-        if (chosenId?.startsWith('zoom:') && ctx.isCurrent?.()) {
-          await applyZoomPreset(chosenId.slice(5));
-        }
-      } catch { /* 忽略取消或原生菜单不可用 */ }
-      return;
-    }
-
-    if (activePopover && activePopover.parentElement === hostContainer) {
-      closeActivePopover();
-      return;
-    }
-    const popover = h('div', { class: 'c-wb-zoom-popover', role: 'menu', 'aria-label': '缩放比例预设' }, ZOOM_PRESET_ITEMS.map((item) => {
-      const checked = item.id === 'fit' ? isFit : (!isFit && Math.abs(currentScale - item.scale) <= 0.02);
-      return button([
-        h('span', { text: item.label }),
-        item.shortcut ? h('kbd', { class: 'c-wb-dock-kbd', text: item.shortcut }) : null,
-      ], {
-        class: `c-wb-zoom-option${checked ? ' c-on' : ''}`,
-        role: 'menuitemradio',
-        'aria-checked': String(checked),
-        dataset: { zoomPreset: item.id },
-        onClick: () => {
-          closeActivePopover();
-          void applyZoomPreset(item.id);
-        },
-      });
+    return ZOOM_PRESET_ITEMS.map((item) => ({
+      id: item.id,
+      label: item.label,
+      shortcut: item.shortcut || '',
+      selected: item.id === 'fit' ? isFit : (!isFit && Math.abs(currentScale - item.scale) <= 0.02),
+      dataset: { zoomPreset: item.id },
     }));
-    await openDomPopover(hostContainer, popover, true);
   };
 
   const buildCanvasBar = () => {
@@ -853,23 +850,46 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
       dataset: { canvasZoom: 'out' },
       onClick: () => void stepZoom('out'),
     });
+    destroyCanvasBarMenus();
     const zoomPctEl = h('span', { class: 'c-wb-zoom-pct', text: zoomPercentText() });
     const zoomValueBtn = button([zoomPctEl, iconEl('chevron-down', 'c-wb-zoom-caret-icon')], {
       class: 'c-sm c-wb-zoom-value',
       'aria-label': '缩放比例预设',
       'aria-haspopup': 'menu',
+      'aria-expanded': 'false',
       'data-tooltip': '缩放比例预设',
       'data-tooltip-kbd': '0 / 1',
       dataset: { canvasZoom: 'reset', canvasZoomMenu: '' },
       onClick: (event) => {
-        if (typeof window.stonemarkDesktop?.showContextMenu === 'function') {
+        const hasPopoverHost = Boolean(
+          typeof window.stonemarkDesktop?.showContextMenu === 'function'
+          || document.querySelector?.('.c-ui'),
+        );
+        if (hasPopoverHost && zoomPopoverMenu) {
           event.stopPropagation();
-          void openZoomPresetMenu(event.currentTarget, zoomPillHost);
+          zoomPopoverMenu.toggle();
         } else {
           void stepZoom('reset');
         }
       },
     });
+    zoomPopoverMenu = createPopoverMenu({
+      trigger: zoomValueBtn,
+      role: 'menu',
+      ariaLabel: '缩放比例预设',
+      className: 'c-wb-zoom-menu',
+      placement: 'top-end',
+      minWidth: 156,
+      items: buildZoomPresetMenuItems,
+      onSelect: (item) => {
+        if (item?.id) void applyZoomPreset(item.id);
+      },
+      onOpenChange: (opened) => {
+        if (opened) closeCustomPopovers();
+      },
+      onBoundsChange: (rect) => syncOverlayCanvasFreeze(zoomMenuCanvasOwner, rect),
+    });
+    bindMenuTriggerKeys(zoomValueBtn, () => zoomPopoverMenu);
     const zoomInBtn = button(iconEl('plus'), {
       class: 'c-sm c-wb-zoom-btn',
       'aria-label': '放大画布',
@@ -1214,11 +1234,12 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
       closeRevisionPopover();
       return;
     }
+    closeAllDropdowns();
     closeActivePopover();
     revVisibleLimit = REV_PAGE_SIZE;
 
     const popover = h('div', {
-      class: 'c-rev-popover',
+      class: 'c-rev-popover c-popover-surface',
       role: 'dialog',
       'aria-label': '历史版本',
       dataset: { revPopover: '' },
@@ -1237,6 +1258,19 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
     });
     const headTop = h('div', { class: 'c-rev-head-top' }, [headTitle, refreshBtn]);
 
+    let visibleRevItems = [];
+    let revActiveIdx = -1;
+
+    const syncRevActiveRow = ({ scroll = false } = {}) => {
+      const rows = [...listWrap.querySelectorAll('.c-rev-item')];
+      rows.forEach((row, idx) => {
+        row.classList.toggle('c-is-active', idx === revActiveIdx);
+      });
+      if (scroll && revActiveIdx >= 0 && rows[revActiveIdx]) {
+        rows[revActiveIdx].scrollIntoView?.({ block: 'nearest' });
+      }
+    };
+
     const searchInput = h('input', {
       type: 'search',
       class: 'c-rev-search-input',
@@ -1253,6 +1287,7 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
       dataset: { revSearchClear: '' },
       onClick: () => {
         revSearchQuery = '';
+        revActiveIdx = 0;
         searchInput.value = '';
         searchClearBtn.hidden = true;
         revVisibleLimit = REV_PAGE_SIZE;
@@ -1262,6 +1297,7 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
     });
     searchInput.addEventListener('input', (event) => {
       revSearchQuery = String(event.target?.value ?? '');
+      revActiveIdx = 0;
       searchClearBtn.hidden = !revSearchQuery;
       revVisibleLimit = REV_PAGE_SIZE;
       renderContent();
@@ -1280,6 +1316,7 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
       onClick: () => {
         if (revFilterMode === 'all') return;
         revFilterMode = 'all';
+        revActiveIdx = 0;
         revVisibleLimit = REV_PAGE_SIZE;
         syncFilterTabs();
         renderContent();
@@ -1293,6 +1330,7 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
       onClick: () => {
         if (revFilterMode === 'key') return;
         revFilterMode = 'key';
+        revActiveIdx = 0;
         revVisibleLimit = REV_PAGE_SIZE;
         syncFilterTabs();
         renderContent();
@@ -1327,6 +1365,15 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
       });
 
       const visibleItems = filtered.slice(0, revVisibleLimit);
+      visibleRevItems = visibleItems;
+      if (!visibleItems.length) {
+        revActiveIdx = -1;
+      } else if (revActiveIdx < 0) {
+        const curIdx = visibleItems.findIndex((rev) => rev.revisionId === currentRev);
+        revActiveIdx = curIdx >= 0 ? curIdx : 0;
+      } else if (revActiveIdx >= visibleItems.length) {
+        revActiveIdx = visibleItems.length - 1;
+      }
       listWrap.replaceChildren();
 
       if (!visibleItems.length) {
@@ -1340,6 +1387,7 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
               onClick: () => {
                 revSearchQuery = '';
                 revFilterMode = 'all';
+                revActiveIdx = 0;
                 searchInput.value = '';
                 searchClearBtn.hidden = true;
                 syncFilterTabs();
@@ -1350,10 +1398,11 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
             : null,
         ]));
       } else {
-        for (const rev of visibleItems) {
+        visibleItems.forEach((rev, idx) => {
           const isLatest = rev.revisionId === latestRev;
           const isBaseline = Boolean(baselineRev && rev.revisionId === baselineRev);
           const isCurrent = rev.revisionId === currentRev;
+          const isFocused = idx === revActiveIdx;
           const timeStr = formatRevisionTime(rev.createdAt);
           const summaryStr = formatRevisionSummary(rev);
           const metaParts = [timeStr, summaryStr].filter(Boolean);
@@ -1407,13 +1456,19 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
             : null;
 
           const rowActions = h('div', { class: 'c-rev-item-actions' }, [baselineBtn, compareBtn]);
-          listWrap.append(h('div', {
-            class: `c-rev-item${isCurrent ? ' c-is-current' : ''}`,
+          const rowEl = h('div', {
+            class: `c-rev-item${isCurrent ? ' c-is-current' : ''}${isFocused ? ' c-is-active' : ''}`,
             role: 'option',
             'aria-selected': String(isCurrent),
-            dataset: { revItem: rev.revisionId },
-          }, [rowMain, rowActions]));
-        }
+            dataset: { revItem: rev.revisionId, revIndex: String(idx) },
+            onMouseenter: () => {
+              if (revActiveIdx === idx) return;
+              revActiveIdx = idx;
+              syncRevActiveRow({ scroll: false });
+            },
+          }, [rowMain, rowActions]);
+          listWrap.append(rowEl);
+        });
       }
 
       if (filtered.length > revVisibleLimit || hasServerMore) {
@@ -1454,6 +1509,43 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
       popoverFoot.replaceChildren(...footNodes);
     };
 
+    const handleRevNavKeyDown = (event) => {
+      if (!visibleRevItems.length) return;
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        event.stopPropagation();
+        revActiveIdx = revActiveIdx < 0 ? 0 : (revActiveIdx + 1) % visibleRevItems.length;
+        syncRevActiveRow({ scroll: true });
+      } else if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        event.stopPropagation();
+        revActiveIdx = revActiveIdx < 0
+          ? visibleRevItems.length - 1
+          : (revActiveIdx - 1 + visibleRevItems.length) % visibleRevItems.length;
+        syncRevActiveRow({ scroll: true });
+      } else if (event.key === 'Home' && event.target !== searchInput) {
+        event.preventDefault();
+        event.stopPropagation();
+        revActiveIdx = 0;
+        syncRevActiveRow({ scroll: true });
+      } else if (event.key === 'End' && event.target !== searchInput) {
+        event.preventDefault();
+        event.stopPropagation();
+        revActiveIdx = visibleRevItems.length - 1;
+        syncRevActiveRow({ scroll: true });
+      } else if (event.key === 'Enter' && event.target === searchInput) {
+        event.preventDefault();
+        event.stopPropagation();
+        const chosenRev = visibleRevItems[revActiveIdx];
+        if (chosenRev?.revisionId) openRevisionVersion(chosenRev.revisionId);
+      }
+    };
+    searchInput.addEventListener('keydown', handleRevNavKeyDown);
+    popover.addEventListener('keydown', (event) => {
+      if (event.target === searchInput) return;
+      handleRevNavKeyDown(event);
+    });
+
     popover.append(popoverHead, listWrap, popoverFoot);
     renderRevPopoverContent = renderContent;
     renderContent();
@@ -1472,13 +1564,21 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
         closeRevisionPopover({ restoreFocus: true });
       }
     };
+    const syncRevPopoverPosition = () => {
+      if (!revPopoverEl || !revTriggerEl) return;
+      const rect = positionPopoverToTrigger(revPopoverEl, revTriggerEl, page, { gap: 4, edgePadding: 8, preferredWidth: 332 });
+      syncOverlayCanvasFreeze(revPopoverCanvasOwner, rect);
+    };
+    const onRevWinResize = () => syncRevPopoverPosition();
     popover.addEventListener('wheel', onWheelStop);
     document.addEventListener?.('pointerdown', onDocPointerDown, true);
     document.addEventListener?.('keydown', onDocKeyDown, true);
+    window.addEventListener?.('resize', onRevWinResize);
     revPopoverCleanup = () => {
       popover.removeEventListener('wheel', onWheelStop);
       document.removeEventListener?.('pointerdown', onDocPointerDown, true);
       document.removeEventListener?.('keydown', onDocKeyDown, true);
+      window.removeEventListener?.('resize', onRevWinResize);
     };
 
     revPopoverEl = popover;
@@ -1488,6 +1588,7 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
       revTriggerEl.classList.add('c-open');
     }
     page.append(popover);
+    syncRevPopoverPosition();
     searchInput.focus?.();
   };
 
@@ -1524,53 +1625,18 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
     const preview = current.preview;
     const isWorkspace = current.context?.kind === 'workspace' && Boolean(current.workspaceId);
     const items = [
-      { id: 'refresh', label: '刷新' },
-      { id: 'open-external', label: '在浏览器打开' },
-      { id: 'refresh-revisions', label: '刷新版本', enabled: isWorkspace },
+      { id: 'refresh', label: '刷新', icon: 'refresh' },
+      { id: 'open-external', label: '在浏览器打开', icon: 'external' },
+      { id: 'refresh-revisions', label: '刷新版本', icon: 'clock', disabled: !isWorkspace },
     ];
     if (isWorkspace) {
-      items.push({ id: 'set-baseline', label: '设为演示基线', enabled: Boolean(preview?.revisionId) });
+      items.push({ id: 'set-baseline', label: '设为演示基线', icon: 'check', disabled: !preview?.revisionId });
     }
     items.push(
       { type: 'separator' },
-      { id: 'reset-view', label: '重置视图' },
+      { id: 'reset-view', label: '重置视图', icon: 'fit' },
     );
     return items;
-  };
-
-  const openMoreMenu = async (trigger, hostContainer) => {
-    const items = buildMoreMenuItems();
-    if (typeof window.stonemarkDesktop?.showContextMenu === 'function') {
-      closeActivePopover();
-      let anchor = null;
-      if (trigger && typeof trigger.getBoundingClientRect === 'function') {
-        const rect = trigger.getBoundingClientRect();
-        if (rect && Number.isFinite(rect.left) && Number.isFinite(rect.bottom)) {
-          anchor = { x: Math.round(rect.left), y: Math.round(rect.bottom + 4) };
-        }
-      }
-      try {
-        const chosenId = await window.stonemarkDesktop.showContextMenu(items, anchor);
-        if (chosenId) await handleWorkbenchAction(chosenId);
-      } catch { /* 忽略取消或原生菜单不可用 */ }
-      return;
-    }
-    if (activePopover && activePopover.parentElement === hostContainer) {
-      closeActivePopover();
-      return;
-    }
-    const menuEl = h('div', { class: 'c-wb-more-menu', role: 'menu' }, items.map((item) => {
-      if (item.type === 'separator') return h('div', { class: 'c-wb-more-sep', role: 'separator' });
-      return button(item.label, {
-        role: 'menuitem',
-        disabled: item.enabled === false,
-        onClick: () => {
-          closeActivePopover();
-          void handleWorkbenchAction(item.id);
-        },
-      });
-    }));
-    await openDomPopover(hostContainer, menuEl, true);
   };
 
   const openPageById = (targetPageId) => {
@@ -1598,10 +1664,12 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
     onBackProjects: () => navigate('/projects'),
     onSelectPage: (item) => openPageById(item.pageId),
     onBeforeOpenPopover: () => closeNonPagePopovers(),
+    onPopoverBoundsChange: (rect) => syncOverlayCanvasFreeze(pagePopoverCanvasOwner, rect),
     tabAriaLabel: '项目页面',
   });
 
   const renderHeader = () => {
+    destroyHeaderDropdowns();
     closeActivePopover();
     header.replaceChildren(h('div', { class: 'c-workbench-heading c-sr-only' }, [h('h1', { text: '工作台' })]));
     const preview = current.preview;
@@ -1617,10 +1685,22 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
       const sceneSelect = h('select', { class: 'c-wb-select', 'aria-label': '演示场景', onChange: (event) => {
         if (preview?.revisionId) void window.stonemarkDesktop?.openRevision?.(current.workspaceId, preview.revisionId, event.target.value || null, false, preview.pageId ?? undefined);
       } }, [h('option', { value: '', text: '默认场景', selected: !currentScene }), ...scenarios.map((item) => h('option', { value: scenarioValue(item), text: scenarioLabel(item, scenarios), selected: scenarioValue(item) === currentScene }))]);
-      actions.append(h('div', { class: 'c-wb-select-wrap c-wb-scene-wrap', 'data-tooltip': '切换演示场景' }, [
-        iconEl('layers', 'c-wb-select-icon'),
-        sceneSelect,
-      ]));
+      sceneSelect.value = currentScene;
+      sceneDropdown = enhanceSelect(sceneSelect, {
+        size: 'sm',
+        icon: 'layers',
+        className: 'c-wb-scene-dropdown',
+        tooltip: '切换演示场景',
+        placement: 'bottom-start',
+        matchTriggerWidth: false,
+        minWidth: 152,
+        onOpenChange: (opened) => {
+          if (opened) closeCustomPopovers();
+        },
+        onBoundsChange: (rect) => syncOverlayCanvasFreeze(sceneDropdownCanvasOwner, rect),
+      });
+      sceneDropdown.sync();
+      actions.append(sceneDropdown);
     }
 
     const { items: mergedRevisions, latestRev, baselineRev, currentRev, nextOffset } = getMergedRevisions();
@@ -1689,13 +1769,37 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
         class: 'c-sm c-wb-vp-btn',
         'aria-label': `预览视口：${viewportCaption()}`,
         'aria-haspopup': 'menu',
+        'aria-expanded': 'false',
         'data-tooltip': `预览视口 · ${viewportCaption()}`,
         dataset: { wbViewport: '' },
         onClick: (event) => {
           event.stopPropagation();
-          void openViewportMenu(event.currentTarget, vpWrap);
+          vpPopoverMenu?.toggle();
         },
       });
+      vpPopoverMenu = createPopoverMenu({
+        trigger: vpBtn,
+        role: 'menu',
+        ariaLabel: '预览视口断点',
+        className: 'c-wb-vp-menu',
+        placement: 'bottom-end',
+        minWidth: 216,
+        items: buildViewportMenuItems,
+        onSelect: (item) => {
+          if (!item?.id || !ctx.isCurrent?.()) return;
+          if (item.id === 'custom') {
+            void openCustomViewportDialog();
+            return;
+          }
+          const targetPreset = VIEWPORT_PRESETS.find((preset) => preset.id === item.id);
+          if (targetPreset) void applyViewportInput(targetPreset.input);
+        },
+        onOpenChange: (opened) => {
+          if (opened) closeCustomPopovers();
+        },
+        onBoundsChange: (rect) => syncOverlayCanvasFreeze(vpMenuCanvasOwner, rect),
+      });
+      bindMenuTriggerKeys(vpBtn, () => vpPopoverMenu);
       vpWrap.append(vpBtn);
       actions.append(vpWrap);
     }
@@ -1705,13 +1809,31 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
       class: 'c-icon-tool c-icon-tool-sm c-icon-tool-outlined c-wb-more-btn c-wb-icon-btn',
       'aria-label': '更多操作',
       'aria-haspopup': 'menu',
+      'aria-expanded': 'false',
       'data-tooltip': '更多操作',
       dataset: { wbMore: '' },
       onClick: (event) => {
         event.stopPropagation();
-        void openMoreMenu(event.currentTarget, moreHost);
+        morePopoverMenu?.toggle();
       },
     });
+    morePopoverMenu = createPopoverMenu({
+      trigger: moreBtn,
+      role: 'menu',
+      ariaLabel: '更多操作',
+      className: 'c-wb-more-dropdown-menu',
+      placement: 'bottom-end',
+      minWidth: 168,
+      items: buildMoreMenuItems,
+      onSelect: (item) => {
+        if (item?.id) void handleWorkbenchAction(item.id);
+      },
+      onOpenChange: (opened) => {
+        if (opened) closeCustomPopovers();
+      },
+      onBoundsChange: (rect) => syncOverlayCanvasFreeze(moreMenuCanvasOwner, rect),
+    });
+    bindMenuTriggerKeys(moreBtn, () => morePopoverMenu);
     moreHost.append(moreBtn);
     actions.append(moreHost);
 
@@ -1923,12 +2045,13 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
       left.append(list);
       const note = h('p', { class: 'c-muted c-wb-selection-note', text: formatSelectionNoteText() });
       left.append(note);
-      const hostSelect = hostSelectControl({ value: selectedHost, onChange: (next) => { selectedHost = next; updateSelection(); } });
-      const hostTitle = hostSelect?.getAttribute?.('title');
-      if (hostTitle) {
-        hostSelect.setAttribute?.('data-tooltip', hostTitle);
-        hostSelect.removeAttribute?.('title');
-      }
+      destroyItemsDropdowns();
+      const hostSelect = hostSelectControl({
+        value: selectedHost,
+        onChange: (next) => { selectedHost = next; updateSelection(); },
+        onBoundsChange: (rect) => syncOverlayCanvasFreeze(hostSelectCanvasOwner, rect),
+      });
+      hostSelectDropdown = hostSelect;
       sendButton = button(formatSendButtonText(), { tone: 'primary', disabled: chosen.size === 0, onClick: async (event) => {
         const selected = [...chosen].map((id) => found.get(id)).filter(Boolean);
         if (!selected.length) return;
@@ -1981,8 +2104,6 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
     current = value;
     if (workspaceChanged) {
       resetRevisionPopoverState();
-      pageSearchQuery = '';
-      pageActiveIdx = 0;
     } else if (value.history?.baseline?.revisionId) {
       revBaselineOverride = null;
     }
@@ -2171,6 +2292,9 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
 
   ctx.cleanup?.(() => {
     renderSerial++;
+    destroyHeaderDropdowns();
+    destroyCanvasBarMenus();
+    destroyItemsDropdowns();
     closeActivePopover();
     closeCustomViewportDialog();
     unregisterWorkbenchKeys();
@@ -2188,6 +2312,8 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
     }
     stopStagePan();
     workbenchNav.cleanup();
+    for (const owner of [...frozenOverlayOwners]) releaseOverlayCanvasFreeze(owner);
+    hideCanvasFreezeFrame();
     stage.removeEventListener('wheel', onStageWheel);
     canvasWrap.removeEventListener('pointerdown', onCanvasPointerDown);
     canvasWrap.removeEventListener('pointermove', onCanvasPointerMove);

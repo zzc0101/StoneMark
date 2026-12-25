@@ -2,7 +2,7 @@ import { h } from '../ui/dom.js';
 import { navigate } from '../ui/router.js';
 import { statusText } from './issue-data.js';
 import { formatProjectDisplayName, formatRevisionLabel, pageLabel } from '../ui/labels.js';
-import { priority, quietEmpty, searchInput, confirmDeleteDrafts, formatDeleteDraftsToast, toast, getDefaultAIHost, hostSelectControl } from '../ui/components.js';
+import { priority, quietEmpty, searchInput, confirmDeleteDrafts, formatDeleteDraftsToast, toast, getDefaultAIHost, hostSelectControl, enhanceSelect, closeAllDropdowns } from '../ui/components.js';
 import { iconEl } from '../ui/icons.js';
 
 const columns = [
@@ -102,7 +102,6 @@ export async function mountBoard(root, params, ctx) {
   const projectFilter = h('select', {
     class: 'c-input c-project-filter-select',
     'aria-label': '按项目筛选',
-    title: '按所属项目筛选问题',
     dataset: { boardProjectFilter: '' },
     hidden: !isGlobalCapable,
     onchange: (event) => {
@@ -110,6 +109,11 @@ export async function mountBoard(root, params, ctx) {
       page = 0;
       render();
     },
+  });
+  const projectFilterDropdown = enhanceSelect(projectFilter, {
+    size: 'md',
+    className: 'c-project-filter-dropdown',
+    tooltip: '按所属项目筛选问题',
   });
   const searchBox = searchInput({
     placeholder: '搜索问题、项目或页面…',
@@ -176,7 +180,7 @@ export async function mountBoard(root, params, ctx) {
           return;
         }
         toast('请先在上方筛选目标项目，或在「项目」页打开具体项目后再新建标注。');
-        projectFilter.focus?.();
+        projectFilterDropdown.focus?.();
         return;
       }
       try {
@@ -208,7 +212,7 @@ export async function mountBoard(root, params, ctx) {
   const createButton = h('button', { class: 'c-btn c-primary c-board-create', type: 'button', 'data-tooltip': '在画布中新建问题标注', onclick: () => void handleCreateAnnotate() }, [iconEl('plus'), h('span', { text: '新建标注' })]);
   const headActions = h('div', { class: 'c-actions' }, [refreshButton, batchButton, handoffEntryButton, createButton]);
   head.append(headActions);
-  tools.append(projectFilter, searchBox, statusFilter, ownerFilter, sortFilter, viewToggle);
+  tools.append(projectFilterDropdown, searchBox, statusFilter, ownerFilter, sortFilter, viewToggle);
   host.append(errorHost, tools);
 
   const boardHost = h('div', { class: 'c-board' });
@@ -235,7 +239,7 @@ export async function mountBoard(root, params, ctx) {
     dataset: { batchReturnInput: '' },
   });
   const batchReturnPopover = h('div', {
-    class: 'c-return-popover c-batch-return-popover',
+    class: 'c-return-popover c-batch-return-popover c-popover-surface',
     role: 'dialog',
     'aria-label': '批量退回修改原因',
     hidden: true,
@@ -246,6 +250,7 @@ export async function mountBoard(root, params, ctx) {
     batchReturnButton.setAttribute('aria-expanded', 'false');
   };
   const openBatchReturnPopover = () => {
+    closeAllDropdowns();
     batchReturnPopover.hidden = false;
     batchReturnButton.setAttribute('aria-expanded', 'true');
     batchReturnInput.focus?.();
@@ -325,7 +330,7 @@ export async function mountBoard(root, params, ctx) {
     onclick: () => void copySelectedSummary(),
   }, [iconEl('copy'), h('span', { text: '复制摘要' })]);
 
-  const hostSelect = hostSelectControl({ value: selectedHost, onChange: (next) => { selectedHost = next; } });
+  const hostSelect = hostSelectControl({ value: selectedHost, placement: 'top-start', onChange: (next) => { selectedHost = next; } });
   const handoffButton = h('button', { class: 'c-btn', type: 'button', 'data-tooltip': '打包选中问题交给 AI 处理', onclick: () => void handoffSelected() }, [iconEl('sparkles'), h('span', { text: '一起交给 AI' })]);
   const deleteDraftsButton = h('button', { class: 'c-btn c-danger-subtle', type: 'button', dataset: { batchDeleteDrafts: '' }, onclick: (event) => void deleteSelectedDrafts(event.currentTarget) }, [iconEl('trash'), h('span', { text: '删除草稿' })]);
   const clearButton = h('button', {
@@ -376,17 +381,24 @@ export async function mountBoard(root, params, ctx) {
   ctx.cleanup?.(() => {
     document.removeEventListener('pointerdown', onBatchDocPointerDown);
     document.removeEventListener('keydown', onBatchDocKeyDown);
+    projectFilterDropdown.destroy?.();
+    statusFilter.destroy?.();
+    ownerFilter.destroy?.();
+    sortFilter.destroy?.();
+    hostSelect.destroy?.();
   });
 
   function makeSelect(label, options, change) {
     const select = h('select', { class: 'c-input', 'aria-label': label, onchange: event => change(event.target.value) });
     for (const option of options) select.append(h('option', { value: option, text: option }));
-    return select;
+    if (options.length) select.value = options[0];
+    return enhanceSelect(select, { size: 'md', className: 'c-board-filter-dropdown' });
   }
 
   function syncProjectFilterOptions() {
     if (!isGlobalCapable) {
       projectFilter.hidden = true;
+      projectFilterDropdown.sync();
       return;
     }
     projectFilter.hidden = false;
@@ -403,6 +415,7 @@ export async function mountBoard(root, params, ctx) {
     ];
     projectFilter.replaceChildren(...opts);
     projectFilter.value = selectedWorkspaceId;
+    projectFilterDropdown.sync();
   }
 
   function setView(next) {

@@ -1,4 +1,4 @@
-import { h, button, card, empty, quietEmpty, status, timeline, toast } from '../ui/components.js';
+import { h, button, card, empty, quietEmpty, status, timeline, toast, enhanceSelect } from '../ui/components.js';
 import { iconEl } from '../ui/icons.js';
 import { formatRevisionLabel } from '../ui/labels.js';
 import { navigate } from '../ui/router.js';
@@ -157,6 +157,11 @@ export async function mountHandoff(root, params = {}, ctx = {}) {
     'aria-label': '按项目筛选交接记录',
     dataset: { handoffProjectFilter: '' },
   });
+  const projectSelectDropdown = enhanceSelect(projectSelect, {
+    size: 'md',
+    className: 'c-project-filter-dropdown c-handoff-project-dropdown',
+    tooltip: '按项目筛选交接记录',
+  });
   const hostTabsEl = h('div', {
     class: 'c-handoff-host-tabs',
     role: 'group',
@@ -165,7 +170,7 @@ export async function mountHandoff(root, params = {}, ctx = {}) {
   });
   const projectFilterGroup = h('div', { class: 'c-handoff-filter-group' }, [
     h('span', { class: 'c-handoff-filter-label', text: '项目' }),
-    projectSelect,
+    projectSelectDropdown,
   ]);
   const hostFilterGroup = h('div', { class: 'c-handoff-filter-group' }, [
     h('span', { class: 'c-handoff-filter-label', text: 'AI 工具' }),
@@ -206,7 +211,10 @@ export async function mountHandoff(root, params = {}, ctx = {}) {
   function syncToolbar() {
     const hasGlobalProjects = isGlobalCapable && availableProjects.length > 0;
     toolbar.hidden = !hasGlobalProjects && batches.length === 0;
-    if (toolbar.hidden) return;
+    if (toolbar.hidden) {
+      projectSelectDropdown.close?.({ restoreFocus: false });
+      return;
+    }
     projectFilterGroup.hidden = !hasGlobalProjects;
     if (hasGlobalProjects) {
       const validIds = new Set(availableProjects.map((p) => p.workspaceId));
@@ -220,6 +228,9 @@ export async function mountHandoff(root, params = {}, ctx = {}) {
         })),
       );
       projectSelect.value = selectedProjectFilter;
+      projectSelectDropdown.sync();
+    } else {
+      projectSelectDropdown.close?.({ restoreFocus: false });
     }
     const scoped = batchesInCurrentProjectScope();
     const hostCounts = new Map();
@@ -1139,6 +1150,6 @@ export async function mountHandoff(root, params = {}, ctx = {}) {
     void fetchBatchesList().then((all) => { if (ctx.isCurrent?.()) batches = all; }).catch(() => undefined);
     void selectBatch(selected.batchId, { silent: true });
   }, 3000);
-  ctx.cleanup?.(() => { unsubscribe?.(); if (pollTimer) clearInterval(pollTimer); });
+  ctx.cleanup?.(() => { unsubscribe?.(); if (pollTimer) clearInterval(pollTimer); projectSelectDropdown.destroy?.(); });
   await load();
 }

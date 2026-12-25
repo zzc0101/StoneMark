@@ -1,6 +1,6 @@
 import { h } from '../ui/dom.js';
 import { navigate } from '../ui/router.js';
-import { confirmDeleteDrafts, formatDeleteDraftsToast, priority, status as statusBadge, toast } from '../ui/components.js';
+import { confirmDeleteDrafts, formatDeleteDraftsToast, priority, status as statusBadge, toast, enhanceSelect } from '../ui/components.js';
 import { iconEl } from '../ui/icons.js';
 import { cleanHistoryText, loadIssue, safeDate, shortHistoryMessage, statusText } from './issue-data.js';
 import { formatRevisionLabel, pageLabel, scenarioLabel, scenarioValue } from '../ui/labels.js';
@@ -36,6 +36,11 @@ export async function mountIssue(root, params, ctx) {
   const batchId = ctx.search.get('batch') || undefined;
   const host = h('div', { class: 'c-issues' });
   root.replaceChildren(host);
+  const cleanupDropdowns = [];
+  ctx.cleanup?.(() => {
+    for (const dd of cleanupDropdowns) dd?.destroy?.();
+    cleanupDropdowns.length = 0;
+  });
   const emptyView = (title, message) => [
     h('header', { class: 'c-page-head' }, [
       h('h1', { text: title }),
@@ -167,6 +172,12 @@ export async function mountIssue(root, params, ctx) {
         text: label,
         selected: val === draftFields.severity,
       })));
+      severitySelect.value = draftFields.severity;
+      const severityDropdown = enhanceSelect(severitySelect, {
+        size: 'md',
+        className: 'c-dropdown-block',
+      });
+      cleanupDropdowns.push(severityDropdown);
 
       const cancelEditBtn = h('button', {
         class: 'c-btn c-sm c-ghost',
@@ -190,7 +201,7 @@ export async function mountIssue(root, params, ctx) {
           ]),
           h('label', { class: 'c-issue-edit-field' }, [
             h('span', { text: '优先级' }),
-            severitySelect,
+            severityDropdown,
           ]),
           h('label', { class: 'c-issue-edit-field' }, [
             h('span', { text: '原来 / 当前现象' }),
@@ -216,7 +227,7 @@ export async function mountIssue(root, params, ctx) {
           toggleInlineEdit(false);
         }
       };
-      for (const ctrl of [expectedInput, actualInput, reproInput, severitySelect]) {
+      for (const ctrl of [expectedInput, actualInput, reproInput, severitySelect, severityDropdown.trigger]) {
         ctrl.addEventListener('keydown', onEditKeyDown);
       }
 
@@ -227,6 +238,9 @@ export async function mountIssue(root, params, ctx) {
           actualInput.value = draftFields.actual;
           reproInput.value = draftFields.reproduction;
           severitySelect.value = draftFields.severity;
+          severityDropdown.sync();
+        } else {
+          severityDropdown.close?.({ restoreFocus: false });
         }
         detailReadEl.hidden = isEditingDraft;
         detailEditEl.hidden = !isEditingDraft;
@@ -499,6 +513,11 @@ export async function mountIssue(root, params, ctx) {
         h('p', { class: 'c-muted', text: '手工修改或外部修订完成后，可将本问题关联到指定修订进入待验收。' }),
       );
       const revSelect = h('select', { class: 'c-input', 'aria-label': '选择修订' });
+      const revDropdown = enhanceSelect(revSelect, {
+        size: 'md',
+        className: 'c-dropdown-block',
+      });
+      cleanupDropdowns.push(revDropdown);
       const revReason = h('input', {
         class: 'c-input',
         type: 'text',
@@ -527,6 +546,7 @@ export async function mountIssue(root, params, ctx) {
             revTagEl.hidden = false;
             reportNoteEl.textContent = note;
             appendHistoryRow('revisionLinked', `${formattedRev} · ${note}`);
+            revDropdown.destroy?.();
             linkCard.remove();
             ensureDecisionControls();
             ensureCompareButton();
@@ -540,7 +560,7 @@ export async function mountIssue(root, params, ctx) {
           }
         },
       }, [iconEl('branch'), h('span', { text: '关联到所选修订' })]);
-      linkCard.append(revSelect, revReason, h('div', { class: 'c-actions' }, [linkBtn]));
+      linkCard.append(revDropdown, revReason, h('div', { class: 'c-actions' }, [linkBtn]));
       main.append(linkCard);
       void window.stonemarkDesktop?.revisionHistory?.(context.workspaceId, 0).then((hist) => {
         if (!ctx.isCurrent()) return;
@@ -561,6 +581,7 @@ export async function mountIssue(root, params, ctx) {
           revSelect.value = revs.some((r) => r.revisionId === hist.latestRevisionId) ? hist.latestRevisionId : revs[0].revisionId;
           linkBtn.disabled = false;
         }
+        revDropdown.sync();
       }).catch(() => undefined);
     }
 

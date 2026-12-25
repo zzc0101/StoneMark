@@ -1754,6 +1754,7 @@ function setBounds(): void {
     void queueViewport(mainView, layout, false, viewportState).catch(reportViewportFailure);
     clip?.setVisible(true);
     mainView.setVisible(visible);
+    if (visible) scheduleProjectCoverCapture(mainView);
     publishViewportState();
     return;
   }
@@ -1905,6 +1906,128 @@ function initializeViewBounds(view: WebContentsView): void {
   view.setBounds(bounds.width > 0 && bounds.height > 0 ? bounds : safeFullBounds);
   view.setVisible(false);
 }
+const PROJECT_COVER_MAX_WIDTH = 960;
+const PROJECT_COVER_CAPTURE_DEBOUNCE_MS = 450;
+const PROJECT_COVER_MIN_INTERVAL_MS = 15_000;
+let projectCoverTimer: NodeJS.Timeout | null = null;
+const projectCoverLastCapture = new Map<string, { signature: string; at: number }>();
+
+function projectCoversDirectory(): string {
+  return path.join(app.getPath('userData'), 'project-covers');
+}
+
+function safeCoverFileKey(workspaceId: unknown): string | null {
+  if (typeof workspaceId !== 'string') return null;
+  const trimmed = workspaceId.trim();
+  if (!trimmed || trimmed.length > 160 || trimmed.includes('..') || trimmed.includes('/') || trimmed.includes('\\')) return null;
+  if (!/^[A-Za-z0-9._:-]+$/u.test(trimmed)) return null;
+  return trimmed.replace(/:/g, '_');
+}
+
+async function readProjectCover(workspaceId: string): Promise<{ dataUrl: string; width: number; height: number; revisionId: string | null; updatedAt: number | null } | null> {
+  const key = safeCoverFileKey(workspaceId);
+  if (!key) return null;
+  const dir = projectCoversDirectory();
+  const imgPath = path.join(dir, `${key}.jpg`);
+  const metaPath = path.join(dir, `${key}.json`);
+  try {
+    const [imgBuf, metaRaw] = await Promise.all([
+      readFile(imgPath),
+      readFile(metaPath, 'utf8').catch(() => ''),
+    ]);
+    if (!imgBuf.length) return null;
+    let meta: { width?: number; height?: number; revisionId?: string | null; updatedAt?: number | null } = {};
+    if (metaRaw) {
+      try { meta = JSON.parse(metaRaw) as typeof meta; } catch { meta = {}; }
+    }
+    return {
+      dataUrl: `data:image/jpeg;base64,${imgBuf.toString('base64')}`,
+      width: Number(meta.width) > 0 ? Number(meta.width) : 0,
+      height: Number(meta.height) > 0 ? Number(meta.height) : 0,
+      revisionId: typeof meta.revisionId === 'string' && meta.revisionId ? meta.revisionId : null,
+      updatedAt: Number.isFinite(meta.updatedAt) ? Number(meta.updatedAt) : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function deleteProjectCover(workspaceId: unknown): Promise<void> {
+  const key = safeCoverFileKey(workspaceId);
+  if (!key) return;
+  const dir = projectCoversDirectory();
+  await Promise.all([
+    unlink(path.join(dir, `${key}.jpg`)).catch(() => undefined),
+    unlink(path.join(dir, `${key}.json`)).catch(() => undefined),
+  ]);
+  projectCoverLastCapture.delete(String(workspaceId));
+}
+
+function scheduleProjectCoverCapture(view: WebContentsView | null): void {
+  if (projectCoverTimer) {
+    clearTimeout(projectCoverTimer);
+    projectCoverTimer = null;
+  }
+  if (!view || view !== mainView || view.webContents.isDestroyed()) return;
+  const active = activePreview;
+  if (!active || active.workspaceId !== workspace.workspaceId || productSurface !== 'workbench') return;
+  const key = safeCoverFileKey(active.workspaceId);
+  if (!key) return;
+  const workspaceId = active.workspaceId;
+  const revisionId = active.revisionId || null;
+  const pageId = previewState?.pageId || null;
+  const entryPageId = workspace.project?.entryPageId || null;
+  const signature = `${revisionId ?? ''}:${pageId ?? ''}`;
+  const prev = projectCoverLastCapture.get(workspaceId);
+  if (prev && prev.signature === signature && Date.now() - prev.at < PROJECT_COVER_MIN_INTERVAL_MS) return;
+
+  projectCoverTimer = setTimeout(() => {
+    projectCoverTimer = null;
+    void (async () => {
+      if (view !== mainView || view.webContents.isDestroyed() || !view.getVisible()) return;
+      if (productSurface !== 'workbench' || activePreview?.workspaceId !== workspaceId) return;
+      const bounds = view.getBounds();
+      if (!(bounds.width >= 120 && bounds.height >= 80)) return;
+      const dir = projectCoversDirectory();
+      const imgPath = path.join(dir, `${key}.jpg`);
+      const metaPath = path.join(dir, `${key}.json`);
+      // 若同版本已有封面且当前并非入口页，优先保留入口页封面，避免深层子页覆盖项目首屏代表图
+      if (entryPageId && pageId && pageId !== entryPageId) {
+        try {
+          const existingMeta = JSON.parse(await readFile(metaPath, 'utf8')) as { revisionId?: string | null };
+          if (existingMeta?.revisionId && existingMeta.revisionId === revisionId && existsSync(imgPath)) {
+            return;
+          }
+        } catch { /* 尚无封面则允许首次捕获 */ }
+      }
+      try {
+        const rawImage = await view.webContents.capturePage();
+        const rawSize = rawImage.getSize();
+        if (!(rawSize.width >= 120 && rawSize.height >= 80)) return;
+        const resized = rawSize.width > PROJECT_COVER_MAX_WIDTH
+          ? rawImage.resize({ width: PROJECT_COVER_MAX_WIDTH, quality: 'good' })
+          : rawImage;
+        const outSize = resized.getSize();
+        const jpeg = resized.toJPEG(86);
+        if (!jpeg.length) return;
+        await mkdir(dir, { recursive: true, mode: 0o700 });
+        const tmpImg = `${imgPath}.${randomUUID()}.tmp`;
+        const tmpMeta = `${metaPath}.${randomUUID()}.tmp`;
+        await writeFile(tmpImg, jpeg, { mode: 0o600 });
+        await rename(tmpImg, imgPath);
+        await writeFile(tmpMeta, JSON.stringify({
+          width: outSize.width,
+          height: outSize.height,
+          revisionId,
+          updatedAt: Date.now(),
+        }), { mode: 0o600 });
+        await rename(tmpMeta, metaPath);
+        projectCoverLastCapture.set(workspaceId, { signature, at: Date.now() });
+      } catch { /* 静默忽略封面缓存失败，不影响主流程 */ }
+    })();
+  }, PROJECT_COVER_CAPTURE_DEBOUNCE_MS);
+}
+
 function syncPreviewState(): void { previewState = stateForCurrentPage(); publishPreviewState(); }
 function rememberPreviewLocation(view: WebContentsView, candidateUrl?: string): void {
   const active = activePreview;
@@ -2122,6 +2245,7 @@ function installPreviewStateListeners(view: WebContentsView): void {
       configureCanvasInputView();
       syncAnnotateAdjustModeView();
       reapplyMainCanvasViewport(view);
+      scheduleProjectCoverCapture(view);
     }
   });
   view.webContents.on('render-process-gone', (_event, details) => { if (mainView === view) publishPreviewLoading(false); void handlePreviewRendererGone(view, details.reason); });
@@ -4514,6 +4638,23 @@ function registerIpc(): void {
     const { png } = encodeCapturePng(image);
     return `data:image/png;base64,${png.toString('base64')}`;
   });
+  ipcMain.handle('d01:snapshot-preview-frame', async (event) => {
+    senderIsShell(event);
+    if (!mainView || mainView.webContents.isDestroyed() || !mainView.getVisible()) return null;
+    const bounds = mainView.getBounds();
+    if (!(bounds.width > 0 && bounds.height > 0)) return null;
+    try {
+      const image = await mainView.webContents.capturePage();
+      const size = image.getSize();
+      if (!(size.width > 0 && size.height > 0)) return null;
+      return {
+        dataUrl: image.toDataURL(),
+        bounds: { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height },
+      };
+    } catch {
+      return null;
+    }
+  });
   ipcMain.handle('d01:capture-shell-data-url', async (event) => {
     senderIsShellOrViewer(event);
     const targetWindow = BrowserWindow.fromWebContents(event.sender) ?? windowRef;
@@ -4685,13 +4826,40 @@ function registerIpc(): void {
     return { context: { ...workspace, directory }, index, directory };
   });
   ipcMain.handle('d03:list', async (event) => { senderIsShell(event); await waitForStartupBootstrap(); const entries = await listProjectWorkspaces(); const enriched = await Promise.all(entries.map(async (entry) => { const recent = await readRecentProject(recentDirectory(), entry.workspaceId); return { ...entry, name: recent?.name ?? entry.projectId, lastOpenedAt: recent?.lastOpenedAt ?? null }; })); return enriched.sort((a, b) => (b.lastOpenedAt ?? '').localeCompare(a.lastOpenedAt ?? '')); });
+  ipcMain.handle('d03:project-covers', async (event, workspaceIds) => {
+    senderIsShell(event);
+    if (!Array.isArray(workspaceIds)) return {};
+    const uniqueIds = [...new Set(workspaceIds.filter((id): id is string => typeof id === 'string').slice(0, 100))];
+    const entries = await Promise.all(uniqueIds.map(async (id) => [id, await readProjectCover(id)] as const));
+    const result: Record<string, Awaited<ReturnType<typeof readProjectCover>>> = {};
+    for (const [id, cover] of entries) {
+      if (cover) result[id] = cover;
+    }
+    return result;
+  });
+  ipcMain.handle('d03:open-project-directory', async (event, workspaceId) => {
+    senderIsShell(event);
+    if (typeof workspaceId !== 'string' || !workspaceId.trim()) throw new Error('项目标识无效');
+    await waitForStartupBootstrap();
+    const [activeEntries, archivedEntries, trashEntries] = await Promise.all([
+      listProjectWorkspaces().catch(() => []),
+      listArchivedProjectWorkspaces().catch(() => []),
+      listProjectTrash().catch(() => []),
+    ]);
+    const target = [...activeEntries, ...archivedEntries, ...trashEntries].find((entry) => entry.workspaceId === workspaceId);
+    if (!target?.directory) throw new Error('未找到对应的项目源目录');
+    const safeDir = await resolveSafeLocalDirectory(target.directory);
+    const errText = await shell.openPath(safeDir);
+    if (errText) throw new Error(errText);
+    return true;
+  });
   ipcMain.handle('d03:list-trash', async (event) => { senderIsShell(event); await waitForStartupBootstrap(); const entries = await listProjectTrash(); const enriched = await Promise.all(entries.map(async (entry) => { const recent = await readRecentProject(recentDirectory(), entry.workspaceId); return { ...entry, name: recent?.name ?? entry.name ?? entry.projectId }; })); return enriched; });
   ipcMain.handle('d03:list-archived', async (event) => { senderIsShell(event); await waitForStartupBootstrap(); return listArchivedProjectWorkspaces(); });
   ipcMain.handle('d03:archive', async (event, workspaceId) => { senderIsShell(event); assertNoActiveRecording('归档项目'); return archiveProjectWorkspace(workspaceId); });
   ipcMain.handle('d03:unarchive', async (event, workspaceId) => { senderIsShell(event); return unarchiveProjectWorkspace(workspaceId); });
   ipcMain.handle('d03:delete', async (event, workspaceId) => { senderIsShell(event); assertNoActiveRecording('移入回收站'); return deleteProjectWorkspace(workspaceId); });
   ipcMain.handle('d03:restore', async (event, workspaceId) => { senderIsShell(event); return restoreProjectWorkspace(workspaceId); });
-  ipcMain.handle('d03:purge', async (event, workspaceId) => { senderIsShell(event); return purgeProjectWorkspace(workspaceId); });
+  ipcMain.handle('d03:purge', async (event, workspaceId) => { senderIsShell(event); await purgeProjectWorkspace(workspaceId); await deleteProjectCover(workspaceId); });
   ipcMain.handle('d03:templates', async (event) => { senderIsShell(event); return listProjectTemplates(); });
   ipcMain.handle('d03:template-save', async (event, input) => { senderIsShell(event); return saveProjectTemplate(input); });
   ipcMain.handle('d03:choose-directory', async (event, title = '选择目录') => {

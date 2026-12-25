@@ -544,17 +544,31 @@ test('图标库与五大视图（项目/看板/流程/交付/设置）纯图标�
       assert.equal(el!.textContent.trim(), '', `${desc} 应为纯图标按钮`);
     };
 
-    // 1. 项目页
+    // 1. 项目页（方案 A：页头精简为回收站图标 + 打开本地目录，有项目时不展示常驻体验示例项目）
     const { mountProjectsList } = await import(pathToFileURL(path.resolve('src/desktop/views/projects-list.js')).href) as any;
     await mountProjectsList(root, {}, makeCtx());
     await tick(10);
-    assertPureIconBtn(root.querySelector('[data-projects-manage]'), '项目管理', '项目页项目管理');
-    assertPureIconBtn(root.querySelector('[data-projects-templates]'), '项目模板', '项目页项目模板');
+    assert.equal(root.querySelector('[data-projects-manage]'), null, '项目页顶栏已移除冗余项目管理按钮');
+    assert.equal(root.querySelector('[data-projects-templates]'), null, '项目页顶栏已移除项目模板按钮');
+    assert.equal(root.querySelector('[data-projects-launch-demo]'), null, '有项目时不应常驻体验示例项目按钮');
     assertPureIconBtn(root.querySelector('[data-projects-trash]'), '回收站', '项目页回收站');
     assertPureIconBtn(root.querySelector('[data-project-drill-board="ws-ui"]'), '问题看板', '项目卡片问题看板');
     assertPureIconBtn(root.querySelector('[data-project-drill-flows="ws-ui"]'), '交互流程', '项目卡片交互流程');
     assertPureIconBtn(root.querySelector('[data-project-drill-delivery="ws-ui"]'), '交付与导出', '项目卡片交付与导出');
-    assertPureIconBtn(root.querySelector('[data-project-manage="ws-ui"]'), '管理项目', '项目卡片管理');
+    assertPureIconBtn(root.querySelector('[data-project-more="ws-ui"]'), '更多操作', '项目卡片更多操作');
+    assert.ok(root.querySelector('[data-project-cover="ws-ui"]'), '纯方案 2 项目卡片应渲染作品封面区');
+
+    // 验证纯方案 2 封面横竖屏自动识别（横屏铺满顶对齐 / 竖屏 H5 手机画板不拉伸）与版本号/红绿灯胶囊
+    env.win.stonemarkDesktop.getProjectCovers = async () => ({
+      'ws-ui': { dataUrl: 'data:image/jpeg;base64,AAAA', width: 390, height: 844, revisionId: 'R3', updatedAt: Date.now() },
+    });
+    await mountProjectsList(root, {}, makeCtx());
+    await tick(10);
+    const portraitCover = root.querySelector('[data-project-cover="ws-ui"]');
+    assert.ok(portraitCover?.classList.contains('c-has-cover'), '有缓存封面时应展示真实缩略图');
+    assert.ok(portraitCover?.classList.contains('c-is-portrait'), '竖屏 H5 封面应自动切换为居中手机画板模式防变形');
+    assert.match(portraitCover!.textContent, /第 3 版/u, '封面左上角应显示人话化版本号');
+    env.win.stonemarkDesktop.getProjectCovers = undefined;
 
     // 2. 问题看板
     const { mountBoard } = await import(pathToFileURL(path.resolve('src/desktop/views/board.js')).href) as any;
@@ -596,6 +610,72 @@ test('图标库与五大视图（项目/看板/流程/交付/设置）纯图标�
     await tick(15);
     assertPureIconBtn(root.querySelector('[data-settings-refresh-diag]'), '刷新服务与存储状态', '设置诊断刷新按钮', '刷新状态');
     assertPureIconBtn(root.querySelector('[data-settings-open-share="tok-active-1"]'), '在新窗口打开只读分享', '设置分享打开按钮');
+
+    // 6. 回收站现代界面：空态极简、列表展示路径/剩余天数/目录异常标与原地恢复
+    const { mountProjectsTrash } = await import(pathToFileURL(path.resolve('src/desktop/views/projects-trash.js')).href) as any;
+    const restoredIds: string[] = [];
+    env.win.stonemarkDesktop.listProjectTrash = async () => [];
+    env.win.stonemarkDesktop.restoreProject = async (id: string) => { restoredIds.push(id); };
+    await mountProjectsTrash(root, {}, makeCtx());
+    await tick(10);
+    assertPureIconBtn(root.querySelector('[data-trash-back]'), '返回项目列表', '回收站返回按钮');
+    assert.ok(root.querySelector('[data-quiet-empty="trash"]'), '回收站为空时应渲染极简安静空态');
+    assert.equal(root.querySelector('[data-trash-restore-all]')!.hidden, true, '空态不展示全部恢复');
+    assert.equal(root.querySelector('[data-trash-empty-all]')!.hidden, true, '空态不展示清空回收站');
+
+    const now = Date.now();
+    const openedDirs: string[] = [];
+    env.win.stonemarkDesktop.openProjectDirectory = async (id: string) => { openedDirs.push(id); return true; };
+    env.win.stonemarkDesktop.listProjectTrash = async () => [
+      {
+        workspaceId: 'ws-del-1',
+        name: '智能体工作台',
+        directory: '/Users/demo/agent-studio',
+        state: 'available',
+        deletedAt: new Date(now - 6 * 24 * 60 * 60 * 1000).toISOString(),
+      },
+      {
+        workspaceId: 'ws-del-2',
+        name: '旧版商城',
+        directory: '/Users/demo/old-shop',
+        state: 'missing',
+        deletedAt: new Date(now - 1 * 24 * 60 * 60 * 1000).toISOString(),
+      },
+    ];
+    await mountProjectsTrash(root, {}, makeCtx());
+    await tick(10);
+    assert.equal(root.querySelector('[data-trash-count]')!.textContent, '2');
+    assert.equal(root.querySelector('[data-trash-restore-all]')!.hidden, false, '非空时应展示全部恢复');
+    assert.equal(root.querySelector('[data-trash-empty-all]')!.hidden, false, '非空时应展示清空回收站');
+    assert.equal(root.querySelectorAll('[data-trash-item]').length, 2);
+    const urgentTtl = root.querySelector('[data-trash-item="ws-del-1"] .c-trash-ttl');
+    assert.ok(urgentTtl?.classList.contains('c-urgent'), '临期条目应高亮剩余天数');
+    assert.match(root.querySelector('[data-trash-item="ws-del-2"]')!.textContent, /原目录已移动或缺失/u);
+
+    root.querySelector('[data-trash-open-dir="ws-del-1"]')!.click();
+    await tick(6);
+    assert.deepEqual(openedDirs, ['ws-del-1'], '打开源目录应走专用的 openProjectDirectory(workspaceId) 通道');
+
+    root.querySelector('[data-trash-restore="ws-del-1"]')!.click();
+    await tick(10);
+    assert.deepEqual(restoredIds, ['ws-del-1']);
+    assert.equal(root.querySelectorAll('[data-trash-item]').length, 1);
+    assert.equal(root.querySelector('[data-trash-count]')!.textContent, '1');
+
+    // 7. promptDialog 带 expectedValue 时自动加粗高亮要求输入的确认名称（覆盖永久移除与移入回收站）
+    const { promptDialog } = await import(pathToFileURL(path.resolve('src/desktop/ui/components.js')).href) as any;
+    const dialogPromise = promptDialog({
+      title: '移入回收站',
+      description: '项目登记将在回收站保留 7 天，不会删除源目录。请输入“modules”以确认。',
+      label: '确认项目名称',
+      expectedValue: 'modules',
+    });
+    await tick(6);
+    const expectedStrong = env.ui.querySelector('.c-prompt-expected');
+    assert.ok(expectedStrong, '确认弹窗应使用 strong.c-prompt-expected 加粗高亮需输入的项目名称');
+    assert.equal(expectedStrong!.textContent, 'modules');
+    env.ui.querySelector('.c-prompt-actions button')!.click();
+    assert.equal(await dialogPromise, null);
   } finally {
     env.restore();
   }

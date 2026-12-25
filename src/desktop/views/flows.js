@@ -1,4 +1,4 @@
-import { h, button, card, quietEmpty, status, promptDialog, confirmDialog, toast } from '../ui/components.js';
+import { h, button, card, quietEmpty, status, promptDialog, confirmDialog, toast, enhanceSelect } from '../ui/components.js';
 import { iconEl } from '../ui/icons.js';
 import { navigate } from '../ui/router.js';
 import { formatRevisionLabel, formatProjectDisplayName } from '../ui/labels.js';
@@ -195,10 +195,10 @@ export async function mountFlows(root, params = {}, ctx = {}) {
   };
 
   const page = h('div', { class: 'c-flows-page' });
+  let activeRevDropdown = null;
   const projectFilter = h('select', {
     class: 'c-input c-project-filter-select',
     'aria-label': '按项目筛选流程',
-    title: '按所属项目筛选交互流程',
     dataset: { flowsProjectFilter: '' },
     hidden: !isGlobalCapable,
     onchange: (event) => {
@@ -207,6 +207,11 @@ export async function mountFlows(root, params = {}, ctx = {}) {
       viewedRunId = null;
       render();
     },
+  });
+  const projectFilterDropdown = enhanceSelect(projectFilter, {
+    size: 'md',
+    className: 'c-project-filter-dropdown',
+    tooltip: '按所属项目筛选交互流程',
   });
 
   const handleRecordNew = async () => {
@@ -218,7 +223,7 @@ export async function mountFlows(root, params = {}, ctx = {}) {
           return;
         }
         toast('当前为全部项目视角，请先在上方筛选目标项目后再新建录制。');
-        projectFilter.focus?.();
+        projectFilterDropdown.focus?.();
         return;
       }
       try {
@@ -238,7 +243,7 @@ export async function mountFlows(root, params = {}, ctx = {}) {
     onClick: () => void handleRecordNew(),
   });
   const headActions = h('div', { class: 'c-actions' }, [
-    projectFilter,
+    projectFilterDropdown,
     recordNewBtn,
   ]);
   const head = h('header', { class: 'c-page-head c-action-head c-flows-head' }, [
@@ -253,6 +258,7 @@ export async function mountFlows(root, params = {}, ctx = {}) {
   function syncProjectFilter() {
     if (!isGlobalCapable) {
       projectFilter.hidden = true;
+      projectFilterDropdown.sync();
       return;
     }
     projectFilter.hidden = false;
@@ -269,6 +275,7 @@ export async function mountFlows(root, params = {}, ctx = {}) {
     ];
     projectFilter.replaceChildren(...opts);
     projectFilter.value = selectedWorkspaceId;
+    projectFilterDropdown.sync();
   }
 
   async function ensureRevisionsLoaded(targetWid) {
@@ -538,6 +545,8 @@ export async function mountFlows(root, params = {}, ctx = {}) {
   }
 
   function render() {
+    activeRevDropdown?.destroy?.();
+    activeRevDropdown = null;
     syncProjectFilter();
     content.replaceChildren();
     const listItems = visibleFlows();
@@ -595,13 +604,11 @@ export async function mountFlows(root, params = {}, ctx = {}) {
     const activeRun = viewedRun || liveRunForSelected || flowRuns[0] || null;
     const isViewingHistory = Boolean(viewedRun && (!liveRunForSelected || viewedRun.runId !== liveRunForSelected.runId) && viewedRun.runId !== flowRuns[0]?.runId);
 
-    const revSelect = revisions.length
-      ? h('div', { class: 'c-wb-select-wrap c-flow-rev-wrap', title: '选择要回放验证的原型版本' }, [
-        iconEl('clock', 'c-wb-select-icon'),
-        h('select', {
+    const revSelect = (!isEditing && !isLiveActive && revisions.length)
+      ? (() => {
+        const rawRevSelect = h('select', {
           class: 'c-wb-select',
           'aria-label': '回放目标版本',
-          title: '选择要回放验证的原型版本',
           onChange: (event) => { selectedRevision = event.target.value; },
         }, revisions.map((r) => h('option', {
           value: r.revisionId,
@@ -610,8 +617,16 @@ export async function mountFlows(root, params = {}, ctx = {}) {
             isLatest: r.revisionId === latestRevisionId && revisions.length > 1,
           }),
           selected: r.revisionId === selectedRevision,
-        }))),
-      ])
+        })));
+        rawRevSelect.value = selectedRevision || revisions[0]?.revisionId || '';
+        activeRevDropdown = enhanceSelect(rawRevSelect, {
+          size: 'md',
+          icon: 'clock',
+          className: 'c-flow-rev-dropdown',
+          tooltip: '选择要回放验证的原型版本',
+        });
+        return activeRevDropdown;
+      })()
       : null;
 
     const paceSeg = h('div', { class: 'c-pace-seg', role: 'group', 'aria-label': '回放节奏' }, [
@@ -1113,6 +1128,9 @@ export async function mountFlows(root, params = {}, ctx = {}) {
   ctx.cleanup?.(() => {
     unsub?.();
     unsubLocale?.();
+    projectFilterDropdown.destroy?.();
+    activeRevDropdown?.destroy?.();
+    activeRevDropdown = null;
   });
 
   await loadAll();

@@ -1,6 +1,14 @@
 import { h, frag } from './dom.js';
 import { iconEl } from './icons.js';
 import { translateText } from './i18n.js';
+import {
+  createSelect,
+  enhanceSelect,
+  createPopoverMenu,
+  computeFloatingPosition,
+  closeAllDropdowns,
+  getDropdownPortalHost,
+} from './dropdown.js';
 
 const classes = (base, extra = '') => `${base}${extra ? ` ${extra}` : ''}`;
 export const button = (text, { tone = 'secondary', size = '', ...props } = {}) => h('button', {
@@ -328,6 +336,41 @@ export const pager = ({ page = 1, pages = 1, onChange = () => {} } = {}) => h('n
   h('span', { text: `第 ${page} / ${pages} 页` }),
   button('下一页', { disabled: page >= pages, onClick: () => onChange(page + 1) }),
 ]);
+function buildPromptDescription(description, expectedValue) {
+  if (!description) return null;
+  const text = String(description);
+  const target = typeof expectedValue === 'string' && expectedValue.length > 0 ? expectedValue : '';
+  if (!target) return h('p', { class: 'c-muted c-prompt-desc', text });
+
+  const quotedPatterns = [
+    { open: '“', close: '”' },
+    { open: '"', close: '"' },
+  ];
+  for (const { open, close } of quotedPatterns) {
+    const token = `${open}${target}${close}`;
+    const idx = text.lastIndexOf(token);
+    if (idx >= 0) {
+      const before = text.slice(0, idx) + open;
+      const after = close + text.slice(idx + token.length);
+      return h('p', { class: 'c-muted c-prompt-desc' }, [
+        before,
+        h('strong', { class: 'c-prompt-expected', text: target }),
+        after,
+      ]);
+    }
+  }
+
+  const plainIdx = text.lastIndexOf(target);
+  if (plainIdx >= 0) {
+    return h('p', { class: 'c-muted c-prompt-desc' }, [
+      text.slice(0, plainIdx),
+      h('strong', { class: 'c-prompt-expected', text: target }),
+      text.slice(plainIdx + target.length),
+    ]);
+  }
+  return h('p', { class: 'c-muted c-prompt-desc', text });
+}
+
 export function promptDialog({ title = '确认操作', description = '', label = '输入内容', placeholder = '', defaultValue = '', confirmText = '确认', confirmTone = 'primary', expectedValue = null, pickDirectory = false } = {}) {
   return new Promise((resolve) => {
     const host = document.querySelector('.c-ui') || document.body;
@@ -347,7 +390,7 @@ export function promptDialog({ title = '确认操作', description = '', label =
       : input;
     const form = h('form', { class: 'c-prompt-form', onSubmit: (event) => { event.preventDefault(); if (!confirm.disabled) finish(input.value); } }, [
       h('h2', { text: title }),
-      description ? h('p', { class: 'c-muted', text: description }) : null,
+      buildPromptDescription(description, expectedValue),
       h('label', { class: 'c-prompt-label' }, [h('span', { text: label }), row]),
       h('div', { class: 'c-prompt-actions' }, [cancel, confirm]),
     ]);
@@ -355,7 +398,7 @@ export function promptDialog({ title = '确认操作', description = '', label =
     const finish = (value) => {
       if (settled) return;
       settled = true;
-      if (dialog.open) dialog.close();
+      if (dialog.open) dialog.close?.();
       dialog.remove();
       void window.stonemarkReviewCanvas?.restore?.(owner);
       resolve(value);
@@ -365,9 +408,9 @@ export function promptDialog({ title = '确认操作', description = '', label =
     host.append(dialog);
     void Promise.resolve(window.stonemarkReviewCanvas?.suspend?.(owner)).finally(() => {
       if (settled || !dialog.isConnected) return;
-      dialog.showModal();
-      input.focus();
-      input.select();
+      dialog.showModal?.();
+      input.focus?.();
+      input.select?.();
     });
   });
 }
@@ -519,24 +562,47 @@ export function setDefaultAIHost(host) {
 export function hostDisplayName(host) {
   return AI_HOST_OPTIONS.find(([id]) => id === host)?.[1] || host || 'AI';
 }
-export function hostSelectControl({ value = getDefaultAIHost(), onChange = () => {}, ariaLabel = '选择 AI 宿主', className = 'c-wb-select c-host-select' } = {}) {
-  const select = h('select', {
-    class: className,
-    'aria-label': ariaLabel,
-    title: ariaLabel,
-    onChange: (event) => {
-      const next = setDefaultAIHost(event.target.value);
+export function hostSelectControl({
+  value = getDefaultAIHost(),
+  onChange = () => {},
+  ariaLabel = '选择 AI 宿主',
+  className = 'c-wb-select c-host-select',
+  size = 'sm',
+  placement = 'bottom-start',
+  onBoundsChange = null,
+} = {}) {
+  const control = createSelect({
+    value,
+    options: AI_HOST_OPTIONS,
+    ariaLabel,
+    tooltip: ariaLabel,
+    size,
+    placement,
+    className: 'c-host-select',
+    selectClassName: className,
+    onBoundsChange,
+    onChange: (nextVal) => {
+      const next = setDefaultAIHost(nextVal);
       onChange(next);
     },
-  }, AI_HOST_OPTIONS.map(([id, label]) => h('option', { value: id, text: label, selected: id === value })));
+  });
   void window.stonemarkDesktop?.getAppPreferences?.().then((prefs) => {
     const saved = prefs?.defaultAIHost;
-    if (saved && AI_HOST_OPTIONS.some(([id]) => id === saved) && select.isConnected && select.value !== saved) {
-      select.value = saved;
+    if (saved && AI_HOST_OPTIONS.some(([id]) => id === saved) && control.select.isConnected && control.select.value !== saved) {
+      control.setValue(saved, { emit: false });
       try { localStorage.setItem(HOST_PREF_KEY, saved); } catch { /* ignore */ }
       onChange(saved);
     }
   }).catch(() => undefined);
-  return select;
+  return control;
 }
-export { h, frag };
+export {
+  h,
+  frag,
+  createSelect,
+  enhanceSelect,
+  createPopoverMenu,
+  computeFloatingPosition,
+  closeAllDropdowns,
+  getDropdownPortalHost,
+};

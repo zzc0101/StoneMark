@@ -1,4 +1,4 @@
-import { h, button, toast, brandMarkSvg, AI_HOST_OPTIONS, getDefaultAIHost, setDefaultAIHost } from '../ui/components.js';
+import { h, button, enhanceSelect, toast, brandMarkSvg, AI_HOST_OPTIONS, getDefaultAIHost, setDefaultAIHost } from '../ui/components.js';
 import { iconEl } from '../ui/icons.js';
 import { formatPlatformLabel, formatProjectDisplayName, humanizeTechnicalText } from '../ui/labels.js';
 import { navigate } from '../ui/router.js';
@@ -663,6 +663,15 @@ export async function mountSettings(root, _params = {}, routeCtx = {}) {
     const defaultHost = h('select', { id: 'c-settings-default-host', class: 'c-settings-select', 'aria-label': '默认 AI 宿主' });
     for (const [value, label] of AI_HOST_OPTIONS) defaultHost.append(selectOption(value, label));
 
+    const viewportDropdown = enhanceSelect(viewport, { size: 'md', className: 'c-dropdown-block' });
+    const zoomDropdown = enhanceSelect(zoom, { size: 'md', className: 'c-dropdown-block' });
+    const defaultHostDropdown = enhanceSelect(defaultHost, { size: 'md', className: 'c-dropdown-block' });
+    tabListeners.push(() => {
+      viewportDropdown.destroy();
+      zoomDropdown.destroy();
+      defaultHostDropdown.destroy();
+    });
+
     // 5. 默认导出目录
     let draftExportDir = appPrefs.defaultExportDir || null;
     const exportDirLabel = h('span', {
@@ -731,7 +740,7 @@ export async function mountSettings(root, _params = {}, routeCtx = {}) {
         settingRow({
           title: t('settings.viewport', '默认预览视口'),
           description: '打开新项目或未单独设置视口时继承的画布尺寸。',
-          control: wrapSelect(viewport),
+          control: wrapSelect(viewportDropdown),
           className: 'c-setting-row-borderless',
         }),
         customSubrow,
@@ -739,12 +748,12 @@ export async function mountSettings(root, _params = {}, routeCtx = {}) {
       settingRow({
         title: '默认画布缩放',
         description: '进入工作台预览原型时的初始画布缩放比例。',
-        control: wrapSelect(zoom),
+        control: wrapSelect(zoomDropdown),
       }),
       settingRow({
         title: '默认 AI 宿主',
         description: '将评审问题交接给 AI 助手时默认选中的编码工具。',
-        control: wrapSelect(defaultHost),
+        control: wrapSelect(defaultHostDropdown),
       }),
       settingRow({
         title: t('settings.defaultExportDir', '默认导出目录'),
@@ -785,6 +794,9 @@ export async function mountSettings(root, _params = {}, routeCtx = {}) {
       defaultHost.value = appPrefs.defaultAIHost || selectedAIHost;
       draftStartupPage = appPrefs.startupPage === 'projects' ? 'projects' : 'home';
       draftExportDir = appPrefs.defaultExportDir || null;
+      viewportDropdown.sync();
+      zoomDropdown.sync();
+      defaultHostDropdown.sync();
       syncStartupPressed();
       syncExportDirUI();
       syncDimensions();

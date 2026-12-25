@@ -45,6 +45,8 @@
 .c-ui[data-theme="dark"] .c-keys { color:var(--ink); border-color:var(--line-2); }
 .c-ui[data-theme="dark"] .c-keys p kbd { background:var(--paper-2); border-color:var(--line-2); color:var(--ink); }
 .c-ui[data-theme="dark"] select option { background:var(--card); color:var(--ink); }
+.c-ui[data-theme="dark"] .c-dropdown-menu,
+.c-ui[data-theme="dark"] .c-popover-surface { border-color:var(--glass-border); background:var(--glass-strong-bg); color:var(--ink); }
 .c-ui[data-theme="dark"] .c-status.c-draft { background:var(--amber-bg); border-color:transparent; color:#FCD34D; }
 .c-ui[data-theme="dark"] .c-status.c-ai { background:var(--clay-soft); border-color:transparent; color:#FCA594; }
 .c-ui[data-theme="dark"] .c-status.c-review { background:var(--accent-soft); border-color:transparent; color:var(--accent-ink); }

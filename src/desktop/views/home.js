@@ -1,6 +1,6 @@
 import { h } from '../ui/dom.js';
 import { navigate } from '../ui/router.js';
-import { brandMarkSvg, toast } from '../ui/components.js';
+import { brandMarkSvg, closeAllDropdowns, computeFloatingPosition, toast } from '../ui/components.js';
 import { iconEl } from '../ui/icons.js';
 import { formatPlatformLabel, formatProjectDisplayName, formatRevisionLabel } from '../ui/labels.js';
 import { getLocale, isEnglish, onLocaleChange, t } from '../ui/i18n.js';
@@ -1127,7 +1127,41 @@ export async function mountHome(root, _params = {}, ctx = {}) {
     render();
   };
 
+  const positionRangePopover = () => {
+    if (!popoverOpen || !activeRangeAnchor) return;
+    const pop = activeRangeAnchor.querySelector?.('.c-home-range-popover');
+    const triggerBtn = activeRangeAnchor.querySelector?.('[data-home-range-btn="custom"]');
+    if (!pop || !triggerBtn || typeof triggerBtn.getBoundingClientRect !== 'function') return;
+    let triggerRect = null;
+    try { triggerRect = triggerBtn.getBoundingClientRect(); } catch { return; }
+    if (!triggerRect || (!Number(triggerRect.width) && !Number(triggerRect.height))) return;
+    let popRect = null;
+    try { popRect = typeof pop.getBoundingClientRect === 'function' ? pop.getBoundingClientRect() : null; } catch { popRect = null; }
+    const vw = Number(window?.innerWidth) || Number(document?.documentElement?.clientWidth) || 1440;
+    const vh = Number(window?.innerHeight) || Number(document?.documentElement?.clientHeight) || 900;
+    const pos = computeFloatingPosition({
+      triggerRect,
+      menuWidth: popRect?.width > 0 ? popRect.width : 272,
+      menuHeight: popRect?.height > 0 ? popRect.height : 156,
+      viewportWidth: vw,
+      viewportHeight: vh,
+      preferredPlacement: 'bottom-end',
+      minWidth: 268,
+      gap: 6,
+      margin: 8,
+    });
+    if (pop.style) {
+      pop.style.position = 'fixed';
+      pop.style.left = `${pos.left}px`;
+      pop.style.top = `${pos.top}px`;
+      pop.style.right = 'auto';
+      pop.style.bottom = 'auto';
+    }
+    if (pop.dataset) pop.dataset.placement = pos.placement;
+  };
+
   const openPopover = () => {
+    closeAllDropdowns();
     const seed = customRange || defaultCustomRangeDates();
     draftStartDate = seed.startDate;
     draftEndDate = seed.endDate;
@@ -1419,7 +1453,7 @@ export async function mountHome(root, _params = {}, ctx = {}) {
         : null;
 
       rangePopover = h('div', {
-        class: 'c-home-range-popover',
+        class: 'c-home-range-popover c-popover-surface',
         role: 'dialog',
         'aria-label': en ? 'Custom Date Range' : '自定义日期范围',
         dataset: { homeRangePopover: '' },
@@ -2090,6 +2124,12 @@ export async function mountHome(root, _params = {}, ctx = {}) {
     }
 
     page.replaceChildren(renderControlsBar(locale), body, tooltip.node);
+    if (popoverOpen) {
+      positionRangePopover();
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => positionRangePopover());
+      }
+    }
   };
 
   const retryServiceAndReload = async () => {
@@ -2234,9 +2274,15 @@ export async function mountHome(root, _params = {}, ctx = {}) {
       closePopover();
     }
   };
+  const onWindowViewportChange = () => {
+    if (popoverOpen) positionRangePopover();
+  };
   window.addEventListener('stonemark:issues-updated', onIssuesUpdated);
   window.addEventListener('keydown', onWindowKeyDown);
+  window.addEventListener('resize', onWindowViewportChange);
+  window.addEventListener('scroll', onWindowViewportChange, true);
   document?.addEventListener?.('mousedown', onDocumentPointerDown);
+  document?.addEventListener?.('pointerdown', onDocumentPointerDown, true);
   const unsubLocale = onLocaleChange(() => {
     if (ctx.isCurrent && !ctx.isCurrent()) return;
     if (popoverError) {
@@ -2249,7 +2295,10 @@ export async function mountHome(root, _params = {}, ctx = {}) {
   ctx.cleanup?.(() => {
     window.removeEventListener('stonemark:issues-updated', onIssuesUpdated);
     window.removeEventListener('keydown', onWindowKeyDown);
+    window.removeEventListener('resize', onWindowViewportChange);
+    window.removeEventListener('scroll', onWindowViewportChange, true);
     document?.removeEventListener?.('mousedown', onDocumentPointerDown);
+    document?.removeEventListener?.('pointerdown', onDocumentPointerDown, true);
     unsubLocale?.();
     tooltip.destroy();
   });

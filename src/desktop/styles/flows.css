@@ -12,6 +12,8 @@
 .c-ui .c-flow-detail-actions{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-left:auto}
 .c-ui .c-flow-actions-sep{width:1px;height:18px;background:var(--line-2);margin:0 2px;flex:none}
 .c-ui .c-wb-select-wrap.c-flow-rev-wrap{height:30px;min-height:30px;border-radius:8px}
+.c-ui .c-flows-head .c-dropdown.c-project-filter-dropdown{min-width:152px;max-width:240px;flex:0 0 auto}
+.c-ui .c-flow-detail-actions .c-dropdown.c-flow-rev-dropdown{min-width:136px;max-width:220px;flex:0 0 auto}
 .c-flow-detail h2,.c-flow-card h2{font-size:14px;margin:0 0 9px}
 .c-step-list{margin:0;padding:0;list-style:none}
 .c-step-list li{display:flex;gap:10px;padding:11px 0;border-bottom:1px dotted var(--line)}

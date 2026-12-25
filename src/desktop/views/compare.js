@@ -1,6 +1,6 @@
 import { h } from '../ui/dom.js';
 import { navigate } from '../ui/router.js';
-import { toast } from '../ui/components.js';
+import { toast, enhanceSelect, closeAllDropdowns } from '../ui/components.js';
 import { iconEl } from '../ui/icons.js';
 import { loadIssue } from './issue-data.js';
 import { pageLabel, scenarioLabel, scenarioValue, formatRevisionLabel } from '../ui/labels.js';
@@ -251,7 +251,6 @@ export async function mountCompare(root, params, ctx) {
     const revSelect = h('select', {
       class: 'c-input c-compare-rev-select',
       'aria-label': '切换目标版本',
-      title: '选择用于对比的原型版本',
       onchange: (event) => {
         const nextRev = event.target.value;
         if (!nextRev || nextRev === activeRevisionId) return;
@@ -260,10 +259,6 @@ export async function mountCompare(root, params, ctx) {
         void renderChanges(0, true);
       },
     });
-    const revWrap = h('div', { class: 'c-wb-select-wrap c-compare-rev-wrap', title: '切换用于对比的原型版本' }, [
-      iconEl('clock', 'c-wb-select-icon'),
-      revSelect,
-    ]);
     if (activeRevisionId) {
       const initLabel = formatRevisionLabel(activeRevisionId);
       revSelect.append(h('option', {
@@ -271,9 +266,16 @@ export async function mountCompare(root, params, ctx) {
         text: activeRevisionId === context.reviewRevisionId ? `${initLabel}（待验收）` : initLabel,
         selected: true,
       }));
+      revSelect.value = activeRevisionId;
     } else {
-      revWrap.hidden = true;
+      revSelect.hidden = true;
     }
+    const revDropdown = enhanceSelect(revSelect, {
+      size: 'sm',
+      icon: 'clock',
+      className: 'c-compare-rev-dropdown',
+      tooltip: '选择用于对比的原型版本',
+    });
 
     const bboxCheckbox = h('input', {
       type: 'checkbox',
@@ -289,7 +291,7 @@ export async function mountCompare(root, params, ctx) {
       title: annotationBox ? '在对比画面上透出原始问题定位框' : '该问题没有可用的原始定位框坐标',
     }, [bboxCheckbox, '显示原始标注框']);
 
-    tools.append(modeToggle, revWrap, bboxToggle);
+    tools.append(modeToggle, revDropdown, bboxToggle);
     const stageHost = h('div', { class: 'c-compare-stage-host' });
     const diffPanel = h('section', { class: 'c-diff' });
     const actions = h('div', { class: 'c-actions' });
@@ -309,7 +311,7 @@ export async function mountCompare(root, params, ctx) {
       placeholder: '请填写退回原因，或点选上方快捷短语…',
       'aria-label': '退回原因',
     });
-    const returnPopover = h('div', { class: 'c-return-popover', role: 'dialog', 'aria-label': '退回修改原因', hidden: true });
+    const returnPopover = h('div', { class: 'c-return-popover c-popover-surface', role: 'dialog', 'aria-label': '退回修改原因', hidden: true });
     const chipRow = h('div', { class: 'c-return-chips' }, RETURN_QUICK_PHRASES.map((phrase) => h('button', {
       class: 'c-return-chip',
       type: 'button',
@@ -334,7 +336,7 @@ export async function mountCompare(root, params, ctx) {
     const returnButton = h('button', {
       class: 'c-btn',
       type: 'button',
-      title: '退回修改并补充原因',
+      'data-tooltip': '退回修改并补充原因',
       'aria-expanded': 'false',
       'aria-haspopup': 'dialog',
       onclick: () => {
@@ -365,15 +367,40 @@ export async function mountCompare(root, params, ctx) {
       headingActions.append(returnAnchor, passButton, passNextButton);
     }
 
+    function adjustReturnPopoverPosition() {
+      if (!returnPopover.style) return;
+      returnPopover.style.left = '';
+      returnPopover.style.right = '';
+      returnPopover.classList?.remove?.('c-return-popover-top');
+      const rect = returnPopover.getBoundingClientRect?.();
+      if (!rect || !Number.isFinite(rect.left) || !Number.isFinite(rect.width) || rect.width <= 0) return;
+      const vw = Number(window?.innerWidth) || Number(document?.documentElement?.clientWidth) || 1440;
+      const vh = Number(window?.innerHeight) || Number(document?.documentElement?.clientHeight) || 900;
+      if (rect.left < 8) {
+        returnPopover.style.left = '0';
+        returnPopover.style.right = 'auto';
+      } else if (rect.right > vw - 8) {
+        returnPopover.style.left = 'auto';
+        returnPopover.style.right = '0';
+      }
+      const anchorRect = returnAnchor.getBoundingClientRect?.();
+      if (rect.bottom > vh - 8 && anchorRect && anchorRect.top > rect.height + 16) {
+        returnPopover.classList?.add?.('c-return-popover-top');
+      }
+    }
+
     function openReturnPopover() {
+      closeAllDropdowns();
       returnPopover.hidden = false;
       returnButton.setAttribute('aria-expanded', 'true');
-      returnInput.focus();
+      adjustReturnPopoverPosition();
+      returnInput.focus?.();
     }
 
     function closeReturnPopover() {
       if (returnPopover.hidden) return;
       returnPopover.hidden = true;
+      returnPopover.classList?.remove?.('c-return-popover-top');
       returnButton.setAttribute('aria-expanded', 'false');
     }
 
@@ -386,7 +413,7 @@ export async function mountCompare(root, params, ctx) {
       if (event.key === 'Escape' && !returnPopover.hidden) {
         event.preventDefault();
         closeReturnPopover();
-        returnButton.focus();
+        returnButton.focus?.();
       }
     };
     document.addEventListener('pointerdown', onDocPointerDown);
@@ -394,6 +421,7 @@ export async function mountCompare(root, params, ctx) {
     ctx.cleanup?.(() => {
       document.removeEventListener('pointerdown', onDocPointerDown);
       document.removeEventListener('keydown', onDocKeyDown);
+      revDropdown.destroy?.();
     });
 
     function syncNextButton() {
@@ -704,7 +732,9 @@ export async function mountCompare(root, params, ctx) {
         if (activeRevisionId && !seen.has(activeRevisionId)) {
           revSelect.prepend(h('option', { value: activeRevisionId, text: formatRevisionLabel(activeRevisionId), selected: true }));
         }
-        revWrap.hidden = false;
+        if (activeRevisionId) revSelect.value = activeRevisionId;
+        revSelect.hidden = false;
+        revDropdown.sync();
       } catch { /* 版本列表读取失败时保持当前版本单项 */ }
     }
 

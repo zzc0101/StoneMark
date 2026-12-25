@@ -1,4 +1,4 @@
-import { h, button, card, quietEmpty, status, toast } from '../ui/components.js';
+import { h, button, card, enhanceSelect, quietEmpty, status, toast } from '../ui/components.js';
 import { iconEl } from '../ui/icons.js';
 import { navigate } from '../ui/router.js';
 import { formatProjectDisplayName, formatRevisionLabel, pageLabel, scenarioLabel, scenarioValue, withScenario } from '../ui/labels.js';
@@ -67,6 +67,16 @@ export async function mountExport(root, params = {}, ctx = {}) {
   let inspectGeneration = 0;
   let autoInspecting = false;
   let disposed = false;
+  let activeDropdowns = [];
+
+  const disposeDropdowns = () => {
+    for (const dd of activeDropdowns) dd.destroy?.();
+    activeDropdowns = [];
+  };
+  const registerDropdown = (dd) => {
+    activeDropdowns.push(dd);
+    return dd;
+  };
 
   const message = h('p', { class: 'c-export-message', role: 'status' });
   const setMessage = (text, error = false) => {
@@ -346,11 +356,13 @@ export async function mountExport(root, params = {}, ctx = {}) {
     } else {
       preview.append(h('p', { class: 'c-muted', text: '选择一个工作区包进行检查。' }));
     }
-    const modeSelect = h('select', { class: 'c-select', value: mode, onChange: (event) => { mode = event.target.value; render(); } }, [
+    const modeSelect = h('select', { class: 'c-select', 'aria-label': '导入方式', value: mode, onChange: (event) => { mode = event.target.value; render(); } }, [
       option('独立导入', 'independent', mode === 'independent'),
       option('合并到当前工作区', 'merge', mode === 'merge'),
       option('恢复当前工作区', 'restore', mode === 'restore'),
     ]);
+    modeSelect.value = mode;
+    const modeDropdown = registerDropdown(enhanceSelect(modeSelect, { size: 'md', className: 'c-dropdown-block' }));
     const confirm = h('label', { class: 'c-check', hidden: mode !== 'restore' }, [
       h('input', { type: 'checkbox', checked: confirmRebind, onChange: (event) => { confirmRebind = event.target.checked; render(); } }),
       '确认替换当前工作区资料',
@@ -362,7 +374,7 @@ export async function mountExport(root, params = {}, ctx = {}) {
         button([iconEl('folder'), h('span', { text: '选择并检查文件' })], { onClick: inspectPackage, disabled: busy }),
       ]),
       h('label', { text: '导入方式' }),
-      modeSelect,
+      modeDropdown,
       confirm,
       h('div', { class: 'c-actions c-export-card-actions' }, [
         button([iconEl('delivery'), h('span', { text: '开始导入' })], { tone: 'primary', onClick: importPackage, disabled: busy || !importPreview || (mode === 'restore' && !confirmRebind) }),
@@ -375,7 +387,6 @@ export async function mountExport(root, params = {}, ctx = {}) {
     const projectSelect = h('select', {
       class: 'c-input c-project-filter-select',
       'aria-label': '选择交付项目',
-      title: '切换全部项目交付总览或进入单个项目的详细交付面板',
       dataset: { deliveryProjectSelect: '' },
       onchange: (event) => {
         const nextId = event.target.value || '';
@@ -395,6 +406,12 @@ export async function mountExport(root, params = {}, ctx = {}) {
         p.workspaceId === scopeWorkspaceId,
       )),
     ]);
+    projectSelect.value = scopeWorkspaceId || '';
+    const projectDropdown = registerDropdown(enhanceSelect(projectSelect, {
+      size: 'md',
+      className: 'c-delivery-project-dropdown',
+      tooltip: '切换全部项目交付总览或进入单个项目的详细交付面板',
+    }));
 
     const barItems = [
       scopeWorkspaceId
@@ -408,7 +425,7 @@ export async function mountExport(root, params = {}, ctx = {}) {
           },
         })
         : null,
-      projectSelect,
+      projectDropdown,
       h('span', { class: 'c-grow' }),
       button(iconEl('refresh'), {
         class: 'c-icon-tool c-icon-tool-outlined c-delivery-refresh-btn',
@@ -567,6 +584,7 @@ export async function mountExport(root, params = {}, ctx = {}) {
 
   function render(restoreFocusField = null) {
     if (disposed) return;
+    disposeDropdowns();
     content.replaceChildren();
 
     if (isGlobalCapable && !scopeWorkspaceId) {
@@ -603,36 +621,44 @@ export async function mountExport(root, params = {}, ctx = {}) {
     if (tab === 'prototype') {
       const revision = h('select', { class: 'c-select', 'aria-label': '选择版本', dataset: { exportField: 'revision' }, onChange: (event) => { selectedRevision = event.target.value; handlePrototypeParamChange('revision'); } });
       selectRevisionOptions(revision);
+      revision.value = selectedRevision;
+      const revisionDropdown = registerDropdown(enhanceSelect(revision, { size: 'md', className: 'c-dropdown-block' }));
       const entryPages = snapshot.index?.pages || [];
       const entry = h('select', { class: 'c-select', 'aria-label': '入口页面', dataset: { exportField: 'entry' } }, [
         option('选择入口页面', '', !selectedEntry),
         ...entryPages.map((item) => option(pageLabel(item, snapshot.index), item.pageId || item.id, (item.pageId || item.id) === selectedEntry)),
       ]);
+      entry.value = selectedEntry;
       entry.addEventListener('change', (event) => { selectedEntry = event.target.value; handlePrototypeParamChange('entry'); });
+      const entryDropdown = registerDropdown(enhanceSelect(entry, { size: 'md', className: 'c-dropdown-block' }));
       const scenarios = snapshot.index?.scenarios || snapshot.project?.scenarios || [];
       const scene = h('select', { class: 'c-select', 'aria-label': '场景', dataset: { exportField: 'scene' } }, [
         option('默认场景', '', !selectedScenario),
         ...scenarios.map((item) => option(scenarioLabel(item, scenarios), scenarioValue(item), scenarioValue(item) === selectedScenario)),
       ]);
+      scene.value = selectedScenario;
       scene.addEventListener('change', (event) => { selectedScenario = event.target.value; handlePrototypeParamChange('scene'); });
+      const sceneDropdown = registerDropdown(enhanceSelect(scene, { size: 'md', className: 'c-dropdown-block' }));
       const platformSelect = h('select', { class: 'c-select', 'aria-label': '平台', dataset: { exportField: 'platform' }, value: platform, onChange: (event) => { platform = event.target.value; handlePrototypeParamChange('platform'); } }, platforms.map((item) => option(item.label, item.value, item.value === platform)));
+      platformSelect.value = platform;
+      const platformDropdown = registerDropdown(enhanceSelect(platformSelect, { size: 'md', className: 'c-dropdown-block' }));
       const diagnostics = h('div', { class: 'c-diagnostics' });
       (inspection?.diagnostics || []).forEach((item) => diagnostics.append(h('p', { class: item.severity === 'error' ? 'c-error' : 'c-muted', text: item.message || '依赖提示' })));
       const result = h('div', { class: 'c-export-result' });
       if (lastResult?.archivePath && lastResultTab === 'prototype' && tab === 'prototype') {
-        result.append(h('span', { text: '导出完成。' }), button([iconEl('folder'), h('span', { text: '打开文件夹' })], { size: 'sm', title: '在系统文件管理器中打开', onClick: openFolder }));
+        result.append(h('span', { text: '导出完成。' }), button([iconEl('folder'), h('span', { text: '打开文件夹' })], { size: 'sm', 'data-tooltip': '在系统文件管理器中打开', onClick: openFolder }));
       }
       const canExport = !busy && !autoInspecting && Boolean(inspection) && !inspection.diagnostics?.some((item) => item.severity === 'error');
       mainCard = card([
         h('h2', { text: '导出可运行原型' }),
         h('p', { class: 'c-muted', text: '选择冻结版本、入口和平台，导出前会自动检查资源引用。如需携带问题与截图，请使用「评审包」页签。' }),
-        h('label', { text: '版本' }), revision,
-        h('label', { text: '入口页面' }), entry,
-        h('label', { text: '场景' }), scene,
-        h('label', { text: '平台' }), platformSelect,
+        h('label', { text: '版本' }), revisionDropdown,
+        h('label', { text: '入口页面' }), entryDropdown,
+        h('label', { text: '场景' }), sceneDropdown,
+        h('label', { text: '平台' }), platformDropdown,
         diagnostics,
         h('div', { class: 'c-actions' }, [
-          button([iconEl('refresh'), h('span', { text: '检查依赖' })], { title: '手动检查原型资源依赖', onClick: () => void inspectPrototype({ silent: false }), disabled: busy }),
+          button([iconEl('refresh'), h('span', { text: '检查依赖' })], { 'data-tooltip': '手动检查原型资源依赖', onClick: () => void inspectPrototype({ silent: false }), disabled: busy }),
           button([iconEl('delivery'), h('span', { text: '选择位置并导出' })], { tone: 'primary', onClick: exportPrototype, disabled: !canExport }),
         ]),
         result,
@@ -658,7 +684,9 @@ export async function mountExport(root, params = {}, ctx = {}) {
     }
     content.append(h('div', { class: 'c-export-layout' }, [mainCard, buildAside()]));
     if (restoreFocusField) {
-      content.querySelector(`[data-export-field="${restoreFocusField}"]`)?.focus?.();
+      const fieldEl = content.querySelector(`[data-export-field="${restoreFocusField}"]`);
+      const focusTarget = fieldEl?.closest?.('.c-dropdown')?.querySelector?.('[data-dropdown-trigger]') || fieldEl;
+      focusTarget?.focus?.();
     }
   }
 
@@ -667,6 +695,7 @@ export async function mountExport(root, params = {}, ctx = {}) {
   });
   ctx.cleanup?.(() => {
     disposed = true;
+    disposeDropdowns();
     cancelAutoInspect();
     unsubLocale?.();
   });

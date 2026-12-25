@@ -246,6 +246,8 @@ test('侧栏方案 1 单行底栏与全高工作区样式满足浅色、深色�
   assert.match(appCss, /\.c-ui \.c-sidebar-tool-btn:hover\{background:var\(--sidebar-fill\);color:var\(--ink\)\}/u);
   assert.match(appCss, /\.c-ui \.c-app\.c-sidebar-collapsed \.c-sidebar-foot\{[^}]*flex-direction:column;align-items:center;/u);
   assert.match(appCss, /\.c-ui \.c-app\.c-sidebar-collapsed \.c-sidebar-tool-btn\{[^}]*width:36px;height:36px;min-height:36px;/u);
+  assert.match(appCss, /\.c-ui \.c-app\.c-sidebar-collapsed \.c-nav-badge,\s*\.c-ui\.c-annotate-focus \.c-nav-badge\{[^}]*top:-1px;right:-3px;[^}]*min-width:14px;height:14px;[^}]*background:var\(--clay\);color:#FFFFFF;/u, '收起态数字角标应使用实心底色与小尺寸外置右上角避免遮挡透字');
+  assert.match(appCss, /\.c-ui \.c-app\.c-sidebar-collapsed \.c-nav-approval-dot,\s*\.c-ui\.c-annotate-focus \.c-nav-approval-dot\{[^}]*top:auto;bottom:2px;right:2px;/u, '收起态 AI 待授权红点应位于右下角避免与右上角数字角标重叠');
   assert.doesNotMatch(appCss, /\.c-sidebar-utils|\.c-more-popover|\.c-sidebar-more-btn/u, 'app.css 不应残留旧底栏灰块与更多弹层样式');
 
   assert.match(qualityCss, /\.c-ui\[data-theme="dark"\] \.c-sidebar\s*\{/u);

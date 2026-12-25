@@ -1,12 +1,12 @@
-import { h, button, card, empty, quietEmpty, searchInput, status, toast } from '../ui/components.js';
+import { h, button, card, empty, enhanceSelect, createPopoverMenu, quietEmpty, searchInput, status, toast } from '../ui/components.js';
 import { iconEl } from '../ui/icons.js';
-import { formatProjectDisplayName } from '../ui/labels.js';
+import { formatProjectDisplayName, formatRevisionLabel } from '../ui/labels.js';
 import { navigate } from '../ui/router.js';
 
 const fmtDate = (value) => value ? new Date(value).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '尚未打开';
 const projectName = (item) => formatProjectDisplayName(item.name || item.projectName || '未命名项目');
 
-async function readProjectStats(item, activeWorkspaceId, globalOverviewMap = null) {
+async function readProjectStats(item, activeWorkspaceId, globalOverviewMap = null, coversMap = null) {
   let index = null;
   try { index = await window.stonemarkDesktop?.projectIndex?.(item.workspaceId); } catch { index = null; }
   let pending = null;
@@ -23,7 +23,66 @@ async function readProjectStats(item, activeWorkspaceId, globalOverviewMap = nul
       ready = issues.filter((issue) => issue.status === 'readyForReview').length;
     } catch { pending = null; ready = null; }
   }
-  return { ...item, modules: index?.project?.modules?.length ?? index?.modules?.length ?? null, pages: index?.pages?.length ?? null, pending, ready };
+  const cover = coversMap && item.workspaceId ? (coversMap[item.workspaceId] || null) : null;
+  return {
+    ...item,
+    modules: index?.project?.modules?.length ?? index?.modules?.length ?? null,
+    pages: index?.pages?.length ?? null,
+    pending,
+    ready,
+    cover,
+    latestRevisionId: cover?.revisionId || overviewItem?.latestRevisionId || item.latestRevisionId || null,
+  };
+}
+
+function buildCoverStatusBadge(item) {
+  if (item.state && item.state !== 'available') {
+    return h('span', { class: 'c-project-cover-status c-tone-warn', dataset: { projectStatus: 'relocate' } }, [
+      h('i', { class: 'c-status-dot', 'aria-hidden': 'true' }),
+      h('span', { text: '需要重新定位' }),
+    ]);
+  }
+  if (Number(item.ready) > 0) {
+    return h('span', { class: 'c-project-cover-status c-tone-clay', dataset: { projectStatus: 'ready' } }, [
+      h('i', { class: 'c-status-dot', 'aria-hidden': 'true' }),
+      h('span', { text: `待验收 ${item.ready}` }),
+    ]);
+  }
+  if (Number(item.pending) > 0) {
+    return h('span', { class: 'c-project-cover-status c-tone-warn', dataset: { projectStatus: 'pending' } }, [
+      h('i', { class: 'c-status-dot', 'aria-hidden': 'true' }),
+      h('span', { text: `处理中 ${item.pending}` }),
+    ]);
+  }
+  return h('span', { class: 'c-project-cover-status c-tone-sage', dataset: { projectStatus: 'clear' } }, [
+    h('i', { class: 'c-status-dot', 'aria-hidden': 'true' }),
+    h('span', { text: '无待办' }),
+  ]);
+}
+
+function buildCoverPlaceholder() {
+  return h('div', { class: 'c-project-cover-mockup', 'aria-hidden': 'true' }, [
+    h('div', { class: 'c-mock-shell' }, [
+      h('div', { class: 'c-mock-side' }, [
+        h('span', { class: 'c-mock-brand' }),
+        h('span', { class: 'c-mock-nav' }),
+        h('span', { class: 'c-mock-nav c-short' }),
+        h('span', { class: 'c-mock-nav c-shorter' }),
+      ]),
+      h('div', { class: 'c-mock-main' }, [
+        h('div', { class: 'c-mock-head' }, [
+          h('span', { class: 'c-mock-title' }),
+          h('span', { class: 'c-mock-pill' }),
+        ]),
+        h('div', { class: 'c-mock-kpis' }, [
+          h('span', { class: 'c-mock-kpi' }),
+          h('span', { class: 'c-mock-kpi' }),
+          h('span', { class: 'c-mock-kpi' }),
+        ]),
+        h('div', { class: 'c-mock-body' }),
+      ]),
+    ]),
+  ]);
 }
 
 export async function mountProjectsList(root, params = {}, ctx = {}) {
@@ -56,7 +115,7 @@ export async function mountProjectsList(root, params = {}, ctx = {}) {
         navigate('/workbench');
         return;
       }
-      navigate('/projects/templates');
+      toast('示例项目暂不可用，请直接打开本地目录。', { tone: 'error' });
     } catch {
       toast('示例项目启动失败，请重试或直接打开本地目录。', { tone: 'error' });
     } finally {
@@ -65,20 +124,6 @@ export async function mountProjectsList(root, params = {}, ctx = {}) {
     }
   };
   const actions = h('div', { class: 'c-actions' }, [
-    button(iconEl('settings'), {
-      class: 'c-icon-tool',
-      'aria-label': '项目管理',
-      'data-tooltip': '项目管理',
-      dataset: { projectsManage: '' },
-      onClick: () => navigate('/projects/manage'),
-    }),
-    button(iconEl('layers'), {
-      class: 'c-icon-tool',
-      'aria-label': '项目模板',
-      'data-tooltip': '项目模板',
-      dataset: { projectsTemplates: '' },
-      onClick: () => navigate('/projects/templates'),
-    }),
     button(iconEl('trash'), {
       class: 'c-icon-tool',
       'aria-label': '回收站',
@@ -86,8 +131,6 @@ export async function mountProjectsList(root, params = {}, ctx = {}) {
       dataset: { projectsTrash: '' },
       onClick: () => navigate('/projects/trash'),
     }),
-    h('span', { class: 'c-head-sep', 'aria-hidden': 'true' }),
-    button([iconEl('sparkles'), h('span', { text: '体验示例项目' })], { 'data-tooltip': '打开内置示例项目快速体验', dataset: { projectsLaunchDemo: '' }, onClick: (event) => void launchDemoProject(event.currentTarget) }),
     button([iconEl('folder'), h('span', { text: '打开本地目录' })], { tone: 'primary', 'data-tooltip': '选择本地原型目录', dataset: { projectsOpenLocal: '' }, onClick: openLocalFolder }),
   ]);
   head.append(actions); page.append(head);
@@ -104,11 +147,22 @@ export async function mountProjectsList(root, params = {}, ctx = {}) {
   const activeTab = button('活跃项目', { size: 'sm', class: scope === 'active' ? 'c-on' : '', onClick: () => setScope('active') });
   const archivedTab = button('已归档', { size: 'sm', class: scope === 'archived' ? 'c-on' : '', onClick: () => setScope('archived') });
   const scopeToggle = h('div', { class: 'c-viewseg', role: 'tablist', 'aria-label': '项目范围' }, [activeTab, archivedTab]);
-  content.append(h('div', { class: 'c-project-list-tools' }, [scopeToggle, searchBox, sort]));
+  const sortControl = enhanceSelect(sort, { ctx });
+  content.append(h('div', { class: 'c-project-list-tools' }, [scopeToggle, searchBox, sortControl.el]));
   const grid = h('div', { class: 'c-project-grid', 'aria-live': 'polite' }); content.append(grid);
   let projects = [];
   let archivedProjects = [];
+  let cardMenus = [];
   const activeWorkspaceId = window.stonemarkViewBridge?.snapshot?.()?.workspaceId || null;
+
+  const disposeCardMenus = () => {
+    for (const menu of cardMenus) {
+      try { menu.destroy?.(); } catch { /* ignore */ }
+    }
+    cardMenus = [];
+  };
+  ctx.cleanup?.(disposeCardMenus);
+
   function setScope(next) {
     scope = next;
     activeTab.classList.toggle('c-on', scope === 'active');
@@ -117,7 +171,9 @@ export async function mountProjectsList(root, params = {}, ctx = {}) {
     archivedTab.setAttribute('aria-selected', String(scope === 'archived'));
     render();
   }
+
   const render = () => {
+    disposeCardMenus();
     activeTab.textContent = `活跃项目 (${projects.length})`;
     archivedTab.textContent = `已归档 (${archivedProjects.length})`;
     const source = scope === 'archived' ? archivedProjects : projects;
@@ -134,15 +190,27 @@ export async function mountProjectsList(root, params = {}, ctx = {}) {
           icon: 'folder',
           title: '暂无已关联的项目',
           description: '点击右上角「打开本地目录」关联第一个 HTML 原型，或先「体验示例项目」。',
+          actions: [
+            button([iconEl('sparkles'), h('span', { text: '体验示例项目' })], {
+              'data-tooltip': '打开内置示例项目快速体验',
+              dataset: { projectsLaunchDemo: '' },
+              onClick: (event) => void launchDemoProject(event.currentTarget),
+            }),
+          ],
           dataset: { quietEmpty: 'projects' },
         }));
       }
       return;
     }
+
     for (const item of filtered) {
       const name = projectName(item);
       if (scope === 'archived') {
-        const body = [h('div', { class: 'c-project-title' }, [h('span', { class: 'c-project-dot', 'aria-hidden': 'true' }), h('span', { text: name })]), h('div', { class: 'c-project-meta', text: item.archivedAt ? `归档于 ${fmtDate(item.archivedAt)}` : '已归档' }), h('div', { class: 'c-project-stats', text: '源目录和石标评审数据均保留' })];
+        const body = [
+          h('div', { class: 'c-project-title' }, [h('span', { class: 'c-project-dot', 'aria-hidden': 'true' }), h('span', { text: name })]),
+          h('div', { class: 'c-project-meta', text: item.archivedAt ? `归档于 ${fmtDate(item.archivedAt)}` : '已归档' }),
+          h('div', { class: 'c-project-stats', text: '源目录和石标评审数据均保留' }),
+        ];
         const restore = button('取消归档', { size: 'sm', onClick: async (event) => {
           event.currentTarget.disabled = true;
           try {
@@ -154,9 +222,10 @@ export async function mountProjectsList(root, params = {}, ctx = {}) {
             window.stonemarkReviewMessage?.('取消归档失败。请检查工作区服务后重试。');
           }
         } });
-        grid.append(card([h('div', { class: 'c-project-summary' }, body), h('div', { class: 'c-project-actions' }, [restore]), status('已归档', 'draft')], { class: 'c-project-card' }));
+        grid.append(card([h('div', { class: 'c-project-summary' }, body), h('div', { class: 'c-project-actions' }, [restore]), status('已归档', 'draft')], { class: 'c-project-card c-project-archived-card' }));
         continue;
       }
+
       const enterProjectWorkbench = async () => {
         try {
           const opened = await window.stonemarkDesktop.openRegistered(item.workspaceId);
@@ -167,66 +236,182 @@ export async function mountProjectsList(root, params = {}, ctx = {}) {
           window.stonemarkReviewMessage?.('项目暂时无法打开。影响：当前画布不会切换。下一步：重新定位后再试。');
         }
       };
+
+      const widParam = encodeURIComponent(item.workspaceId);
+      const revLabel = item.latestRevisionId ? formatRevisionLabel(item.latestRevisionId) : '';
+      const cover = item.cover;
+      const isPortraitInitial = Boolean(cover && Number(cover.height) > Number(cover.width) * 1.05 && Number(cover.width) > 0);
+      const coverStage = h('div', {
+        class: `c-project-cover${cover?.dataUrl ? ' c-has-cover' : ''}${isPortraitInitial ? ' c-is-portrait' : ''}`,
+        dataset: { projectCover: item.workspaceId },
+      });
+
+      if (cover?.dataUrl) {
+        const img = h('img', {
+          class: 'c-project-cover-img',
+          src: cover.dataUrl,
+          alt: `${name} 预览封面`,
+          loading: 'lazy',
+          decoding: 'async',
+          draggable: 'false',
+        });
+        img.addEventListener('load', () => {
+          const nw = Number(img.naturalWidth) || 0;
+          const nh = Number(img.naturalHeight) || 0;
+          if (nw > 0 && nh > 0) {
+            coverStage.classList.toggle('c-is-portrait', nh > nw * 1.05);
+          }
+        });
+        coverStage.append(h('div', { class: 'c-project-cover-frame' }, [img]));
+      } else {
+        coverStage.append(buildCoverPlaceholder());
+      }
+
+      if (revLabel) {
+        coverStage.append(h('span', { class: 'c-project-cover-rev', text: revLabel }));
+      }
+      coverStage.append(buildCoverStatusBadge(item));
+      coverStage.append(h('div', { class: 'c-project-cover-overlay', 'aria-hidden': 'true' }, [
+        h('span', { class: 'c-project-cover-cta', dataset: { projectOpenCanvas: item.workspaceId } }, [
+          h('span', { text: '进入工作台' }),
+          iconEl('arrow-right'),
+        ]),
+      ]));
+
       const titleBtn = h('button', {
         type: 'button',
-        class: 'c-project-title c-project-title-btn',
-        title: `进入「${name}」工作台`,
+        class: 'c-project-title-btn c-project-card-title',
+        'data-tooltip': name.length > 16 ? name : undefined,
         dataset: { projectEnterWorkbench: item.workspaceId },
-        onClick: () => void enterProjectWorkbench(),
-      }, [h('span', { class: 'c-project-dot', 'aria-hidden': 'true' }), h('span', { text: name })]);
-      const body = [
-        titleBtn,
-        h('div', { class: 'c-project-meta', text: fmtDate(item.lastOpenedAt) }),
-        h('div', { class: 'c-project-stats', text: `${item.modules == null ? '—' : item.modules} 个模块 · ${item.pages == null ? '—' : item.pages} 个页面` }),
-        h('div', { class: 'c-project-stats', text: `待处理 ${item.pending == null ? '—' : item.pending} · 待验收 ${item.ready == null ? '—' : item.ready}` }),
-      ];
-      const widParam = encodeURIComponent(item.workspaceId);
-      const drillRow = h('div', { class: 'c-project-drill', role: 'group', 'aria-label': `${name} 快捷下钻` }, [
-        button(iconEl('board'), {
-          class: 'c-icon-tool c-icon-tool-sm c-project-drill-btn',
-          'aria-label': '问题看板',
-          'data-tooltip': '问题看板',
-          dataset: { projectDrillBoard: item.workspaceId },
-          onClick: () => navigate(`/board?workspace=${widParam}`),
-        }),
-        button(iconEl('flows'), {
-          class: 'c-icon-tool c-icon-tool-sm c-project-drill-btn',
-          'aria-label': '交互流程',
-          'data-tooltip': '交互流程',
-          dataset: { projectDrillFlows: item.workspaceId },
-          onClick: () => navigate(`/flows?workspace=${widParam}`),
-        }),
-        button(iconEl('delivery'), {
-          class: 'c-icon-tool c-icon-tool-sm c-project-drill-btn',
-          'aria-label': '交付与导出',
-          'data-tooltip': '交付与导出',
-          dataset: { projectDrillDelivery: item.workspaceId },
-          onClick: () => navigate(`/delivery?workspace=${widParam}`),
-        }),
-      ]);
-      const open = button([h('span', { text: '进入工作台' }), iconEl('arrow-right')], { size: 'sm', tone: 'primary', 'data-tooltip': '在工作台打开项目', dataset: { projectOpenCanvas: item.workspaceId }, onClick: () => void enterProjectWorkbench() });
-      const openDir = item.directory && typeof window.stonemarkDesktop?.openExportFolder === 'function'
-        ? h('button', {
-          type: 'button',
-          class: 'c-icon-tool c-icon-tool-sm',
-          'data-tooltip': '打开源目录',
-          'aria-label': '打开源目录',
-          dataset: { projectOpenDir: item.workspaceId },
-          onclick: () => void Promise.resolve(window.stonemarkDesktop.openExportFolder(item.directory)).catch(() => toast('无法打开源目录，请检查目录是否仍可访问。', { tone: 'error' })),
-        }, [iconEl('folder')])
-        : null;
-      const manage = button(iconEl('settings'), {
-        class: 'c-icon-tool c-icon-tool-sm',
-        'aria-label': '管理项目',
-        'data-tooltip': '管理项目',
-        dataset: { projectManage: item.workspaceId },
-        onClick: () => navigate(`/projects/manage?workspace=${widParam}`),
+        onClick: (event) => {
+          event.stopPropagation();
+          void enterProjectWorkbench();
+        },
+      }, [name]);
+
+      const scaleText = `${item.modules == null ? '—' : item.modules} 模块 · ${item.pages == null ? '—' : item.pages} 页`;
+
+      const boardBtn = button(iconEl('board'), {
+        class: 'c-icon-tool c-icon-tool-sm c-project-drill-btn',
+        'aria-label': '问题看板',
+        'data-tooltip': '问题看板',
+        dataset: { projectDrillBoard: item.workspaceId },
+        onClick: (event) => {
+          event.stopPropagation();
+          navigate(`/board?workspace=${widParam}`);
+        },
       });
-      const iconActions = h('div', { class: 'c-project-actions-icons' }, [drillRow, openDir, manage].filter(Boolean));
-      const relocation = item.state !== 'available' ? status('需要重新定位', 'draft') : null;
-      grid.append(card([h('div', { class: 'c-project-summary' }, body), h('div', { class: 'c-project-actions' }, [open, iconActions]), relocation], { class: 'c-project-card', dataset: { projectCard: item.workspaceId } }));
+      const flowsBtn = button(iconEl('flows'), {
+        class: 'c-icon-tool c-icon-tool-sm c-project-drill-btn',
+        'aria-label': '交互流程',
+        'data-tooltip': '交互流程',
+        dataset: { projectDrillFlows: item.workspaceId },
+        onClick: (event) => {
+          event.stopPropagation();
+          navigate(`/flows?workspace=${widParam}`);
+        },
+      });
+      const deliveryBtn = button(iconEl('delivery'), {
+        class: 'c-icon-tool c-icon-tool-sm c-project-drill-btn',
+        'aria-label': '交付与导出',
+        'data-tooltip': '交付与导出',
+        dataset: { projectDrillDelivery: item.workspaceId },
+        onClick: (event) => {
+          event.stopPropagation();
+          navigate(`/delivery?workspace=${widParam}`);
+        },
+      });
+      const moreBtn = button(iconEl('ellipsis'), {
+        class: 'c-icon-tool c-icon-tool-sm c-project-drill-btn',
+        'aria-label': '更多操作',
+        'data-tooltip': '更多操作',
+        'aria-haspopup': 'menu',
+        'aria-expanded': 'false',
+        dataset: { projectMore: item.workspaceId },
+      });
+
+      const moreMenu = createPopoverMenu({
+        trigger: moreBtn,
+        ariaLabel: `${name} 更多操作`,
+        placement: 'bottom-end',
+        minWidth: 156,
+        menuDataset: { projectMoreMenu: item.workspaceId },
+        items: () => {
+          const menuItems = [];
+          if (item.directory && typeof window.stonemarkDesktop?.openProjectDirectory === 'function') {
+            menuItems.push({
+              value: 'open-dir',
+              label: '打开源目录',
+              icon: 'folder',
+              onSelect: () => {
+                void Promise.resolve(window.stonemarkDesktop.openProjectDirectory(item.workspaceId)).catch(() => {
+                  toast('无法打开源目录，请检查目录是否仍可访问。', { tone: 'error' });
+                });
+              },
+            });
+          }
+          menuItems.push({
+            value: 'manage',
+            label: '管理项目',
+            icon: 'settings',
+            onSelect: () => navigate(`/projects/manage?workspace=${widParam}`),
+          });
+          if (typeof window.stonemarkDesktop?.archiveProject === 'function') {
+            menuItems.push({ type: 'separator' });
+            menuItems.push({
+              value: 'archive',
+              label: '归档项目',
+              icon: 'layers',
+              onSelect: async () => {
+                try {
+                  await window.stonemarkDesktop.archiveProject(item.workspaceId);
+                  toast(`已归档「${name}」`);
+                  await reload();
+                } catch {
+                  toast('归档失败，请检查工作区服务后重试。', { tone: 'error' });
+                }
+              },
+            });
+          }
+          return menuItems;
+        },
+      });
+      cardMenus.push(moreMenu);
+      moreBtn.addEventListener('click', (event) => {
+        event.stopPropagation();
+        moreMenu.toggle();
+      });
+
+      const iconActions = h('div', { class: 'c-project-actions-icons', role: 'group', 'aria-label': `${name} 快捷操作` }, [
+        boardBtn,
+        flowsBtn,
+        deliveryBtn,
+        moreBtn,
+      ]);
+
+      const cardBody = h('div', { class: 'c-project-body' }, [
+        h('div', { class: 'c-project-head-row' }, [
+          titleBtn,
+          h('span', { class: 'c-project-time', text: fmtDate(item.lastOpenedAt) }),
+        ]),
+        h('div', { class: 'c-project-foot-row' }, [
+          h('span', { class: 'c-project-scale', text: scaleText }),
+          iconActions,
+        ]),
+      ]);
+
+      const cardEl = card([coverStage, cardBody], {
+        class: 'c-project-card c-project-cover-card',
+        dataset: { projectCard: item.workspaceId },
+        onClick: (event) => {
+          if (event.target instanceof Element && event.target.closest('button, a, [data-dropdown-menu]')) return;
+          void enterProjectWorkbench();
+        },
+      });
+      grid.append(cardEl);
     }
   };
+
   async function reload() {
     const [list, archived, overview] = await Promise.all([
       window.stonemarkDesktop?.listProjects?.() || [],
@@ -240,10 +425,16 @@ export async function mountProjectsList(root, params = {}, ctx = {}) {
         if (p?.workspaceId) overviewMap.set(p.workspaceId, p);
       }
     }
-    projects = await Promise.all(list.map((item) => readProjectStats(item, activeWorkspaceId, overviewMap)));
+    const workspaceIds = list.map((item) => item?.workspaceId).filter(Boolean);
+    const coversMap = workspaceIds.length && typeof window.stonemarkDesktop?.getProjectCovers === 'function'
+      ? await window.stonemarkDesktop.getProjectCovers(workspaceIds).catch(() => ({}))
+      : {};
+    if (!ctx.isCurrent?.()) return;
+    projects = await Promise.all(list.map((item) => readProjectStats(item, activeWorkspaceId, overviewMap, coversMap)));
     archivedProjects = Array.isArray(archived) ? archived : [];
     render();
   }
+
   let loadSeq = 0;
   async function loadWithState({ retryService = false } = {}) {
     const seq = ++loadSeq;

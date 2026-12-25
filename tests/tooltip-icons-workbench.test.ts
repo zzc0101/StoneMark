@@ -656,20 +656,21 @@ test('全站纯图标按钮瘦身：项目页、问题看板、流程页、交�
       assert.equal(el!.textContent.trim(), '', `${desc} 应为纯图标按钮`);
     };
 
-    // 1. 项目页
+    // 1. 项目页（方案 A：顶栏精简为回收站图标 + 打开本地目录，有项目时隐藏体验示例项目）
     const { mountProjectsList } = await import(pathToFileURL(path.resolve('src/desktop/views/projects-list.js')).href) as any;
     await mountProjectsList(root, {}, makeCtx());
     await tick(8);
-    assertIconButton(root.querySelector('[data-projects-manage]'), '项目管理', '项目页顶栏项目管理');
-    assertIconButton(root.querySelector('[data-projects-templates]'), '项目模板', '项目页顶栏项目模板');
+    assert.equal(root.querySelector('[data-projects-manage]'), null, '项目页顶栏移除冗余项目管理');
+    assert.equal(root.querySelector('[data-projects-templates]'), null, '项目页顶栏移除项目模板');
+    assert.equal(root.querySelector('[data-projects-launch-demo]'), null, '有项目时隐藏体验示例项目');
     assertIconButton(root.querySelector('[data-projects-trash]'), '回收站', '项目页顶栏回收站');
     assert.match(root.querySelector('[data-projects-open-local]')!.textContent, /打开本地目录/u, '主 CTA 保留文字');
-    assert.match(root.querySelector('[data-projects-launch-demo]')!.textContent, /体验示例项目/u, '体验示例保留文字');
     assert.match(root.querySelector('[data-project-open-canvas="ws-a"]')!.textContent, /进入工作台/u, '卡片主 CTA 保留文字');
     assertIconButton(root.querySelector('[data-project-drill-board="ws-a"]'), '问题看板', '卡片快捷看板');
     assertIconButton(root.querySelector('[data-project-drill-flows="ws-a"]'), '交互流程', '卡片快捷流程');
     assertIconButton(root.querySelector('[data-project-drill-delivery="ws-a"]'), '交付与导出', '卡片快捷交付');
-    assertIconButton(root.querySelector('[data-project-manage="ws-a"]'), '管理项目', '卡片管理项目');
+    assertIconButton(root.querySelector('[data-project-more="ws-a"]'), '更多操作', '卡片更多操作');
+    assert.ok(root.querySelector('[data-project-cover="ws-a"]'), '纯方案 2 项目卡片应具备作品封面区');
 
     // 2. 问题看板
     const { mountBoard } = await import(pathToFileURL(path.resolve('src/desktop/views/board.js')).href) as any;

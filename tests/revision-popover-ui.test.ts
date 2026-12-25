@@ -630,3 +630,107 @@ test('海量版本（45 条本地 + 服务端增量分页）：搜索、筛选�
     env.restore();
   }
 });
+
+test('全部页面与历史版本弹层上下紧挨触发按钮并水平对齐，跨入画布时自动冻帧挂起防原生画布遮挡', async () => {
+  const env = installEnv();
+  try {
+    const { positionPopoverToTrigger } = await import(pathToFileURL(path.resolve('src/desktop/ui/workbench-nav.js')).href) as any;
+    const { mountWorkbench } = await import(pathToFileURL(path.resolve('src/desktop/views/workbench.js')).href) as any;
+
+    // 1) 直接验证 positionPopoverToTrigger：上下紧挨 4px、左边缘对齐按钮、右越界自动钳位
+    const fakeContainer = { getBoundingClientRect: () => ({ left: 60, top: 0, width: 1200, height: 800, right: 1260, bottom: 800 }) };
+    const midTrigger = { getBoundingClientRect: () => ({ left: 780, top: 8, width: 122, height: 28, right: 902, bottom: 36 }) };
+    const pop1 = { style: {} as Record<string, string>, getBoundingClientRect: () => ({ width: 332, height: 420 }) };
+    const rect1 = positionPopoverToTrigger(pop1, midTrigger, fakeContainer);
+    assert.equal(pop1.style.top, '40px', '下拉框应紧挨选择框底边下方 4px');
+    assert.equal(pop1.style.left, '720px', '下拉框左边缘应对齐全部页面选择框左边缘');
+    assert.equal(pop1.style.right, 'auto');
+    assert.equal(rect1.left, 780);
+    assert.equal(rect1.top, 40);
+
+    const rightEdgeTrigger = { getBoundingClientRect: () => ({ left: 1080, top: 8, width: 110, height: 28, right: 1190, bottom: 36 }) };
+    const pop2 = { style: {} as Record<string, string>, getBoundingClientRect: () => ({ width: 332, height: 420 }) };
+    positionPopoverToTrigger(pop2, rightEdgeTrigger, fakeContainer);
+    assert.equal(pop2.style.top, '40px');
+    assert.equal(pop2.style.left, '860px', '接近右边界时应自动钳位保留 8px 右边距');
+
+    // 2) 集成验证：全部页面按钮位于左侧画布上方时，打开弹层自动冻帧并 suspend 画布，关闭后 restore 并隐藏冻帧
+    let suspendCalls = 0;
+    let restoreCalls = 0;
+    let snapshotCalls = 0;
+    env.win.stonemarkReviewCanvas = {
+      suspend: async () => { suspendCalls += 1; },
+      restore: async () => { restoreCalls += 1; },
+    };
+    env.win.stonemarkDesktop = {
+      ...env.win.stonemarkDesktop,
+      snapshotPreviewFrame: async () => {
+        snapshotCalls += 1;
+        return { dataUrl: 'data:image/png;base64,iVBORw0KGgo=', bounds: { x: 12, y: 8, width: 780, height: 640 } };
+      },
+      listRevisions: async () => ({ items: [{ revisionId: 'R2', createdAt: new Date().toISOString(), fileCount: 2 }], nextOffset: null }),
+      listFeedbackIssues: async () => [],
+      getViewportPreference: async () => ({ mode: 'desktop', width: 1440, height: 900, zoom: 'fit' }),
+    };
+    env.win.stonemarkViewBridge = {
+      snapshot: () => ({
+        workspaceId: 'ws-pop',
+        context: { kind: 'workspace', workspaceId: 'ws-pop' },
+        index: {
+          project: { name: 'Demo', entryPageId: 'p1', modules: [{ id: 'm1', name: '概览' }] },
+          pages: [
+            { pageId: 'p1', name: '平台数据概览', path: 'overview.html', moduleId: 'm1', status: 'present' },
+            { pageId: 'p2', name: '执行日志', path: 'traces.html', moduleId: 'm1', status: 'present' },
+          ],
+        },
+        preview: { workspaceId: 'ws-pop', revisionId: 'R2', pageId: 'p1', pagePath: 'overview.html' },
+        history: { latestRevisionId: 'R2', baseline: null, revisions: [{ revisionId: 'R2', createdAt: new Date().toISOString(), fileCount: 2 }], nextOffset: null },
+        viewport: { mode: 'desktop', width: 1440, height: 900, zoom: 'fit', displayScale: 1, isCustomZoom: false },
+      }),
+      subscribe: () => () => undefined,
+      subscribeViewport: () => () => undefined,
+      subscribePreviewSignal: () => () => undefined,
+      bindCanvas: () => undefined,
+    };
+
+    const root = env.doc.createElement('div');
+    env.doc.body.append(root);
+    const cleanups: Array<() => void> = [];
+    mountWorkbench(root, {}, { isCurrent: () => true, cleanup: (fn: () => void) => cleanups.push(fn) });
+    await tick(10);
+
+    const viewEl = root.querySelector('.c-workbench-view')!;
+    const canvasSlot = root.querySelector('.c-product-canvas')!;
+    const pageTrigger = root.querySelector('[data-wb-page-trigger]')!;
+    const freezeImg = root.querySelector('.c-canvas-freeze-frame')!;
+    assert.ok(pageTrigger, '多页面项目应显示全部页面按钮');
+    assert.ok(freezeImg, '画布槽应内置冻帧底图节点');
+
+    viewEl.getBoundingClientRect = () => ({ left: 60, top: 0, width: 1200, height: 800, right: 1260, bottom: 800 });
+    canvasSlot.getBoundingClientRect = () => ({ left: 72, top: 54, width: 828, height: 680, right: 900, bottom: 734 });
+    pageTrigger.getBoundingClientRect = () => ({ left: 790, top: 8, width: 120, height: 28, right: 910, bottom: 36 });
+
+    pageTrigger.click();
+    await tick(10);
+
+    const pagePopover = root.querySelector('[data-page-popover]')!;
+    assert.ok(pagePopover, '应打开全部页面弹层');
+    assert.equal(pagePopover.style.top, '40px', '全部页面弹层应紧贴选择框底边 4px');
+    assert.equal(pagePopover.style.left, '730px', '全部页面弹层左边缘应精准对齐选择框左边缘');
+    assert.equal(snapshotCalls, 1, '弹层跨入左侧原生画布时应截取瞬时冻帧防闪白');
+    assert.equal(suspendCalls, 1, '弹层跨入左侧原生画布时应挂起原生画布防止裁切');
+    assert.equal(freezeImg.hidden, false, '挂起期间应展示冻帧底图');
+    assert.equal(freezeImg.style.left, '12px');
+    assert.equal(freezeImg.style.width, '780px');
+
+    env.doc.dispatchEvent({ type: 'keydown', key: 'Escape' });
+    await tick(10);
+    assert.equal(root.querySelector('[data-page-popover]'), null, '按 Esc 应关闭全部页面弹层');
+    assert.equal(restoreCalls, 1, '关闭弹层后应恢复原生画布');
+    assert.equal(freezeImg.hidden, true, '恢复原生画布后应隐藏冻帧底图');
+
+    for (const fn of cleanups) fn();
+  } finally {
+    env.restore();
+  }
+});

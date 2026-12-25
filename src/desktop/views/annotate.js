@@ -1,4 +1,15 @@
-import { h, button, confirmDeleteDrafts, formatDeleteDraftsToast, toast, getDefaultAIHost, hostDisplayName, hostSelectControl } from '../ui/components.js';
+import {
+  h,
+  button,
+  confirmDeleteDrafts,
+  formatDeleteDraftsToast,
+  toast,
+  getDefaultAIHost,
+  hostDisplayName,
+  hostSelectControl,
+  enhanceSelect,
+  closeAllDropdowns,
+} from '../ui/components.js';
 import { iconEl } from '../ui/icons.js';
 import { navigate } from '../ui/router.js';
 import { statusText } from './issue-data.js';
@@ -588,6 +599,9 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
   let selectedCandidate = retained.selection?.candidateId || null;
   let selection = retained.selection || null;
   let attachments = [];
+  let delaySelectDropdown = null;
+  let severityDropdown = null;
+  let queueHostDropdown = null;
 
   let dragOp = null;
   let suppressNextClick = false;
@@ -603,6 +617,7 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
   const header = h('header', { class: 'c-page-head c-workbench-head c-annotate-head' });
   const contextBar = h('div', { class: 'c-annotate-context', 'aria-label': '当前取证上下文' });
   const stage = h('section', { class: 'c-annotate-shot-stage' });
+  const canvasFreezeImg = h('img', { class: 'c-canvas-freeze-frame', alt: '', 'aria-hidden': 'true', hidden: true });
   const shot = h('div', { class: 'c-annotate-shot', role: 'group', 'aria-label': '取证画面' });
   const toolbar = h('div', { class: 'c-annotate-toolbar' });
   const footer = h('div', { class: 'c-workbench c-annotate-workbench' });
@@ -614,8 +629,83 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
 
   queuePane.append(queueListHost, candidateHost);
   footer.append(editorPane, queuePane);
-  stage.append(shot);
+  stage.append(shot, canvasFreezeImg);
   body.append(stage, footer);
+
+  const pagePopoverCanvasOwner = Symbol('annotate-page-popover');
+  const delaySelectCanvasOwner = Symbol('annotate-delay-select');
+  const severitySelectCanvasOwner = Symbol('annotate-severity-select');
+  const hostSelectCanvasOwner = Symbol('annotate-host-select');
+  const frozenOverlayOwners = new Set();
+  const overlayFreezeTokens = new Map();
+
+  const hideCanvasFreezeFrame = () => {
+    canvasFreezeImg.hidden = true;
+    if (typeof canvasFreezeImg.removeAttribute === 'function') canvasFreezeImg.removeAttribute('src');
+    else canvasFreezeImg.src = '';
+  };
+
+  const rectsOverlap = (a, b) => Boolean(
+    a && b
+    && a.width > 0 && a.height > 0
+    && b.width > 0 && b.height > 0
+    && a.left < b.right && a.right > b.left
+    && a.top < b.bottom && a.bottom > b.top,
+  );
+
+  const releaseOverlayCanvasFreeze = (freezeOwner) => {
+    overlayFreezeTokens.set(freezeOwner, (overlayFreezeTokens.get(freezeOwner) || 0) + 1);
+    if (!frozenOverlayOwners.delete(freezeOwner)) return;
+    const restorePromise = window.stonemarkReviewCanvas?.restore?.(freezeOwner);
+    void Promise.resolve(restorePromise).catch(() => undefined).finally(() => {
+      if (frozenOverlayOwners.size === 0) hideCanvasFreezeFrame();
+    });
+  };
+
+  const syncOverlayCanvasFreeze = (freezeOwner, popoverRect) => {
+    if (canvasOwned) {
+      releaseOverlayCanvasFreeze(freezeOwner);
+      return;
+    }
+    const slotRect = typeof shot.getBoundingClientRect === 'function' ? shot.getBoundingClientRect() : null;
+    const overlapsCanvas = rectsOverlap(popoverRect, slotRect);
+    if (!overlapsCanvas) {
+      releaseOverlayCanvasFreeze(freezeOwner);
+      return;
+    }
+    if (frozenOverlayOwners.has(freezeOwner)) return;
+    const token = (overlayFreezeTokens.get(freezeOwner) || 0) + 1;
+    overlayFreezeTokens.set(freezeOwner, token);
+    const needSnapshot = frozenOverlayOwners.size === 0 && typeof window.stonemarkDesktop?.snapshotPreviewFrame === 'function';
+    frozenOverlayOwners.add(freezeOwner);
+    void (async () => {
+      if (needSnapshot) {
+        try {
+          const snap = await window.stonemarkDesktop.snapshotPreviewFrame();
+          if (overlayFreezeTokens.get(freezeOwner) !== token || !ctx.isCurrent?.()) return;
+          if (snap?.dataUrl && snap?.bounds?.width > 0 && snap?.bounds?.height > 0) {
+            const stageRect = typeof stage.getBoundingClientRect === 'function' ? stage.getBoundingClientRect() : null;
+            const offsetX = stageRect && slotRect ? (slotRect.left - stageRect.left) : 0;
+            const offsetY = stageRect && slotRect ? (slotRect.top - stageRect.top) : 0;
+            canvasFreezeImg.style.left = `${offsetX + snap.bounds.x}px`;
+            canvasFreezeImg.style.top = `${offsetY + snap.bounds.y}px`;
+            canvasFreezeImg.style.width = `${snap.bounds.width}px`;
+            canvasFreezeImg.style.height = `${snap.bounds.height}px`;
+            canvasFreezeImg.src = snap.dataUrl;
+            await canvasFreezeImg.decode?.().catch(() => undefined);
+            if (overlayFreezeTokens.get(freezeOwner) !== token || !ctx.isCurrent?.()) return;
+            canvasFreezeImg.hidden = false;
+          }
+        } catch { /* 截图不可用时仍继续挂起防原生画布裁切弹层 */ }
+      }
+      if (overlayFreezeTokens.get(freezeOwner) !== token || !ctx.isCurrent?.()) return;
+      await window.stonemarkReviewCanvas?.suspend?.(freezeOwner);
+      if (overlayFreezeTokens.get(freezeOwner) !== token || !ctx.isCurrent?.()) {
+        void window.stonemarkReviewCanvas?.restore?.(freezeOwner);
+        if (frozenOverlayOwners.size === 0) hideCanvasFreezeFrame();
+      }
+    })();
+  };
 
   const panelToggleBtn = button(iconEl('panel-right'), {
     size: 'sm',
@@ -681,6 +771,8 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
     },
     onBackProjects: () => void exitAnnotate('/projects'),
     onSelectPage: (targetPage) => void switchPage(targetPage),
+    onBeforeOpenPopover: () => closeAllDropdowns(),
+    onPopoverBoundsChange: (rect) => syncOverlayCanvasFreeze(pagePopoverCanvasOwner, rect),
     tabAriaLabel: '项目页面',
   });
 
@@ -1584,7 +1676,10 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
     retainedDrafts.delete(pageKey);
     if (inputs.expected) inputs.expected.value = '';
     if (inputs.actual) inputs.actual.value = '';
-    if (inputs.severity) inputs.severity.value = 'normal';
+    if (inputs.severity) {
+      inputs.severity.value = 'normal';
+      severityDropdown?.sync?.();
+    }
     if (inputs.reproduction) inputs.reproduction.value = '';
     selectedCandidate = null;
     selection = null;
@@ -2049,6 +2144,8 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
   };
 
   const renderToolbar = () => {
+    delaySelectDropdown?.destroy?.();
+    delaySelectDropdown = null;
     const isMac = window.stonemarkDesktop?.platform === 'darwin';
     const undoShortcut = isMac ? '⌘Z' : 'Ctrl+Z';
     const redoShortcut = isMac ? '⌘⇧Z' : 'Ctrl+Y';
@@ -2231,9 +2328,23 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
         }
       },
     }, DELAY_OPTIONS.map((sec) => h('option', { value: String(sec), text: `${sec}s`, selected: sec === delaySeconds })));
+    delaySelect.value = String(delaySeconds);
+    delaySelectDropdown = enhanceSelect(delaySelect, {
+      size: 'xs',
+      className: 'c-annotate-delay-dropdown',
+      tooltip: '选择延迟捕获倒计时档位',
+      placement: 'bottom-start',
+      matchTriggerWidth: false,
+      minWidth: 84,
+      onOpenChange: (opened) => {
+        if (opened) workbenchNav.closePagePopover();
+      },
+      onBoundsChange: (rect) => syncOverlayCanvasFreeze(delaySelectCanvasOwner, rect),
+    });
+    delaySelectDropdown.sync();
 
     const delayGroup = h('div', { class: 'c-annotate-delay-group' }, [
-      delaySelect,
+      delaySelectDropdown,
       button(iconEl('clock'), {
         size: 'sm',
         class: 'c-icon-tool c-icon-tool-sm',
@@ -2271,6 +2382,8 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
   };
 
   const renderEditor = () => {
+    severityDropdown?.destroy?.();
+    severityDropdown = null;
     const evidenceStrip = editorPane.querySelector('.c-evidence-strip');
     const wasDetailsOpen = editorPane.querySelector('.c-annotate-details')?.open || false;
     const targetText = selection?.kind === 'page'
@@ -2308,16 +2421,30 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
       h('summary', { text: '更多操作' }),
     ]);
     details.append(makeField('actual', '实际情况', { placeholder: '当前页面的实际表现（可选）' }));
+    const currentSeverity = retained.fields.severity || 'normal';
     const severity = h('select', {
       id: 'c-annotate-severity',
       'data-field': 'severity',
       class: 'c-input',
       name: 'severity',
-    }, [['low', '低'], ['normal', '普通'], ['high', '高'], ['blocking', '阻塞']].map(([value, label]) => h('option', { value, selected: retained.fields.severity === value, text: label })));
+      'aria-label': '严重程度',
+    }, [['low', '低'], ['normal', '普通'], ['high', '高'], ['blocking', '阻塞']].map(([value, label]) => h('option', { value, selected: currentSeverity === value, text: label })));
+    severity.value = currentSeverity;
     inputs.severity = severity;
-    details.append(h('label', { class: 'c-annotate-field' }, [
+    severityDropdown = enhanceSelect(severity, {
+      size: 'md',
+      className: 'c-dropdown-block',
+      placement: 'bottom-start',
+      matchTriggerWidth: true,
+      onOpenChange: (opened) => {
+        if (opened) workbenchNav.closePagePopover();
+      },
+      onBoundsChange: (rect) => syncOverlayCanvasFreeze(severitySelectCanvasOwner, rect),
+    });
+    severityDropdown.sync();
+    details.append(h('div', { class: 'c-annotate-field' }, [
       h('span', { class: 'c-annotate-field-label', text: '严重程度' }),
-      severity,
+      severityDropdown,
     ]));
     details.append(makeField('reproduction', '复现步骤', { multiline: true, rows: 2, placeholder: '复现步骤（可选）' }));
     form.append(details);
@@ -2449,12 +2576,14 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
           } catch { event.currentTarget.disabled = false; setHint('交给 AI 失败，请稍后重试。'); }
         },
       });
-      const hostSelect = hostSelectControl({ value: selectedHost, onChange: (next) => { selectedHost = next; sendBtn.textContent = `交给 ${hostDisplayName(selectedHost)}（${drafts.length}）`; } });
-      const hostSelectTitle = hostSelect?.getAttribute?.('title');
-      if (hostSelectTitle) {
-        hostSelect.setAttribute('data-tooltip', hostSelectTitle);
-        hostSelect.removeAttribute('title');
-      }
+      queueHostDropdown?.destroy?.();
+      queueHostDropdown = null;
+      const hostSelect = hostSelectControl({
+        value: selectedHost,
+        onChange: (next) => { selectedHost = next; sendBtn.textContent = `交给 ${hostDisplayName(selectedHost)}（${drafts.length}）`; },
+        onBoundsChange: (rect) => syncOverlayCanvasFreeze(hostSelectCanvasOwner, rect),
+      });
+      queueHostDropdown = hostSelect;
       queueListHost.append(h('div', { class: 'c-annotate-queue-actions' }, [
         button([iconEl('refresh'), h('span', { text: '重新捕获画面' })], { size: 'sm', dataset: { recapture: '' }, 'data-tooltip': '重新抓取当前预览画面以标注新状态或弹窗', onClick: () => void recapture() }),
         h('div', { class: 'c-annotate-host-group' }, [hostSelect, sendBtn]),
@@ -3387,6 +3516,9 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
     }
 
     if (event.key === 'Escape') {
+      if (delaySelectDropdown?.isOpen?.() || severityDropdown?.isOpen?.() || queueHostDropdown?.isOpen?.()) {
+        return;
+      }
       if (workbenchNav.isPagePopoverOpen()) {
         event.preventDefault();
         event.stopPropagation();
@@ -3589,7 +3721,15 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
     stageResizeObserver?.disconnect?.();
     unsubLocale?.();
     unsubAnnotateAdjustKey?.();
+    delaySelectDropdown?.destroy?.();
+    delaySelectDropdown = null;
+    severityDropdown?.destroy?.();
+    severityDropdown = null;
+    queueHostDropdown?.destroy?.();
+    queueHostDropdown = null;
     workbenchNav.cleanup();
+    for (const freezeOwner of [...frozenOverlayOwners]) releaseOverlayCanvasFreeze(freezeOwner);
+    hideCanvasFreezeFrame();
     clearAdjustPageUi();
     syncAnnotateAdjustMode(false, false);
     window.__stonemarkAnnotateActive = false;

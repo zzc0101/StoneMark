@@ -12,6 +12,7 @@
 .c-ui .c-export-tips{margin:0;padding-left:16px;display:flex;flex-direction:column;gap:7px;font-size:12px;color:var(--muted);line-height:1.55}
 .c-ui .c-export-card .c-select,.c-ui .c-export-card .c-input{width:100%;height:30px;min-height:30px;border:1px solid var(--line-2);border-radius:8px;background-color:var(--card);padding:0 10px;color:var(--ink)}
 .c-ui .c-export-card .c-select{padding-right:28px}
+.c-ui .c-export-card .c-dropdown>.c-dropdown-native{width:1px;height:1px;min-height:0;padding:0;border:0}
 .c-ui .c-import-file-row{display:flex;align-items:center;gap:8px;margin:10px 0 4px}
 .c-ui .c-export-card-actions{margin-top:14px}
 .c-ui .c-check{display:flex!important;align-items:center;gap:7px;color:var(--ink)!important}
@@ -29,6 +30,7 @@
 @media(max-width:860px){.c-ui .c-export-layout{grid-template-columns:1fr}}
 @media(max-width:620px){.c-ui .c-export-content{padding:16px}.c-ui .c-export-tabs{flex-wrap:wrap}}
 .c-ui .c-export-scope-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px}
+.c-ui .c-export-scope-bar .c-delivery-project-dropdown{min-width:152px;max-width:240px;flex:0 1 auto}
 .c-ui .c-delivery-summary-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:16px}
 .c-ui .c-delivery-summary-grid.c-delivery-summary-grid-3{grid-template-columns:repeat(3,minmax(0,1fr))}
 .c-ui .c-delivery-empty-panel{border:1px solid var(--line);border-radius:12px;background:var(--card);box-shadow:var(--shadow-sm)}
