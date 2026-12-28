@@ -2283,8 +2283,15 @@ export async function mountHome(root, _params = {}, ctx = {}) {
 
   render();
 
+  let activeLoadPromise = null;
+  const runLoadData = () => {
+    const promise = loadData();
+    activeLoadPromise = promise;
+    return promise;
+  };
+
   const onIssuesUpdated = () => {
-    void loadData();
+    void runLoadData();
   };
   const onDocumentPointerDown = (event) => {
     if (!popoverOpen) return;
@@ -2327,5 +2334,10 @@ export async function mountHome(root, _params = {}, ctx = {}) {
     tooltip.destroy();
   });
 
-  await loadData();
+  await runLoadData();
+  while (activeLoadPromise) {
+    const pending = activeLoadPromise;
+    await pending;
+    if (activeLoadPromise === pending || (ctx.isCurrent && !ctx.isCurrent()) || ctx.signal?.aborted) break;
+  }
 }

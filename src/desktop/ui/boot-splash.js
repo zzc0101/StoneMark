@@ -1,8 +1,13 @@
 export const BOOT_SPLASH_ID = 'stonemark-boot-splash';
 export const BOOT_STATUS_ID = 'stonemark-boot-status';
-export const BOOT_MIN_HOLD_MS = 400;
+// 对应 shell.html 内联 CSS 开场动画的最晚落定时间：
+// 三块石标(820ms) + 品牌字标(820ms) + 进度条(840ms) + 状态文案(560ms+320ms=880ms)
+export const BOOT_INTRO_ANIMATION_MS = 880;
+// 完整播完开场动画(880ms)后再保留 80ms 落定呼吸感，避免动画半截被切断
+export const BOOT_MIN_HOLD_MS = 960;
 export const BOOT_REDUCED_HOLD_MS = 120;
-export const BOOT_MAX_WAIT_MS = 2000;
+// 从窗口可见起算的最长等待上限，确保慢启动场景仍永不阻塞用户
+export const BOOT_MAX_WAIT_MS = 2400;
 export const BOOT_EXIT_FALLBACK_MS = 420;
 export const BOOT_READY_BEAT_MS = 120;
 export const BOOT_VISIBLE_FALLBACK_MS = 250;
@@ -27,12 +32,19 @@ export function createBootSplashController(options = {}) {
   const schedule = options.schedule ?? setTimeout;
   const clear = options.clear ?? clearTimeout;
 
+  const rawGates = Array.isArray(options.requiredGates)
+    ? options.requiredGates.filter((name) => typeof name === 'string' && name.trim())
+    : [];
+  const requiredGates = new Set(rawGates);
+  const completedGates = new Set();
+
   const splash = doc.getElementById?.(BOOT_SPLASH_ID) ?? doc.querySelector?.(`#${BOOT_SPLASH_ID}`) ?? null;
   const statusEl = doc.getElementById?.(BOOT_STATUS_ID) ?? doc.querySelector?.(`#${BOOT_STATUS_ID}`) ?? null;
 
   let visibleStartedAt = startedAt;
   let visibleStarted = !waitForWindowShow;
   let readyMarked = false;
+  let serviceOk = true;
   let leaving = false;
   let dismissed = false;
   let visibleTimer = null;
@@ -83,10 +95,12 @@ export function createBootSplashController(options = {}) {
       syncTheme() {},
       setStatus() {},
       markVisible() {},
+      completeGate() {},
       markReady() {},
       dismissNow() {},
       isDismissed: () => true,
       isLeaving: () => false,
+      getPendingGates: () => [],
     };
   }
 
@@ -108,6 +122,7 @@ export function createBootSplashController(options = {}) {
     if (text === '离线模式就绪') return 'Ready (Offline Mode)';
     if (text === '正在进入工作区…') return 'Entering workspace…';
     if (text === '正在连接本地工作区…') return 'Connecting to local workspace…';
+    if (text === '正在加载工作区内容…') return 'Loading workspace content…';
     return text;
   };
   const setStatus = (text) => {
@@ -144,6 +159,21 @@ export function createBootSplashController(options = {}) {
     exitTimer = unrefTimer(schedule(finishRemoval, exitFallbackMs));
   };
 
+  const scheduleMaxWait = (anchorAt, extraMs = 0) => {
+    if (leaving || dismissed) return;
+    maxTimer = clearTimer(maxTimer);
+    const elapsedFromAnchor = Math.max(0, now() - anchorAt);
+    const remaining = Math.max(0, Math.round(maxWaitMs + extraMs - elapsedFromAnchor));
+    maxTimer = unrefTimer(schedule(() => {
+      maxTimer = null;
+      if (!readyMarked) {
+        setStatus('正在进入工作区…');
+        splash.classList?.add?.('is-ready');
+      }
+      beginExit();
+    }, remaining));
+  };
+
   const scheduleReadyExit = () => {
     if (!readyMarked || !visibleStarted || leaving || dismissed) return;
     holdTimer = clearTimer(holdTimer);
@@ -165,53 +195,93 @@ export function createBootSplashController(options = {}) {
     visibleTimer = clearTimer(visibleTimer);
     visibleStartedAt = now();
     splash.classList?.add?.('is-playing');
+    scheduleMaxWait(visibleStartedAt);
     if (readyMarked) scheduleReadyExit();
   };
-
-  if (visibleStarted) {
-    splash.classList?.add?.('is-playing');
-  } else {
-    visibleTimer = unrefTimer(schedule(markVisible, visibleFallbackMs));
-  }
 
   const markReady = (statusText = '准备就绪') => {
     if (readyMarked || leaving || dismissed) return;
     readyMarked = true;
+    for (const gate of requiredGates) completedGates.add(gate);
     setStatus(statusText);
     splash.classList?.add?.('is-ready');
     scheduleReadyExit();
   };
 
+  const completeGate = (gateName, gateOptions = {}) => {
+    if (readyMarked || leaving || dismissed) return;
+    if (gateName === 'service' && gateOptions.ok === false) {
+      serviceOk = false;
+    }
+    if (typeof gateName === 'string' && gateName.trim()) {
+      completedGates.add(gateName);
+    }
+
+    if (requiredGates.size === 0) {
+      markReady(gateOptions.statusText ?? (serviceOk ? '准备就绪' : '离线模式就绪'));
+      return;
+    }
+
+    let allCompleted = true;
+    for (const gate of requiredGates) {
+      if (!completedGates.has(gate)) {
+        allCompleted = false;
+        break;
+      }
+    }
+
+    if (allCompleted) {
+      const readyText = gateOptions.statusText ?? (serviceOk ? '准备就绪' : '离线模式就绪');
+      markReady(readyText);
+      return;
+    }
+
+    if (typeof gateOptions.pendingStatus === 'string' && gateOptions.pendingStatus.trim()) {
+      setStatus(gateOptions.pendingStatus);
+    } else if (gateName === 'service' && requiredGates.has('content') && !completedGates.has('content')) {
+      setStatus('正在加载工作区内容…');
+    }
+  };
+
+  if (visibleStarted) {
+    splash.classList?.add?.('is-playing');
+    scheduleMaxWait(startedAt);
+  } else {
+    visibleTimer = unrefTimer(schedule(markVisible, visibleFallbackMs));
+    scheduleMaxWait(startedAt, visibleFallbackMs);
+  }
+
+  const handleBootReadySignal = (detail) => {
+    const ok = detail?.ok !== false;
+    if (requiredGates.size > 0 && requiredGates.has('service')) {
+      completeGate('service', {
+        ok,
+        pendingStatus: '正在加载工作区内容…',
+      });
+    } else {
+      markReady(ok ? '准备就绪' : '离线模式就绪');
+    }
+  };
+
   const onBootReadyEvent = (event) => {
-    const ok = event?.detail?.ok !== false;
-    markReady(ok ? '准备就绪' : '离线模式就绪');
+    handleBootReadySignal(event?.detail);
   };
 
   win.addEventListener?.('stonemark:boot-ready', onBootReadyEvent);
 
-  const elapsedNow = Math.max(0, now() - startedAt);
-  const maxRemaining = Math.max(0, Math.round(maxWaitMs - elapsedNow));
-  maxTimer = unrefTimer(schedule(() => {
-    maxTimer = null;
-    if (!readyMarked) {
-      setStatus('正在进入工作区…');
-      splash.classList?.add?.('is-ready');
-    }
-    beginExit();
-  }, maxRemaining));
-
   if (win.__stonemarkBootReady) {
-    const ok = win.__stonemarkBootReady.ok !== false;
-    markReady(ok ? '准备就绪' : '离线模式就绪');
+    handleBootReadySignal(win.__stonemarkBootReady);
   }
 
   return {
     syncTheme,
     setStatus,
     markVisible,
+    completeGate,
     markReady,
     dismissNow: beginExit,
     isDismissed: () => dismissed,
     isLeaving: () => leaving,
+    getPendingGates: () => [...requiredGates].filter((gate) => !completedGates.has(gate)),
   };
 }

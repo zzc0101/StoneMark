@@ -287,10 +287,11 @@ function mountShell() {
   document.body.classList.add('c-product-mode');
   installTooltips();
   const hasWindowShownHook = typeof window.stonemarkDesktop?.onWindowShown === 'function';
+  const isShareViewerBoot = location.hash.startsWith('#/share/viewer');
   const bootSplash = createBootSplashController({
     host,
-    minHoldMs: location.hash.startsWith('#/share/viewer') ? 650 : undefined,
     waitForWindowShow: hasWindowShownHook,
+    requiredGates: isShareViewerBoot ? ['content'] : ['service', 'content'],
   });
   if (hasWindowShownHook) {
     const unsubShown = window.stonemarkDesktop.onWindowShown(() => {
@@ -791,7 +792,7 @@ function mountShell() {
   window.stonemarkDesktop?.onProductPreviewSignal?.((signal) => {
     if (signal?.type === 'network-blocked') window.stonemarkReviewMessage?.(`原型请求被拦截：${signal.origin}。可在「项目 → 项目管理」中配置外部访问域名白名单。`);
     if (signal?.type === 'service-ready') {
-      bootSplash.markReady('准备就绪');
+      bootSplash.completeGate('service', { ok: true, pendingStatus: '正在加载工作区内容…' });
       window.dispatchEvent(new Event('stonemark:issues-updated'));
     }
   });
@@ -818,28 +819,70 @@ function mountShell() {
   });
   registerRoutes();
   const hasExplicitHash = Boolean(location.hash && !['#', '#/', '#product'].includes(location.hash));
+  let cachedStartup = 'home';
   if (!hasExplicitHash) {
     try {
-      const cachedStartup = localStorage.getItem('stonemark.startupPage');
-      if (cachedStartup === 'projects') {
-        history.replaceState({}, '', `${location.pathname}${location.search}#/projects`);
-      }
+      if (localStorage.getItem('stonemark.startupPage') === 'projects') cachedStartup = 'projects';
     } catch { /* ignore */ }
   }
-  startRouter();
+  const applyStartupHash = (target) => {
+    const nextHash = target === 'projects' ? '#/projects' : '#/';
+    if (location.hash !== nextHash) {
+      history.replaceState({}, '', `${location.pathname}${location.search}${nextHash}`);
+    }
+  };
+  const launchInitialRoute = () => Promise.resolve(startRouter())
+    .catch(() => undefined)
+    .finally(() => {
+      bootSplash.completeGate('content');
+    });
+
   if (!hasExplicitHash && typeof window.stonemarkDesktop?.getAppPreferences === 'function') {
-    const initialHashSnapshot = location.hash;
-    void Promise.resolve(window.stonemarkDesktop.getAppPreferences()).then((prefs) => {
-      const target = prefs?.startupPage === 'projects' ? 'projects' : 'home';
-      try { localStorage.setItem('stonemark.startupPage', target); } catch { /* ignore */ }
-      if (target === 'projects' && location.hash === initialHashSnapshot && (!location.hash || ['#', '#/', '#product'].includes(location.hash))) {
-        navigate('/projects', { replace: true });
+    const prefsPromise = Promise.resolve(window.stonemarkDesktop.getAppPreferences()).catch(() => null);
+    const PREFS_RACE_TIMEOUT = Symbol('startup-prefs-timeout');
+    let prefsTimeoutId = null;
+    const prefsTimeout = new Promise((resolve) => {
+      prefsTimeoutId = setTimeout(() => resolve(PREFS_RACE_TIMEOUT), 350);
+      prefsTimeoutId?.unref?.();
+    });
+    void Promise.race([prefsPromise, prefsTimeout]).then((result) => {
+      if (prefsTimeoutId !== null) {
+        clearTimeout(prefsTimeoutId);
+        prefsTimeoutId = null;
       }
-    }).catch(() => undefined);
+      if (result && result !== PREFS_RACE_TIMEOUT) {
+        const target = result.startupPage === 'projects' ? 'projects' : 'home';
+        try { localStorage.setItem('stonemark.startupPage', target); } catch { /* ignore */ }
+        if (target === 'projects') applyStartupHash('projects');
+        return launchInitialRoute();
+      }
+      if (result !== PREFS_RACE_TIMEOUT) {
+        // 偏好读取失败时回退本地缓存，不覆盖已缓存偏好
+        if (cachedStartup === 'projects') applyStartupHash('projects');
+        return launchInitialRoute();
+      }
+      // 偏好读取超时时先按本地缓存启动，避免阻塞首屏加载
+      if (cachedStartup === 'projects') applyStartupHash('projects');
+      const initialHashSnapshot = location.hash;
+      const routePromise = launchInitialRoute();
+      void prefsPromise.then((prefs) => {
+        if (!prefs) return;
+        const target = prefs?.startupPage === 'projects' ? 'projects' : 'home';
+        try { localStorage.setItem('stonemark.startupPage', target); } catch { /* ignore */ }
+        if (target === 'projects' && location.hash === initialHashSnapshot && (!location.hash || ['#', '#/', '#product'].includes(location.hash))) {
+          navigate('/projects', { replace: true });
+        }
+      });
+      return routePromise;
+    });
+  } else {
+    if (!hasExplicitHash && cachedStartup === 'projects') applyStartupHash('projects');
+    void launchInitialRoute();
   }
   if (typeof window.stonemarkDesktop?.context !== 'function') {
-    bootSplash.markReady('准备就绪');
+    bootSplash.completeGate('service', { ok: true });
   }
+  void refreshPaletteProjects();
   const bridge = window.stonemarkViewBridge;
   const refreshPaletteIssues = () => {
     const workspaceId = issueSourceWorkspace;

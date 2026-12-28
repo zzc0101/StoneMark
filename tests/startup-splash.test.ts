@@ -14,6 +14,7 @@ import {
 const shellHtml = readFileSync('src/desktop/shell.html', 'utf8');
 const componentsSource = readFileSync('src/desktop/ui/components.js', 'utf8');
 const appSource = readFileSync('src/desktop/ui/app.js', 'utf8');
+const routerSource = readFileSync('src/desktop/ui/router.js', 'utf8');
 const rendererSource = readFileSync('src/desktop/renderer.js', 'utf8');
 const workbenchSource = readFileSync('src/desktop/views/workbench.js', 'utf8');
 const workbenchNavSource = readFileSync('src/desktop/ui/workbench-nav.js', 'utf8');
@@ -25,18 +26,23 @@ const qualityCss = readFileSync('src/desktop/styles/quality.css', 'utf8');
 type BootSplashModule = {
   BOOT_SPLASH_ID: string;
   BOOT_STATUS_ID: string;
+  BOOT_INTRO_ANIMATION_MS: number;
   BOOT_MIN_HOLD_MS: number;
   BOOT_REDUCED_HOLD_MS: number;
   BOOT_MAX_WAIT_MS: number;
   BOOT_EXIT_FALLBACK_MS: number;
   BOOT_READY_BEAT_MS: number;
+  BOOT_VISIBLE_FALLBACK_MS: number;
   createBootSplashController: (options?: Record<string, unknown>) => {
     syncTheme: (theme: string) => void;
     setStatus: (text: string) => void;
+    markVisible: () => void;
+    completeGate: (gateName: string, options?: Record<string, unknown>) => void;
     markReady: (text?: string) => void;
     dismissNow: () => void;
     isDismissed: () => boolean;
     isLeaving: () => boolean;
+    getPendingGates: () => string[];
   };
 };
 
@@ -367,6 +373,179 @@ test('boot-splash 控制器支持 prefers-reduced-motion 与预触发 __stonemar
   assert.equal(controller.isDismissed(), true);
 });
 
+test('boot-splash 最短展示时长与 shell.html 开场 CSS 动画总时长保持一致，确保三石与字标完整播完', async () => {
+  const { BOOT_INTRO_ANIMATION_MS, BOOT_MIN_HOLD_MS } = await importBootSplash();
+  const introMatches = [
+    ...shellHtml.matchAll(/animation:sm-boot-(?:shadow-in|stone-bottom|stone-mid|stone-top|rise)\s+(\d+)ms\s+[^;]*?\s+(\d+)ms\s+forwards/gu),
+  ];
+  assert.ok(introMatches.length >= 7, 'shell.html 应包含全部 7 段开场入场动画声明');
+  const maxIntroEndMs = Math.max(...introMatches.map((m) => Number(m[1]) + Number(m[2])));
+  assert.equal(BOOT_INTRO_ANIMATION_MS, maxIntroEndMs, 'BOOT_INTRO_ANIMATION_MS 应精确等于 CSS 最晚入场动画落定时间');
+  assert.ok(BOOT_MIN_HOLD_MS >= maxIntroEndMs, 'BOOT_MIN_HOLD_MS 不得小于开场动画总时长');
+});
+
+test('boot-splash 在动画播放期间并行等待 service 与 content 门控，全部就绪且动画播完后再退场', async () => {
+  const { createBootSplashController, BOOT_MIN_HOLD_MS, BOOT_READY_BEAT_MS } = await importBootSplash();
+  const splash = new FakeElement('stonemark-boot-splash');
+  const statusEl = new FakeElement('stonemark-boot-status');
+  statusEl.textContent = '正在连接本地工作区…';
+  const host = new FakeElement('host');
+  const html = new FakeElement('html');
+  const timers = makeFakeTimers();
+  const winListeners = new Map<string, Set<Function>>();
+  const win: Record<string, unknown> = {
+    location: { hash: '#product' },
+    addEventListener: (t: string, fn: Function) => {
+      if (!winListeners.has(t)) winListeners.set(t, new Set());
+      winListeners.get(t)!.add(fn);
+    },
+    removeEventListener: (t: string, fn: Function) => { winListeners.get(t)?.delete(fn); },
+  };
+
+  const controller = createBootSplashController({
+    doc: {
+      getElementById: (id: string) => (id === 'stonemark-boot-splash' ? splash : id === 'stonemark-boot-status' ? statusEl : null),
+      documentElement: html,
+    },
+    win,
+    host,
+    startedAt: 0,
+    now: timers.now,
+    reducedMotion: false,
+    requiredGates: ['service', 'content'],
+    schedule: timers.schedule,
+    clear: timers.clear,
+  });
+
+  assert.deepEqual(controller.getPendingGates(), ['service', 'content']);
+
+  // 150ms 服务率先就绪：切换文案等待首屏内容，不提前标记 is-ready 或退场
+  timers.advance(150);
+  for (const fn of winListeners.get('stonemark:boot-ready') || []) fn({ detail: { ok: true, kind: 'workspace' } });
+  assert.deepEqual(controller.getPendingGates(), ['content']);
+  assert.equal(statusEl.textContent, '正在加载工作区内容…');
+  assert.equal(splash.classList.contains('is-ready'), false);
+  assert.equal(splash.classList.contains('is-leaving'), false);
+
+  // 350ms 首屏内容加载完成：标记 is-ready，但仍需等待开场动画播完（BOOT_MIN_HOLD_MS）
+  timers.advance(200);
+  controller.completeGate('content');
+  assert.deepEqual(controller.getPendingGates(), []);
+  assert.equal(statusEl.textContent, '准备就绪');
+  assert.equal(splash.classList.contains('is-ready'), true);
+  assert.equal(splash.classList.contains('is-leaving'), false);
+
+  // 距离 BOOT_MIN_HOLD_MS 还差 10ms 时仍不退场
+  timers.advance(BOOT_MIN_HOLD_MS - 360);
+  assert.equal(splash.classList.contains('is-leaving'), false);
+
+  // 完整播完开场动画后立刻退场
+  timers.advance(10);
+  assert.equal(controller.isLeaving(), true);
+  assert.equal(splash.classList.contains('is-leaving'), true);
+
+  // 场景 B：英文模式 + 离线服务 + 内容晚于动画结束才返回，动画播完后进入就绪短停顿即退场
+  const splashB = new FakeElement('stonemark-boot-splash');
+  const statusB = new FakeElement('stonemark-boot-status');
+  const htmlB = new FakeElement('html');
+  htmlB.dataset.locale = 'en-US';
+  const timersB = makeFakeTimers();
+  const controllerB = createBootSplashController({
+    doc: {
+      getElementById: (id: string) => (id === 'stonemark-boot-splash' ? splashB : id === 'stonemark-boot-status' ? statusB : null),
+      documentElement: htmlB,
+    },
+    win: { location: { hash: '#product' }, addEventListener() {}, removeEventListener() {} },
+    host: new FakeElement('host'),
+    startedAt: 0,
+    now: timersB.now,
+    reducedMotion: false,
+    requiredGates: ['service', 'content'],
+    schedule: timersB.schedule,
+    clear: timersB.clear,
+  });
+
+  timersB.advance(200);
+  controllerB.completeGate('service', { ok: false });
+  assert.equal(statusB.textContent, 'Loading workspace content…');
+
+  // 动画播完后内容尚未返回：继续等待，不提前退场
+  timersB.advance(BOOT_MIN_HOLD_MS);
+  assert.equal(splashB.classList.contains('is-leaving'), false);
+
+  // 内容在动画播完后完成：展示离线就绪并在 BOOT_READY_BEAT_MS 后退场
+  controllerB.completeGate('content');
+  assert.equal(statusB.textContent, 'Ready (Offline Mode)');
+  timersB.advance(BOOT_READY_BEAT_MS - 1);
+  assert.equal(splashB.classList.contains('is-leaving'), false);
+  timersB.advance(1);
+  assert.equal(splashB.classList.contains('is-leaving'), true);
+});
+
+test('boot-splash 在 waitForWindowShow 模式下以 markVisible 起算完整动画时长与最长安全超时', async () => {
+  const { createBootSplashController, BOOT_MIN_HOLD_MS, BOOT_MAX_WAIT_MS } = await importBootSplash();
+  const splash = new FakeElement('stonemark-boot-splash');
+  const statusEl = new FakeElement('stonemark-boot-status');
+  const host = new FakeElement('host');
+  const timers = makeFakeTimers();
+
+  const controller = createBootSplashController({
+    doc: {
+      getElementById: (id: string) => (id === 'stonemark-boot-splash' ? splash : id === 'stonemark-boot-status' ? statusEl : null),
+      documentElement: new FakeElement('html'),
+    },
+    win: { location: { hash: '#product' }, addEventListener() {}, removeEventListener() {} },
+    host,
+    startedAt: 0,
+    now: timers.now,
+    waitForWindowShow: true,
+    requiredGates: ['service', 'content'],
+    schedule: timers.schedule,
+    clear: timers.clear,
+  });
+
+  // 窗口显示前不启动动画，即使任务已提前完成也不退场
+  assert.equal(splash.classList.contains('is-playing'), false);
+  timers.advance(180);
+  controller.completeGate('service', { ok: true });
+  controller.completeGate('content');
+  assert.equal(splash.classList.contains('is-leaving'), false);
+
+  // 窗口在 200ms 时显示：此时开始播动画，需完整播满 BOOT_MIN_HOLD_MS
+  timers.advance(20);
+  controller.markVisible();
+  assert.equal(splash.classList.contains('is-playing'), true);
+  timers.advance(BOOT_MIN_HOLD_MS - 1);
+  assert.equal(splash.classList.contains('is-leaving'), false);
+  timers.advance(1);
+  assert.equal(splash.classList.contains('is-leaving'), true);
+
+  // 最长等待兜底也从 markVisible 起算完整 BOOT_MAX_WAIT_MS
+  const splashSlow = new FakeElement('stonemark-boot-splash');
+  const statusSlow = new FakeElement('stonemark-boot-status');
+  const timersSlow = makeFakeTimers();
+  const controllerSlow = createBootSplashController({
+    doc: {
+      getElementById: (id: string) => (id === 'stonemark-boot-splash' ? splashSlow : id === 'stonemark-boot-status' ? statusSlow : null),
+      documentElement: new FakeElement('html'),
+    },
+    win: { location: { hash: '#product' }, addEventListener() {}, removeEventListener() {} },
+    host: new FakeElement('host'),
+    startedAt: 0,
+    now: timersSlow.now,
+    waitForWindowShow: true,
+    requiredGates: ['service', 'content'],
+    schedule: timersSlow.schedule,
+    clear: timersSlow.clear,
+  });
+  timersSlow.advance(200);
+  controllerSlow.markVisible();
+  timersSlow.advance(BOOT_MAX_WAIT_MS - 10);
+  assert.equal(splashSlow.classList.contains('is-leaving'), false);
+  timersSlow.advance(10);
+  assert.equal(splashSlow.classList.contains('is-leaving'), true);
+});
+
 test('startup-window 按持久化主题与系统深色解析精确底色，并通过 ready-to-show 与兜底超时显示窗口', () => {
   assert.equal(STARTUP_BG_LIGHT, '#EAEEF4');
   assert.equal(STARTUP_BG_DARK, '#0E1015');
@@ -440,6 +619,10 @@ test('主进程、样式与工作台画布具备无白闪启动、视图轻量�
   assert.match(rendererSource, /location\.hash\.startsWith\('#\/share\/viewer'\)/u);
 
   assert.match(appSource, /createBootSplashController/u);
+  assert.match(appSource, /requiredGates:\s*isShareViewerBoot\s*\?\s*\['content'\]\s*:\s*\['service',\s*'content'\]/u);
+  assert.match(appSource, /bootSplash\.completeGate\('content'\)/u);
+  assert.match(appSource, /bootSplash\.completeGate\('service'/u);
+  assert.match(routerSource, /return dispatch\(\);/u);
   assert.match(appCss, /\.c-ui\.c-boot-entering \.c-app\{opacity:0;transform:translateY\(8px\)\}/u);
   assert.match(appCss, /\.c-ui \.c-view:not\(\[hidden\]\)\{animation:c-view-fade-in/u);
   assert.match(workbenchCss, /\.c-ui \.c-canvas-loading-bar\{[^}]*pointer-events:none/u);

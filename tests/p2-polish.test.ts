@@ -525,7 +525,7 @@ test('P2 统一 16px SVG 图标库完整覆盖核心与导航图标，并在四�
   }
 });
 
-test('P2 可堆叠交互式 Toast 支持最多 3 条堆叠、悬停暂停、内联动作按钮及工作台避让标记与 400ms 快速启动页', async () => {
+test('P2 可堆叠交互式 Toast 支持最多 3 条堆叠、悬停暂停、内联动作按钮及工作台避让标记与完整开场动画启动页', async () => {
   const env = installDomEnv();
   try {
     const componentsMod = await import(pathToFileURL(path.resolve('src/desktop/ui/components.js')).href) as {
@@ -533,10 +533,15 @@ test('P2 可堆叠交互式 Toast 支持最多 3 条堆叠、悬停暂停、内�
       modal: (title: string, children: unknown) => TestNode;
     };
     const bootMod = await import(pathToFileURL(path.resolve('src/desktop/ui/boot-splash.js')).href) as {
+      BOOT_INTRO_ANIMATION_MS: number;
       BOOT_MIN_HOLD_MS: number;
     };
 
-    assert.equal(bootMod.BOOT_MIN_HOLD_MS, 400, '冷启动最短展示时长应优化至 400ms');
+    assert.ok(
+      bootMod.BOOT_MIN_HOLD_MS >= bootMod.BOOT_INTRO_ANIMATION_MS,
+      '冷启动最短展示时长应覆盖完整开场动画，避免动画播放中途被截断',
+    );
+    assert.equal(bootMod.BOOT_MIN_HOLD_MS, 960, '冷启动最短展示时长应完整覆盖 880ms 叠石入场动画并保留收尾呼吸感');
 
     // 旧签名兼容 + 最多 3 条堆叠
     const t1 = componentsMod.toast('第一条提示');

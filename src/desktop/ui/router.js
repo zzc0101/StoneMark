@@ -110,6 +110,6 @@ export function startRouter() {
   };
   addEventListener('popstate', handleHistoryChange);
   addEventListener('hashchange', handleHistoryChange);
-  void dispatch();
+  return dispatch();
 }
 export function back() { if (history.length > 1) history.back(); else navigate('/'); }
