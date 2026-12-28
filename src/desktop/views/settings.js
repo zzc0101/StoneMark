@@ -862,17 +862,8 @@ export async function mountSettings(root, _params = {}, routeCtx = {}) {
       if (num < 1024 * 1024) return `${(num / 1024).toFixed(1)} KB`;
       return `${(num / (1024 * 1024)).toFixed(1)} MB`;
     };
-    const installModeLabel = (snap) => {
-      const en = isEnLocale();
-      if (!snap) return '';
-      if (snap.installMode === 'windows_nsis') return en ? 'Windows Differential Update' : 'Windows 差分更新';
-      if (snap.installMode === 'macos_auto') return en ? 'macOS Auto Update' : 'macOS 自动更新';
-      if (snap.installMode === 'macos_dmg_manual') return en ? 'macOS DMG Guided Update' : 'macOS DMG 引导更新';
-      return en ? 'Manual Release' : '手动发行包';
-    };
 
     const versionPill = h('span', { class: 'c-settings-version-pill', dataset: { settingsVersionPill: '' }, text: 'v0.1.0' });
-    const modeTag = h('span', { class: 'c-update-mode-pill', hidden: true });
     const checkBtn = button(isEnLocale() ? 'Check for Updates' : '检查更新', {
       size: 'sm',
       dataset: { updateCheckBtn: '' },
@@ -914,22 +905,29 @@ export async function mountSettings(root, _params = {}, routeCtx = {}) {
       autoCheckCheckbox,
     ]);
 
-    const sourceSelect = h('select', { class: 'c-input c-update-select', dataset: { updateSourceSelect: '' } }, [
+    const sourceSelect = h('select', { class: 'c-settings-select', 'aria-label': isEnLocale() ? 'Update Source' : '更新源', dataset: { updateSourceSelect: '' } }, [
       h('option', { value: 'github', text: isEnLocale() ? 'GitHub Releases (Default)' : 'GitHub Releases（默认）' }),
       h('option', { value: 'custom', text: isEnLocale() ? 'Custom HTTPS Mirror' : '自定义 HTTPS 镜像源' }),
     ]);
-    const channelSelect = h('select', { class: 'c-input c-update-select', dataset: { updateChannelSelect: '' } }, [
+    const channelSelect = h('select', { class: 'c-settings-select', 'aria-label': isEnLocale() ? 'Channel' : '更新通道', dataset: { updateChannelSelect: '' } }, [
       h('option', { value: 'stable', text: isEnLocale() ? 'Stable' : '正式版（Stable）' }),
       h('option', { value: 'beta', text: isEnLocale() ? 'Beta' : '测试版（Beta）' }),
     ]);
+    const sourceDropdown = enhanceSelect(sourceSelect, { size: 'md', className: 'c-dropdown-block' });
+    const channelDropdown = enhanceSelect(channelSelect, { size: 'md', className: 'c-dropdown-block' });
+    tabListeners.push(() => {
+      sourceDropdown.destroy();
+      channelDropdown.destroy();
+    });
     const customFeedInput = h('input', {
       type: 'url',
       class: 'c-input',
       placeholder: 'https://mirror.example.com/stonemark',
       dataset: { updateCustomFeed: '' },
     });
+    const customFeedLabel = h('label', { class: 'c-update-field-label', text: isEnLocale() ? 'Custom HTTPS Feed URL' : '自定义镜像源地址（仅支持 HTTPS）' });
     const customFeedWrap = h('div', { class: 'c-update-custom-wrap', hidden: true }, [
-      h('label', { class: 'c-update-field-label', text: isEnLocale() ? 'Custom HTTPS Feed URL' : '自定义镜像源地址（仅支持 HTTPS）' }),
+      customFeedLabel,
       customFeedInput,
     ]);
     sourceSelect.addEventListener('change', () => {
@@ -956,16 +954,19 @@ export async function mountSettings(root, _params = {}, routeCtx = {}) {
         }
       },
     });
+    const advancedSummary = h('summary', { text: isEnLocale() ? 'Advanced Update Source & Channel' : '高级更新源与通道配置' });
+    const sourceFieldLabel = h('label', { class: 'c-update-field-label', text: isEnLocale() ? 'Update Source' : '更新源' });
+    const channelFieldLabel = h('label', { class: 'c-update-field-label', text: isEnLocale() ? 'Channel' : '更新通道' });
     const advancedDetails = h('details', { class: 'c-update-advanced', dataset: { updateAdvanced: '' } }, [
-      h('summary', { text: isEnLocale() ? 'Advanced Update Source & Channel' : '高级更新源与通道配置' }),
+      advancedSummary,
       h('div', { class: 'c-update-advanced-grid' }, [
         h('div', { class: 'c-update-field' }, [
-          h('label', { class: 'c-update-field-label', text: isEnLocale() ? 'Update Source' : '更新源' }),
-          sourceSelect,
+          sourceFieldLabel,
+          sourceDropdown,
         ]),
         h('div', { class: 'c-update-field' }, [
-          h('label', { class: 'c-update-field-label', text: isEnLocale() ? 'Channel' : '更新通道' }),
-          channelSelect,
+          channelFieldLabel,
+          channelDropdown,
         ]),
       ]),
       customFeedWrap,
@@ -979,13 +980,24 @@ export async function mountSettings(root, _params = {}, routeCtx = {}) {
       if (snap?.currentVersion) {
         versionPill.textContent = `v${String(snap.currentVersion).replace(/^v/i, '')}`;
       }
-      const modeText = installModeLabel(snap);
-      modeTag.textContent = modeText;
-      modeTag.hidden = !modeText;
       checkBtn.disabled = !snap || snap.status === 'checking' || snap.status === 'downloading' || snap.status === 'installing';
       checkBtn.textContent = snap?.status === 'checking'
         ? (en ? 'Checking…' : '检查中…')
         : (en ? 'Check for Updates' : '检查更新');
+
+      autoCheckTitle.textContent = en ? 'Check for updates on startup' : '启动时自动检查更新';
+      autoCheckDesc.textContent = en
+        ? 'Checks silently after launch and notifies gently without interrupting active work.'
+        : '打开应用后延迟静默检查一次，发现新版本温和提醒，不自动重启。';
+      advancedSummary.textContent = en ? 'Advanced Update Source & Channel' : '高级更新源与通道配置';
+      sourceFieldLabel.textContent = en ? 'Update Source' : '更新源';
+      channelFieldLabel.textContent = en ? 'Channel' : '更新通道';
+      customFeedLabel.textContent = en ? 'Custom HTTPS Feed URL' : '自定义镜像源地址（仅支持 HTTPS）';
+      saveSourceBtn.textContent = en ? 'Save Source Settings' : '保存更新源配置';
+      if (sourceSelect.options[0]) sourceSelect.options[0].textContent = en ? 'GitHub Releases (Default)' : 'GitHub Releases（默认）';
+      if (sourceSelect.options[1]) sourceSelect.options[1].textContent = en ? 'Custom HTTPS Mirror' : '自定义 HTTPS 镜像源';
+      if (channelSelect.options[0]) channelSelect.options[0].textContent = en ? 'Stable' : '正式版（Stable）';
+      if (channelSelect.options[1]) channelSelect.options[1].textContent = en ? 'Beta' : '测试版（Beta）';
 
       if (snap) {
         autoCheckCheckbox.checked = snap.autoCheckOnStartup !== false;
@@ -996,6 +1008,8 @@ export async function mountSettings(root, _params = {}, routeCtx = {}) {
         }
         customFeedWrap.hidden = sourceSelect.value !== 'custom';
       }
+      sourceDropdown.sync();
+      channelDropdown.sync();
 
       const nodes = [];
       if (snap?.lastInstallNotice) {
@@ -1159,7 +1173,6 @@ export async function mountSettings(root, _params = {}, routeCtx = {}) {
           ]),
         ]),
         h('div', { class: 'c-update-header-right' }, [
-          modeTag,
           versionPill,
           checkBtn,
         ]),
