@@ -42,7 +42,7 @@ StoneMark/
 ├── scripts/                # 构建、Windows 管道 helper、运行时准备、打包发行与验证脚本
 ├── release/                # electron-builder 与 Windows NSIS / macOS 发行配置
 ├── tests/                  # 单元与集成测试套件（node:test + tsx）
-├── assets/                 # 品牌图标与早期交互概念资源
+├── assets/                 # 品牌图标资源（及本地打包用运行时目录）
 └── docs/                   # 产品设计、架构说明、使用说明与各阶段验收记录
 ```
 
