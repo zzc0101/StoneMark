@@ -317,7 +317,8 @@ class FakeElement extends FakeNode {
 
   matches(selector: string): boolean {
     if (selector.includes(',')) return selector.split(',').some((part) => this.matches(part.trim()));
-    const parts = selector.trim().split(/\s+/u);
+    const parts = selector.trim().match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/gu) || [];
+    if (!parts.length) return false;
     if (parts.length === 1) return matchSimpleSelector(this, parts[0]);
     if (!matchSimpleSelector(this, parts[parts.length - 1])) return false;
     let cursor = this.parentNode;
@@ -820,24 +821,25 @@ test('board 视图：卡片不增按钮，批量栏混合选择仅删草稿并�
   assert.equal(env.doc.querySelector('.c-toast')?.textContent, '已删除 1 条草稿');
   assert.ok(env.dispatchedEvents.includes('stonemark:issues-updated'));
 
-  // 3) Batch mode: select only non-drafts -> 删除草稿 disabled with tooltip
-  const batchToggle = env.root.querySelector('[data-board-batch-toggle]')!;
-  batchToggle.click();
-  await tick();
+  // 3) 直接通过卡片常驻勾选框勾选：无右上角批量开关；仅选非草稿时隐藏删除草稿，混选草稿后显示且仅删草稿
+  assert.equal(env.root.querySelector('[data-board-batch-toggle]'), null, '看板右上角不应再显示批量选择开关按钮');
   const batchDeleteBtn = env.root.querySelector('[data-batch-delete-drafts]')!;
+  assert.equal(batchDeleteBtn.hidden, true, '未选择任何草稿时批量删除应隐藏');
   assert.equal(batchDeleteBtn.disabled, true, '未选择任何草稿时批量删除应禁用');
   assert.equal(batchDeleteBtn.getAttribute('data-tooltip'), '仅待提交草稿可删除');
 
-  env.root.querySelector('.c-icard[data-review-id="ret-1"] .c-t')!.click();
-  env.root.querySelector('.c-icard[data-review-id="ready-1"] .c-t')!.click();
+  env.root.querySelector('.c-icard[data-review-id="ret-1"] .c-pick')!.click();
+  env.root.querySelector('.c-icard[data-review-id="ready-1"] .c-pick')!.click();
   await tick();
+  assert.equal(batchDeleteBtn.hidden, true, '仅选中非草稿时批量删除应隐藏');
   assert.equal(batchDeleteBtn.disabled, true, '仅选中非草稿时批量删除应禁用');
   assert.equal(batchDeleteBtn.getAttribute('data-tooltip'), '仅待提交草稿可删除');
 
   // Add draft-1 & draft-2 -> mixed selection (2 drafts + 2 non-drafts)
-  env.root.querySelector('.c-icard[data-review-id="draft-1"] .c-t')!.click();
-  env.root.querySelector('.c-icard[data-review-id="draft-2"] .c-t')!.click();
+  env.root.querySelector('.c-icard[data-review-id="draft-1"] .c-pick')!.click();
+  env.root.querySelector('.c-icard[data-review-id="draft-2"] .c-pick')!.click();
   await tick();
+  assert.equal(batchDeleteBtn.hidden, false, '选中包含草稿时应显示批量删除按钮');
   assert.equal(batchDeleteBtn.disabled, false);
 
   // Cancel batch confirm -> no IPC call
@@ -861,6 +863,7 @@ test('board 视图：卡片不增按钮，批量栏混合选择仅删草稿并�
   assert.equal(env.root.querySelector('.c-icard[data-review-id="draft-2"]'), null);
   assert.ok(env.root.querySelector('.c-icard[data-review-id="ret-1"]'), '非草稿问题应保留');
   assert.ok(env.root.querySelector('.c-icard[data-review-id="ready-1"]'), '非草稿问题应保留');
+  assert.equal(batchDeleteBtn.hidden, true, '已删草稿从选择中移除后应重新隐藏删除草稿按钮');
   assert.equal(batchDeleteBtn.disabled, true, '已删草稿从选择中移除后应重新禁用删除草稿按钮');
   assert.equal(env.doc.querySelector('.c-toast')?.textContent, '已删除 2 条草稿，保留 2 条已提交问题');
 
@@ -954,12 +957,20 @@ test('annotate 重新定位模式：从右侧清单删除正在重新定位的�
   await tick();
 });
 
-test('board 列表常驻复选框与表头全选自动弹出批量栏，看板退出清空选中，悬浮栏不隐身不跳动且标注摘要为更多操作', async () => {
+test('board 常驻勾选框、无批量开关、列表全选自动弹出批量栏，清空选择收起，空列外框一致且悬浮栏不隐身不跳动', async () => {
   const { readFileSync } = await import('node:fs');
   const issuesCss = readFileSync(new URL('../src/desktop/styles/issues.css', import.meta.url), 'utf8');
+  const appCss = readFileSync(new URL('../src/desktop/styles/app.css', import.meta.url), 'utf8');
   assert.match(issuesCss, /\.c-ui \.c-issues \.c-batchbar\{[^}]*position:fixed;[^}]*opacity:1;pointer-events:auto/u, '批量栏应脱离文档流固定悬浮并显式可见');
+  assert.match(issuesCss, /\.c-ui \.c-issues \.c-batchbar \[hidden\]\{display:none!important\}/u, '批量栏内部隐藏控件应显式 display:none 避免被 inline-flex 覆盖');
+  assert.match(issuesCss, /\.c-ui \.c-issues \.c-icard \.c-pick\{display:block;position:absolute;/u, '看板卡片勾选框应常驻可见');
+  assert.match(issuesCss, /\.c-ui \.c-issues \.c-col-h \.c-col-check\{/u, '看板列头应包含按列全选勾选框样式');
+  assert.match(issuesCss, /\.c-ui \.c-issues \.c-board-slot-empty\{[^}]*border:0;border-radius:0;background:transparent;/u, '浅色模式空列应去掉多余内边框与底色');
+  assert.match(issuesCss, /\.c-ui\[data-theme="dark"\] \.c-issues \.c-board-slot-empty\{[^}]*border:0;border-radius:0;background:transparent;/u, '深色模式空列应去掉多余内边框与底色');
+  assert.doesNotMatch(issuesCss, /\.c-batch(?:\b|[.:])/u, 'issues.css 不应残留旧 .c-batch 模式选择器');
+  assert.doesNotMatch(appCss, /\.c-batch(?:\b|[.:])/u, 'app.css 不应残留旧 .c-batch 模式选择器');
   assert.doesNotMatch(issuesCss, /\.c-ui \.c-issues \.c-lista input\[type=checkbox\]\{visibility:hidden\}/u, '列表视图复选框应常驻可见');
-  assert.doesNotMatch(issuesCss, /\.c-ui \.c-issues\.c-batch \.c-icard \.c-t\{padding-right:/u, '进入批量选择不得改变卡片标题宽度引起折行跳动');
+  assert.doesNotMatch(issuesCss, /\.c-ui \.c-issues\.c-batch \.c-icard \.c-t\{padding-right:/u, '卡片标题不得因切换模式动态改宽引起折行跳动');
   assert.match(issuesCss, /\.c-ui \.c-issues \.c-viewseg button\{[^}]*width:auto;[^}]*padding:0 11px/u, '对比页等文字分段按钮应自适应宽度不重叠');
   assert.match(issuesCss, /\.c-ui \.c-issues \.c-board-tools \.c-viewseg button\{width:28px;padding:0/u, '仅看板纯图标分段按钮使用 28px 固定宽');
   assert.match(issuesCss, /\.c-ui \.c-issues textarea\.c-input,\.c-ui \.c-issues \.c-issue-comment-input\{[^}]*height:auto;min-height:76px;padding:9px 12px/u, '评论多行输入框不得被单行 c-input 高度压扁');
@@ -983,23 +994,36 @@ test('board 列表常驻复选框与表头全选自动弹出批量栏，看板�
   await mountBoard(env.root, {}, ctx);
   await tick();
 
-  // 1) 看板进入批量模式并选中 -> 再次点击右上角按钮退出时应清空选中并隐藏批量栏
-  const batchToggle = env.root.querySelector('[data-board-batch-toggle]')!;
+  // 1) 右上角批量开关已移除；直接勾选卡片 .c-pick 自动弹出底部栏，点击标题始终打开抽屉，点击「清空选择」清空并收起
+  assert.equal(env.root.querySelector('[data-board-batch-toggle]'), null, '右上角批量选择开关按钮应彻底移除');
   const batchbar = env.root.querySelector('.c-batchbar')!;
-  assert.equal(batchbar.hidden, true, '初始批量栏隐藏');
-  batchToggle.click();
+  const clearBtn = env.root.querySelector('[data-batch-cancel]')!;
+  assert.equal(clearBtn.getAttribute('aria-label'), '清空选择');
+  assert.equal(clearBtn.getAttribute('data-tooltip'), '清空选择');
+  assert.equal(batchbar.hidden, true, '初始未勾选时批量栏应隐藏');
+
+  env.root.querySelector('.c-icard[data-review-id="draft-a"] .c-pick')!.click();
   await tick();
-  assert.equal(batchbar.hidden, false, '进入批量模式应立即展示底部批量栏');
+  assert.equal(batchbar.hidden, false, '勾选卡片后应立即展示底部批量栏');
+  assert.equal(batchbar.querySelector('b')?.textContent, '1');
+  assert.equal(env.root.querySelector('.c-icard[data-review-id="draft-a"]')?.classList.contains('c-selected'), true);
+
+  // 点击卡片标题始终直接打开详情抽屉，不再拦截为选中切换
   env.root.querySelector('.c-icard[data-review-id="draft-a"] .c-t')!.click();
   await tick();
-  assert.equal(batchbar.querySelector('b')?.textContent, '1');
-  batchToggle.click();
+  const openedDrawer = env.doc.querySelector('dialog.c-qd');
+  assert.ok(openedDrawer, '已选中状态下点击卡片标题仍应直接打开快捷抽屉');
+  assert.equal(batchbar.querySelector('b')?.textContent, '1', '打开抽屉不应改变勾选状态');
+  openedDrawer!.querySelector('.c-qd-f .c-ghost')!.click();
   await tick();
-  assert.equal(batchbar.hidden, true, '退出批量模式应隐藏批量栏');
-  assert.equal(batchbar.querySelector('b')?.textContent, '0', '退出批量模式应清空已选项');
-  assert.equal(env.root.querySelector('.c-icard.c-selected'), null, '退出批量模式后卡片不应残留选中蓝框');
 
-  // 2) 切到列表视图：未点批量选择按钮也可直接单选/全选并自动弹出批量栏
+  clearBtn.click();
+  await tick();
+  assert.equal(batchbar.hidden, true, '点击清空选择应隐藏批量栏');
+  assert.equal(batchbar.querySelector('b')?.textContent, '0', '点击清空选择应清空已选项');
+  assert.equal(env.root.querySelector('.c-icard.c-selected'), null, '清空选择后卡片不应残留选中蓝框');
+
+  // 2) 切到列表视图：可直接单选/全选并自动弹出批量栏，点击列表行标题也始终打开抽屉
   env.root.querySelector('[data-board-view="list"]')!.click();
   await tick();
   const selectAll = env.root.querySelector('[data-board-select-all]')!;
@@ -1011,6 +1035,13 @@ test('board 列表常驻复选框与表头全选自动弹出批量栏，看板�
   assert.equal(batchbar.hidden, false, '列表勾选单行应自动弹出底部批量栏');
   assert.equal(batchbar.querySelector('b')?.textContent, '1');
   assert.equal((env.root.querySelector('[data-board-select-all]') as any).indeterminate, true, '部分选中时表头全选应为半选态');
+
+  env.root.querySelector('tbody tr .c-link')!.click();
+  await tick();
+  const listDrawer = env.doc.querySelector('dialog.c-qd');
+  assert.ok(listDrawer, '列表视图已选中时点击行标题仍应直接打开快捷抽屉');
+  listDrawer!.querySelector('.c-qd-f .c-ghost')!.click();
+  await tick();
 
   // 点击表头全选 -> 选中全部 2 条
   env.root.querySelector('[data-board-select-all]')!.click();
@@ -1028,7 +1059,7 @@ test('board 列表常驻复选框与表头全选自动弹出批量栏，看板�
   await tick();
 });
 
-test('board 勾选不重建 DOM 不跳回顶部，且 AI 处理中 / 待验收 / 已通过分别提供对应批量操作', async () => {
+test('board 勾选不重建 DOM 不跳回顶部，且 AI 处理中 / 待验收 / 已通过分别按列动态呈现对应批量操作', async () => {
   const env = installDomEnv('#/board');
   const readyItem = { ...makeIssue('ready-1', 'readyForReview', '待验收问题'), batchId: 'batch-r1', reviewRevisionId: 'R2' };
   const aiItem = { ...makeIssue('proc-1', 'processing', 'AI 正在处理问题'), batchId: 'batch-ai1', attemptId: 'attempt-1' };
@@ -1053,20 +1084,40 @@ test('board 勾选不重建 DOM 不跳回顶部，且 AI 处理中 / 待验收 /
     await mountBoard(env.root, {}, ctx);
     await tick();
 
-    // 1) 勾选卡片时保留原 DOM 节点引用（绝不 replaceChildren 导致页面滚回顶部）
-    const batchToggle = env.root.querySelector('[data-board-batch-toggle]')!;
+    const batchbar = env.root.querySelector('.c-batchbar')!;
+    const hostSelectWrap = batchbar.querySelector('.c-host-select')!;
+    const findBatchBtnByText = (text: string) => batchbar.querySelectorAll('button').find((btn) => btn.textContent.trim() === text)!;
+    const handoffBtn = findBatchBtnByText('一起交给 AI');
+    const passBtn = findBatchBtnByText('批量通过');
+    const deleteDraftsBtn = env.root.querySelector('[data-batch-delete-drafts]')!;
+    const compareBtn = env.root.querySelector('[data-batch-compare]')!;
+    const returnAnchor = env.root.querySelector('[data-batch-return-anchor]')!;
+    const viewHandoffBtn = env.root.querySelector('[data-batch-view-handoff]')!;
+    const finishAttemptBtn = env.root.querySelector('[data-batch-finish-attempt]')!;
+    const deliveryBtn = env.root.querySelector('[data-batch-delivery]')!;
+    const archivePassedBtn = env.root.querySelector('[data-batch-archive-passed]')!;
+    const copySummaryBtn = env.root.querySelector('[data-batch-copy-summary]')!;
+
+    // 1) 直接勾选卡片时保留原 DOM 节点引用（绝不 replaceChildren 导致页面滚回顶部）
     const readyCardBefore = env.root.querySelector('.c-icard[data-review-id="ready-1"]')!;
-    batchToggle.click();
-    await tick();
-    assert.equal(env.root.querySelector('.c-icard[data-review-id="ready-1"]'), readyCardBefore, '开启批量模式不得销毁重建卡片 DOM');
-    readyCardBefore.querySelector('.c-t')!.click();
+    readyCardBefore.querySelector('.c-pick')!.click();
     await tick();
     assert.equal(env.root.querySelector('.c-icard[data-review-id="ready-1"]'), readyCardBefore, '勾选卡片不得销毁重建卡片 DOM');
     assert.equal(readyCardBefore.classList.contains('c-selected'), true);
 
-    // 2) 待验收：显示对比验收与批量退回，执行批量退回
-    assert.equal(env.root.querySelector('[data-batch-compare]')!.hidden, false, '选中待验收时应显示对比验收按钮');
-    assert.equal(env.root.querySelector('[data-batch-return-anchor]')!.hidden, false, '选中待验收时应显示批量退回按钮');
+    // 2) 待验收：仅显示批量通过 / 对比验收 / 批量退回 / 复制摘要，其他列控件均隐藏
+    assert.equal(passBtn.hidden, false, '选中待验收时应显示批量通过按钮');
+    assert.equal(compareBtn.hidden, false, '选中待验收时应显示对比验收按钮');
+    assert.equal(returnAnchor.hidden, false, '选中待验收时应显示批量退回按钮');
+    assert.equal(copySummaryBtn.hidden, false, '选中问题时应显示复制摘要');
+    assert.equal(hostSelectWrap.hidden, true, '仅选中待验收时应隐藏 AI 宿主选择器');
+    assert.equal(handoffBtn.hidden, true, '仅选中待验收时应隐藏一起交给 AI');
+    assert.equal(deleteDraftsBtn.hidden, true, '仅选中待验收时应隐藏删除草稿');
+    assert.equal(viewHandoffBtn.hidden, true, '仅选中待验收时应隐藏查看 AI 交接');
+    assert.equal(finishAttemptBtn.hidden, true, '仅选中待验收时应隐藏结束尝试');
+    assert.equal(deliveryBtn.hidden, true, '仅选中待验收时应隐藏前往交付');
+    assert.equal(archivePassedBtn.hidden, true, '仅选中待验收时应隐藏移出列表');
+
     env.root.querySelector('[data-batch-return]')!.click();
     await tick();
     env.root.querySelector('[data-batch-return-phrase="间距偏差"]')!.click();
@@ -1075,29 +1126,57 @@ test('board 勾选不重建 DOM 不跳回顶部，且 AI 处理中 / 待验收 /
     assert.equal(decideCalls.length, 1);
     assert.deepEqual(decideCalls[0], ['ready-1', 'R2', 'return', '间距偏差', 'batch-r1']);
 
-    // 3) AI 处理中：显示「查看 AI 交接」与「结束尝试」
+    // 3) AI 处理中：仅显示「查看 AI 交接」「结束尝试」「复制摘要」，隐藏其他列控件
     const aiCard = env.root.querySelector('.c-icard[data-review-id="proc-1"]')!;
-    aiCard.querySelector('.c-t')!.click();
+    aiCard.querySelector('.c-pick')!.click();
     await tick();
-    assert.equal(env.root.querySelector('[data-batch-view-handoff]')!.hidden, false, '选中 AI 处理中时应显示查看 AI 交接');
-    assert.equal(env.root.querySelector('[data-batch-finish-attempt]')!.hidden, false, '选中进行中尝试时应显示结束尝试');
-    env.root.querySelector('[data-batch-finish-attempt]')!.click();
+    assert.equal(viewHandoffBtn.hidden, false, '选中 AI 处理中时应显示查看 AI 交接');
+    assert.equal(finishAttemptBtn.hidden, false, '选中进行中尝试时应显示结束尝试');
+    assert.equal(passBtn.hidden, true, '仅选中 AI 处理中时应隐藏批量通过');
+    assert.equal(compareBtn.hidden, true, '仅选中 AI 处理中时应隐藏对比验收');
+    assert.equal(returnAnchor.hidden, true, '仅选中 AI 处理中时应隐藏批量退回');
+    assert.equal(hostSelectWrap.hidden, true, '仅选中 AI 处理中时应隐藏宿主选择');
+    assert.equal(handoffBtn.hidden, true, '仅选中 AI 处理中时应隐藏一起交给 AI');
+    assert.equal(deleteDraftsBtn.hidden, true, '仅选中 AI 处理中时应隐藏删除草稿');
+    assert.equal(deliveryBtn.hidden, true, '仅选中 AI 处理中时应隐藏前往交付');
+    assert.equal(archivePassedBtn.hidden, true, '仅选中 AI 处理中时应隐藏移出列表');
+    finishAttemptBtn.click();
     await tick(10);
     assert.deepEqual(finishCalls, [['batch-ai1', 'attempt-1']]);
 
-    // 4) 已通过：显示「前往交付」与「复制摘要」
+    // 4) 已通过：纯选「已通过」列时仅显示「前往交付」「移出列表」，隐藏「复制摘要」及其他列控件；
+    //    跨列混选（含非已通过问题）时恢复显示「复制摘要」，取消非已通过后再次隐藏
     env.root.querySelector('[data-batch-cancel]')!.click();
     await tick();
-    batchToggle.click();
+    assert.equal(batchbar.hidden, true, '清空选择后批量栏应自动隐藏');
+    env.root.querySelector('.c-icard[data-review-id="pass-1"] .c-pick')!.click();
     await tick();
-    env.root.querySelector('.c-icard[data-review-id="pass-1"] .c-t')!.click();
+    assert.equal(deliveryBtn.hidden, false, '选中已通过时应显示前往交付');
+    assert.equal(archivePassedBtn.hidden, false, '选中已通过时应显示移出列表');
+    assert.equal(archivePassedBtn.disabled, false, '选中已通过时移出列表按钮应可用');
+    assert.equal(copySummaryBtn.hidden, true, '纯选已通过列时不应显示复制摘要');
+    assert.equal(passBtn.hidden, true, '仅选中已通过时应隐藏批量通过');
+    assert.equal(viewHandoffBtn.hidden, true, '仅选中已通过时应隐藏查看 AI 交接');
+    assert.equal(hostSelectWrap.hidden, true, '仅选中已通过时应隐藏宿主选择');
+    assert.equal(handoffBtn.hidden, true, '仅选中已通过时应隐藏一起交给 AI');
+    assert.equal(deleteDraftsBtn.hidden, true, '仅选中已通过时应隐藏删除草稿');
+
+    // 跨列混选（已通过 + AI 处理中）：含非 passed 状态问题，应展示「复制摘要」且可正常复制
+    env.root.querySelector('.c-icard[data-review-id="proc-1"] .c-pick')!.click();
     await tick();
-    assert.equal(env.root.querySelector('[data-batch-delivery]')!.hidden, false, '选中已通过时应显示前往交付');
-    assert.equal(env.root.querySelector('[data-batch-copy-summary]')!.hidden, false, '选中问题时应显示复制摘要');
-    env.root.querySelector('[data-batch-copy-summary]')!.click();
+    assert.equal(copySummaryBtn.hidden, false, '跨列混选包含非已通过问题时应显示复制摘要');
+    assert.equal(deliveryBtn.hidden, false, '跨列混选包含已通过问题时应保留前往交付');
+    assert.equal(archivePassedBtn.hidden, false, '跨列混选包含已通过问题时应保留移出列表');
+    copySummaryBtn.click();
     await tick();
     assert.equal(copiedTexts.length, 1);
+    assert.match(copiedTexts[0]!, /AI 正在处理问题/u);
     assert.match(copiedTexts[0]!, /已通过验收问题/u);
+
+    // 取消勾选非已通过项，重新退回纯选「已通过」：复制摘要应立即重新隐藏
+    env.root.querySelector('.c-icard[data-review-id="proc-1"] .c-pick')!.click();
+    await tick();
+    assert.equal(copySummaryBtn.hidden, true, '取消非已通过项仅剩已通过时应重新隐藏复制摘要');
 
     // 5) 列表视图勾选也不重建行 DOM
     env.root.querySelector('[data-board-view="list"]')!.click();
@@ -1113,6 +1192,272 @@ test('board 勾选不重建 DOM 不跳回顶部，且 AI 处理中 / 待验收 /
     } else {
       delete (globalThis as any).navigator;
     }
+    await tick();
+  }
+});
+
+test('board 四列按列全选勾选框状态同步、待提交列细分能力与跨列混选并集呈现，并与列表视图共享选中态', async () => {
+  const env = installDomEnv('#/board');
+  attachSharedMocks(env, [
+    makeIssue('draft-1', 'draft', '待提交草稿 1'),
+    makeIssue('ret-1', 'returned', '退回重修 1'),
+    makeIssue('reloc-1', 'needsRelocation', '需重新定位 1'),
+    { ...makeIssue('proc-1', 'processing', 'AI 处理中 1'), batchId: 'b-ai', attemptId: 'att-1' },
+    { ...makeIssue('ready-1', 'readyForReview', '待验收 1'), batchId: 'b-r', reviewRevisionId: 'R2' },
+    // 已通过列刻意为空，用于验证空列按列全选禁用与非空列启用
+  ]);
+
+  const { mountBoard } = await import('../src/desktop/views/board.js' as string);
+  const { ctx, teardown } = makeCtx();
+  try {
+    await mountBoard(env.root, {}, ctx);
+    await tick();
+
+    const batchbar = env.root.querySelector('.c-batchbar')!;
+    const hostSelectWrap = batchbar.querySelector('.c-host-select')!;
+    const findBatchBtnByText = (text: string) => batchbar.querySelectorAll('button').find((btn) => btn.textContent.trim() === text)!;
+    const handoffBtn = findBatchBtnByText('一起交给 AI');
+    const passBtn = findBatchBtnByText('批量通过');
+    const deleteDraftsBtn = env.root.querySelector('[data-batch-delete-drafts]')!;
+    const compareBtn = env.root.querySelector('[data-batch-compare]')!;
+    const returnAnchor = env.root.querySelector('[data-batch-return-anchor]')!;
+    const viewHandoffBtn = env.root.querySelector('[data-batch-view-handoff]')!;
+    const deliveryBtn = env.root.querySelector('[data-batch-delivery]')!;
+    const archivePassedBtn = env.root.querySelector('[data-batch-archive-passed]')!;
+    const copySummaryBtn = env.root.querySelector('[data-batch-copy-summary]')!;
+
+    const todoColCheck = env.root.querySelector('[data-board-col-select="待提交"]')!;
+    const aiColCheck = env.root.querySelector('[data-board-col-select="AI 处理中"]')!;
+    const readyColCheck = env.root.querySelector('[data-board-col-select="待验收"]')!;
+    const doneColCheck = env.root.querySelector('[data-board-col-select="已通过"]')!;
+
+    // 1) 非空列按列全选可用，空列禁用
+    assert.equal(todoColCheck.disabled, false);
+    assert.equal(aiColCheck.disabled, false);
+    assert.equal(readyColCheck.disabled, false);
+    assert.equal(doneColCheck.disabled, true, '空列（已通过 0 条）列头全选应禁用');
+
+    // 2) 待提交列仅选退回项（非 draft）：列头呈半选态，显示宿主选择+一起交给 AI，但隐藏删除草稿
+    const draftCardBefore = env.root.querySelector('.c-icard[data-review-id="draft-1"]')!;
+    env.root.querySelector('.c-icard[data-review-id="ret-1"] .c-pick')!.click();
+    await tick();
+    assert.equal(todoColCheck.checked, false);
+    assert.equal((todoColCheck as any).indeterminate, true, '部分选中待提交列时列头复选框应为半选态');
+    assert.equal(batchbar.hidden, false);
+    assert.equal(hostSelectWrap.hidden, false, '选中 returned 应显示 AI 宿主选择器');
+    assert.equal(handoffBtn.hidden, false, '选中 returned 应显示一起交给 AI');
+    assert.equal(deleteDraftsBtn.hidden, true, '未选 draft 时不应显示删除草稿');
+    assert.equal(passBtn.hidden, true);
+    assert.equal(viewHandoffBtn.hidden, true);
+    assert.equal(deliveryBtn.hidden, true);
+
+    // 3) 点击「待提交」列头全选：不重建卡片 DOM，选中该列全部 3 条，同时显示「删除草稿」
+    todoColCheck.click();
+    await tick();
+    assert.equal(env.root.querySelector('.c-icard[data-review-id="draft-1"]'), draftCardBefore, '按列全选不得重建卡片 DOM');
+    assert.equal(todoColCheck.checked, true);
+    assert.equal((todoColCheck as any).indeterminate, false);
+    assert.equal(batchbar.querySelector('b')?.textContent, '3');
+    assert.equal(hostSelectWrap.hidden, false);
+    assert.equal(handoffBtn.hidden, false);
+    assert.equal(deleteDraftsBtn.hidden, false, '全选待提交列含 draft 时应显示删除草稿');
+
+    // 4) 跨列混选：再点击「待验收」列头全选 -> 底部栏呈并集（待提交 + 待验收 + 复制摘要），未选列继续隐藏
+    readyColCheck.click();
+    await tick();
+    assert.equal(readyColCheck.checked, true);
+    assert.equal(batchbar.querySelector('b')?.textContent, '4');
+    assert.equal(hostSelectWrap.hidden, false, '跨列混选应保留待提交宿主选择器');
+    assert.equal(handoffBtn.hidden, false, '跨列混选应保留一起交给 AI');
+    assert.equal(deleteDraftsBtn.hidden, false, '跨列混选应保留删除草稿');
+    assert.equal(passBtn.hidden, false, '跨列混选应并集显示批量通过');
+    assert.equal(compareBtn.hidden, false, '跨列混选应并集显示对比验收');
+    assert.equal(returnAnchor.hidden, false, '跨列混选应并集显示批量退回');
+    assert.equal(copySummaryBtn.hidden, false);
+    assert.equal(viewHandoffBtn.hidden, true, '未选 AI 处理中列时应保持隐藏查看 AI 交接');
+    assert.equal(deliveryBtn.hidden, true, '未选已通过列时应保持隐藏前往交付');
+
+    // 5) 再次点击「待提交」列头取消该列全选 -> 仅剩待验收 1 条，待提交控件立即隐藏
+    todoColCheck.click();
+    await tick();
+    assert.equal(todoColCheck.checked, false);
+    assert.equal((todoColCheck as any).indeterminate, false);
+    assert.equal(batchbar.querySelector('b')?.textContent, '1');
+    assert.equal(hostSelectWrap.hidden, true, '取消待提交列后应隐藏宿主选择器');
+    assert.equal(handoffBtn.hidden, true, '取消待提交列后应隐藏一起交给 AI');
+    assert.equal(deleteDraftsBtn.hidden, true, '取消待提交列后应隐藏删除草稿');
+    assert.equal(passBtn.hidden, false, '仍选中的待验收列操作应保留');
+
+    // 6) 切到列表视图共享同一份 selected 集合；清空选择后切回看板全部复位
+    env.root.querySelector('[data-board-view="list"]')!.click();
+    await tick();
+    assert.equal(batchbar.querySelector('b')?.textContent, '1', '切到列表视图应共享看板已选项');
+    assert.equal((env.root.querySelector('[data-board-select-all]') as any).indeterminate, true);
+    env.root.querySelector('[data-batch-cancel]')!.click();
+    await tick();
+    assert.equal(batchbar.hidden, true);
+    env.root.querySelector('[data-board-view="board"]')!.click();
+    await tick();
+    assert.equal(env.root.querySelector('[data-board-col-select="待验收"]')!.checked, false);
+    assert.equal(env.root.querySelector('.c-icard.c-selected'), null);
+  } finally {
+    teardown();
+    await tick();
+  }
+});
+
+test('board 列头全选框位于最右侧且与下方卡片右上角勾选框精确垂直对齐（19px 右偏移 / 15px 尺寸）', async () => {
+  const { readFileSync } = await import('node:fs');
+  const appCss = readFileSync(new URL('../src/desktop/styles/app.css', import.meta.url), 'utf8');
+  const issuesCss = readFileSync(new URL('../src/desktop/styles/issues.css', import.meta.url), 'utf8');
+
+  // 像素级对齐契约：.c-cards padding-right(8px) + .c-icard border-right(1px) + .c-pick right(10px) = 19px；
+  // 列头 .c-col-h 右内边距同步为 19px，且 .c-col-check 与 .c-pick 尺寸同为 15px × 15px、margin:0
+  assert.match(appCss, /\.c-ui \.c-cards\{[^}]*padding:8px/u, 'app.css .c-cards 应保持 8px 内边距');
+  assert.match(appCss, /\.c-ui \.c-icard\{[^}]*border:1px solid var\(--line\)/u, 'app.css .c-icard 应保持 1px 边框');
+  assert.match(appCss, /\.c-ui \.c-col-h\{[^}]*padding:10px 19px 10px 12px/u, 'app.css .c-col-h 右内边距应精确为 19px');
+  assert.doesNotMatch(appCss, /\.c-ui \.c-col-h \.c-c\{[^}]*margin-left:auto/u, '数量徽章应紧贴列标题文字右侧，不再被推到最右');
+  assert.match(issuesCss, /\.c-ui \.c-issues \.c-col-h\{padding:10px 19px 10px 12px\}/u, 'issues.css .c-col-h 右内边距应精确为 19px');
+  assert.match(issuesCss, /\.c-ui \.c-issues \.c-col-h \.c-c\{flex:none;margin-left:0\}/u, '数量徽章应紧跟标题文字显示');
+  assert.match(issuesCss, /\.c-ui \.c-issues \.c-col-h \.c-col-check\{[^}]*width:15px;height:15px;margin:0 0 0 auto;flex:none/u, '列头全选框应独立右推至最右侧，尺寸为 15px×15px 且右/上下 margin 为 0');
+  assert.match(issuesCss, /\.c-ui \.c-issues \.c-icard \.c-pick\{display:block;position:absolute;top:12px;right:10px;width:15px;height:15px;margin:0;/u, '卡片勾选框应为 right:10px 且 15px×15px、margin:0');
+
+  const env = installDomEnv('#/board');
+  attachSharedMocks(env, [makeIssue('pass-align', 'passed', '对齐检查问题')]);
+  const { mountBoard } = await import('../src/desktop/views/board.js' as string);
+  const { ctx, teardown } = makeCtx();
+  try {
+    await mountBoard(env.root, {}, ctx);
+    await tick();
+    const headers = env.root.querySelectorAll('.c-col header.c-col-h');
+    assert.equal(headers.length, 4);
+    for (const header of headers) {
+      assert.equal(header.parentNode?.classList.contains('c-col'), true);
+      const classes = header.children.map((el) => el.className);
+      assert.deepEqual(classes, ['c-d', 'c-n', 'c-c', 'c-col-check'], '列头子元素顺序应为 [圆点, 标题, 计数, 最右侧全选框]');
+      assert.equal(header.children.at(-1)?.tagName, 'INPUT');
+    }
+  } finally {
+    teardown();
+    await tick();
+  }
+});
+
+test('board 已通过列支持批量移出列表：二次确认、取消无调用、全局跨项目分组调用、混选保留非已通过并展示隐藏批次 toast', async () => {
+  const env = installDomEnv('#/board');
+  let globalStore = [
+    { ...makeIssue('pass-a1', 'passed', '项目 A 已通过 1'), workspaceId: 'ws-a', projectName: '项目 A', batchId: 'batch-a1' },
+    { ...makeIssue('pass-a2', 'passed', '项目 A 已通过 2'), workspaceId: 'ws-a', projectName: '项目 A', batchId: 'batch-a1' },
+    { ...makeIssue('pass-b1', 'passed', '项目 B 已通过 1'), workspaceId: 'ws-b', projectName: '项目 B', batchId: 'batch-b1' },
+    { ...makeIssue('ready-a1', 'readyForReview', '项目 A 待验收'), workspaceId: 'ws-a', projectName: '项目 A', batchId: 'batch-a2' },
+  ];
+  const archiveCalls: Array<{ input: { reviewIds: string[] }; workspaceId?: string }> = [];
+  let legacyRefreshes = 0;
+
+  env.win.stonemarkDesktop = {
+    platform: 'darwin',
+    listGlobalIssues: async () => ({
+      projects: [
+        { workspaceId: 'ws-a', name: '项目 A', projectName: '项目 A' },
+        { workspaceId: 'ws-b', name: '项目 B', projectName: '项目 B' },
+      ],
+      items: globalStore.map((item) => ({ ...item })),
+    }),
+    archivePassedIssues: async (input: { reviewIds: string[] }, workspaceId?: string) => {
+      archiveCalls.push({ input: { reviewIds: [...input.reviewIds] }, workspaceId });
+      const archivedIds: string[] = [];
+      const skippedIds: string[] = [];
+      for (const id of input.reviewIds) {
+        const found = globalStore.find((item) => item.reviewId === id && item.workspaceId === workspaceId);
+        if (found && found.status === 'passed') {
+          archivedIds.push(id);
+          globalStore = globalStore.filter((item) => item.reviewId !== id);
+        } else {
+          skippedIds.push(id);
+        }
+      }
+      const hiddenBatchIds = workspaceId === 'ws-a' ? ['batch-a1'] : workspaceId === 'ws-b' ? ['batch-b1'] : [];
+      return { archivedIds, skippedIds, hiddenBatchIds };
+    },
+    getFeedbackEvidence: async () => 'data:image/png;base64,EVIDENCE',
+    getReviewVerification: async (reviewId: string) => ({
+      workspaceId: 'ws-a',
+      item: globalStore.find((i) => i.reviewId === reviewId) || makeIssue(reviewId, 'passed', '已通过'),
+      sourceDraft: makeIssue(reviewId, 'passed', '已通过').draft,
+      status: 'passed',
+      batchId: 'batch-a1',
+      targetRevisionId: 'R1',
+      history: [],
+    }),
+    getAppPreferences: async () => ({ defaultAIHost: 'codex' }),
+    setAppPreferences: async () => ({}),
+  };
+  env.win.stonemarkReview = { refresh: async () => { legacyRefreshes += 1; } };
+  env.win.stonemarkViewBridge = { snapshot: () => ({ workspaceId: 'ws-a', index: { project: { name: '项目 A' }, pages: [] } }) };
+
+  const { mountBoard } = await import('../src/desktop/views/board.js' as string);
+  const { ctx, teardown } = makeCtx();
+  try {
+    await mountBoard(env.root, {}, ctx);
+    await tick(10);
+
+    const archiveBtn = env.root.querySelector('[data-batch-archive-passed]')!;
+    assert.ok(archiveBtn, '底部批量栏应包含「移出列表」按钮');
+    assert.equal(archiveBtn.hidden, true, '未勾选已通过项时应隐藏');
+    assert.equal(archiveBtn.getAttribute('data-tooltip'), '将已通过问题从列表移除（保留历史统计与留痕）');
+
+    // 1) 仅选待验收项：移出列表按钮仍隐藏
+    env.root.querySelector('.c-icard[data-review-id="ready-a1"] .c-pick')!.click();
+    await tick();
+    assert.equal(archiveBtn.hidden, true, '仅选非已通过项时移出列表应保持隐藏');
+
+    // 2) 全选「已通过」列（跨项目 ws-a 2 条 + ws-b 1 条），此时处于混选（3 已通过 + 1 待验收）
+    env.root.querySelector('[data-board-col-select="已通过"]')!.click();
+    await tick();
+    assert.equal(archiveBtn.hidden, false, '选中已通过项时应显示移出列表');
+    assert.equal(archiveBtn.disabled, false);
+
+    // 3) 点击移出列表 -> 弹出统一确认弹窗，检查标题和正文；点击取消不触发 IPC
+    archiveBtn.click();
+    await tick();
+    const cancelDialog = env.doc.querySelector('dialog[data-confirm-dialog]')!;
+    assert.ok(cancelDialog, '点击移出列表应弹出二次确认弹窗');
+    assert.match(cancelDialog.textContent, /确认移出列表？/u);
+    assert.match(cancelDialog.textContent, /另有 1 条非已通过问题将保留/u);
+    assert.match(cancelDialog.textContent, /选中的 3 条已通过记录/u);
+    assert.match(cancelDialog.textContent, /AI 交接/u);
+    assert.match(cancelDialog.textContent, /历史统计与留痕记录仍会完整保留/u);
+    cancelDialog.querySelector('[data-confirm-cancel]')!.click();
+    await tick();
+    assert.equal(archiveCalls.length, 0, '取消确认弹窗不得调用后端接口');
+
+    // 4) 打开 pass-a1 的快捷抽屉后再确认移出 -> 按 workspaceId 分组调用、关闭抽屉、刷新列表、派发事件、展示组合 toast
+    env.root.querySelector('.c-icard[data-review-id="pass-a1"] .c-t')!.click();
+    await tick();
+    assert.ok(env.doc.querySelector('dialog.c-qd'), '应已打开 pass-a1 快捷抽屉');
+
+    archiveBtn.click();
+    await tick();
+    env.doc.querySelector('dialog[data-confirm-dialog] [data-confirm-ok]')!.click();
+    await tick(12);
+
+    assert.equal(archiveCalls.length, 2, '跨 2 个项目应按 workspaceId 分组调用 2 次');
+    const callA = archiveCalls.find((c) => c.workspaceId === 'ws-a');
+    const callB = archiveCalls.find((c) => c.workspaceId === 'ws-b');
+    assert.deepEqual(callA?.input.reviewIds.sort(), ['pass-a1', 'pass-a2']);
+    assert.deepEqual(callB?.input.reviewIds, ['pass-b1']);
+    assert.equal(env.doc.querySelector('dialog.c-qd'), null, '已移出问题对应的快捷抽屉应自动关闭');
+    assert.ok(env.dispatchedEvents.includes('stonemark:issues-updated'), '移出成功后应派发 stonemark:issues-updated');
+    assert.equal(legacyRefreshes, 1, '移出成功后应刷新旧评审视图');
+    assert.equal(env.root.querySelectorAll('.c-icard').length, 1, '看板中已移出的 3 条记录应消失，仅剩 1 条待验收');
+    assert.equal(env.root.querySelector('.c-batchbar b')?.textContent, '1', '仅剩的待验收项应保持选中态');
+    assert.equal(archiveBtn.hidden, true, '已通过项移出清空后移出列表按钮应隐藏');
+    assert.equal(
+      env.doc.querySelector('.c-toast .c-toast-msg')?.textContent,
+      '已移出 3 条已通过记录，同步隐藏 2 个已完成下发批次，保留 1 条非已通过问题',
+    );
+  } finally {
+    teardown();
     await tick();
   }
 });

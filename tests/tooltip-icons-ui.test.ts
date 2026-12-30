@@ -575,10 +575,10 @@ test('图标库与五大视图（项目/看板/流程/交付/设置）纯图标�
     await mountBoard(root, {}, makeCtx());
     await tick(10);
     assertPureIconBtn(root.querySelector('[data-board-refresh]'), '刷新问题状态', '看板刷新');
-    assertPureIconBtn(root.querySelector('[data-board-batch-toggle]'), '批量选择', '看板批量选择');
+    assert.equal(root.querySelector('[data-board-batch-toggle]'), null, '问题看板右上角不再展示批量选择开关按钮');
     assertPureIconBtn(root.querySelector('[data-board-view="board"]'), '看板视图', '看板视图');
     assertPureIconBtn(root.querySelector('[data-board-view="list"]'), '列表视图', '列表视图');
-    assertPureIconBtn(root.querySelector('[data-batch-cancel]'), '退出批量选择', '批量条取消');
+    assertPureIconBtn(root.querySelector('[data-batch-cancel]'), '清空选择', '批量条清空选择');
 
     // 3. 流程页
     const { mountFlows } = await import(pathToFileURL(path.resolve('src/desktop/views/flows.js')).href) as any;

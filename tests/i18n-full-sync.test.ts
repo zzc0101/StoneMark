@@ -48,6 +48,7 @@ class MiniNode {
 
   get parentElement(): MiniNode | null { return this.parentNode; }
   get children(): MiniNode[] { return this.childNodes.filter((c) => c.nodeType === 1); }
+  get options(): MiniNode[] { return this.querySelectorAll('option'); }
   get isConnected(): boolean { return true; }
   get nodeValue(): string { return this._value; }
   set nodeValue(val: string) { this._value = String(val ?? ''); }
@@ -456,7 +457,8 @@ test('核心新增文案（设置4Tab、侧栏、全局搜索、空态、工作�
     '浏览模式', '抓手模式', '标注模式', '录制流程', '演示模式',
     '缩小画布', '放大画布', '缩放比例预设', '重置视图（适应窗口）', '定位到画布元素', '删除草稿', '交换宽高', '关闭首次引导',
     '预览视口 · 自适应 · 随画布', '预览视口 · 自适应 1280 × 800', '预览视口 · 桌面 1440 × 900',
-    '管理项目', '打开源目录', '看板视图', '列表视图', '退出批量选择',
+    '管理项目', '打开源目录', '看板视图', '列表视图', '退出批量选择', '清空选择',
+    '全选「待提交」列问题', '全选「AI 处理中」列问题', '全选「待验收」列问题', '全选「已通过」列问题',
     '批量通过选中的待验收问题', '打包选中问题交给 AI 处理', '删除选中的 3 条草稿',
     '删除步骤', '每步间隔 600ms，便于观察页面交互变化', '逐步执行并逐帧检查该流程', '在独立会话中重新回放该流程',
     '刷新交付状态', '展开侧边栏', '收起侧边栏', '快速搜索', '更多操作',
@@ -663,7 +665,7 @@ test('工作台、项目管理白名单、流程空态与交付 0 基线页在 e
     await checkView('问题看板四列骨架', mountBoard);
     await checkView('项目列表页', mountProjectsList);
 
-    // 同步校验全局搜索弹窗（⌘K）在 en-US 下无残留中文
+    // 同步校验全局搜索弹窗（⌘K）及其右上角关闭按钮在 en-US 下无残留中文
     const { openPalette, closePalette } = await import('../src/desktop/ui/palette.js' as string);
     const appWrap = env.documentObj.createElement('div');
     appWrap.className = 'c-app';
@@ -671,8 +673,17 @@ test('工作台、项目管理白名单、流程空态与交付 0 基线页在 e
     setLocale('en-US', { persist: false, syncIpc: false });
     await openPalette();
     translator.refresh();
+    const cmdkCloseBtn = appWrap.querySelector('button.c-cmdk-close[data-cmdk-close]');
+    assert.ok(cmdkCloseBtn, '全局搜索弹窗应渲染语义化关闭按钮 button.c-cmdk-close[data-cmdk-close]');
+    assert.equal(cmdkCloseBtn!.getAttribute('aria-label'), 'Close', 'en-US 下关闭按钮 aria-label 应翻译为 Close');
+    assert.equal(cmdkCloseBtn!.getAttribute('data-tooltip'), 'Close', 'en-US 下关闭按钮 data-tooltip 应翻译为 Close');
     const paletteResidual = collectResidualChinese(appWrap);
     assert.deepEqual(paletteResidual, [], `全局搜索弹窗在 en-US 下存在残留中文：\n${paletteResidual.join('\n')}`);
+    setLocale('zh-CN', { persist: false, syncIpc: false });
+    translator.refresh();
+    assert.equal(cmdkCloseBtn!.getAttribute('aria-label'), '关闭', '切回 zh-CN 后关闭按钮 aria-label 应恢复为「关闭」');
+    assert.equal(cmdkCloseBtn!.getAttribute('data-tooltip'), '关闭', '切回 zh-CN 后关闭按钮 data-tooltip 应恢复为「关闭」');
+    setLocale('en-US', { persist: false, syncIpc: false });
     closePalette({ restoreFocus: false });
 
     // 校验工作台打开项目后的面包屑「返回项目」双语切换
@@ -722,4 +733,31 @@ test('app.js 语言切换回调具备全站实时联动与设置页 ?tab= 保留
   assert.match(appSource, /refreshPaletteProjects\(\)/u);
   assert.match(appSource, /c-settings-tab\[aria-selected="true"\]/u);
   assert.match(appSource, /autoTranslator\.refresh\(\)/u);
+});
+
+test('已通过问题移出列表的新增文案、二次确认弹窗与全组合 toast 在 en-US 下零残留中文', async () => {
+  const { translateText } = await importI18n();
+  const samples = [
+    '移出列表',
+    '将已通过问题从列表移除（保留历史统计与留痕）',
+    '确认移出列表？',
+    '未找到可移出列表的已通过记录',
+    '移出列表失败，请稍后重试。',
+    '当前环境暂不支持移出列表操作。',
+    '清空选择',
+    '全选「待提交」列问题',
+    '全选「已通过」列问题',
+    '将从问题看板列表移除选中的 3 条已通过记录；若对应下发批次中的问题已全部移出，该下发指令也会同步从「AI 交接」默认列表隐藏；历史统计与留痕记录仍会完整保留。',
+    '另有 2 条非已通过问题将保留；将从问题看板列表移除选中的 1 条已通过记录；若对应下发批次中的问题已全部移出，该下发指令也会同步从「AI 交接」默认列表隐藏；历史统计与留痕记录仍会完整保留。',
+    '未移出记录，保留 2 条非已通过问题',
+    '已移出 1 条已通过记录',
+    '已移出 3 条已通过记录，同步隐藏 1 个已完成下发批次',
+    '已移出 2 条已通过记录，保留 1 条非已通过问题',
+    '已移出 4 条已通过记录，同步隐藏 2 个已完成下发批次，保留 3 条非已通过问题',
+  ];
+  for (const zh of samples) {
+    const en = translateText(zh, 'en-US');
+    assert.equal(CJK_RE.test(en), false, `en-US 翻译存在残留中文：${zh} -> ${en}`);
+    assert.notEqual(en, zh, `en-US 翻译不应原样回退中文：${zh}`);
+  }
 });

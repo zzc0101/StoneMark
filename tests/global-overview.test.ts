@@ -644,6 +644,49 @@ test('buildGlobalOverview 支持 7/14/30 天与自定义起止日期趋势聚合
   }
 });
 
+test('已通过问题调用 archivePassedIssues 移出默认列表后，buildGlobalOverview 首页累计统计、解决趋势与耗时分布完整保留', async () => {
+  const sandbox = await mkdtemp(path.join(os.tmpdir(), 'stonemark-global-archived-'));
+  const now = new Date(2026, 4, 15, 18, 0, 0, 0);
+
+  try {
+    const proj = await createWorkspaceFixture(sandbox, 'arch-proj', 'ws-arch', 'proj-arch', '留痕统计项目');
+    const db = new DatabaseSync(proj.dbPath);
+    try {
+      const createdAt = localTimeIso(now, -1, 10, 0);
+      const passedAt = localTimeIso(now, -1, 10, 20); // 20 分钟关闭 -> 落入 10-30m
+      insertIssue(db, 'ws-arch', 'rev-arch-1', '已通过并移出列表的问题', 'high', 'passed', 'b-arch', createdAt, passedAt);
+      insertEvent(db, 'rev-arch-1', passedAt, 'passed', '验收通过');
+    } finally {
+      db.close();
+    }
+
+    const entries: GlobalOverviewWorkspaceEntry[] = [
+      { workspaceId: 'ws-arch', directory: proj.directory, projectId: 'proj-arch', lifecycle: 'active' },
+    ];
+    const before = await buildGlobalOverview(entries, { now });
+
+    const wsDb = new WorkspaceDatabase(path.join(proj.directory, '.stonemark'), 'ws-arch');
+    try {
+      const res = wsDb.archivePassedIssues(['rev-arch-1']);
+      assert.deepEqual(res.archivedIds, ['rev-arch-1']);
+      assert.equal(wsDb.listReviewIssues(null, 0).items.length, 0, '默认列表应已隐藏该问题');
+    } finally {
+      wsDb.close();
+    }
+
+    const after = await buildGlobalOverview(entries, { now });
+    assert.equal(after.summary.issuesTotal, before.summary.issuesTotal);
+    assert.equal(after.summary.passed, 1, '移出列表后首页累计已通过数必须完整保留');
+    assert.equal(after.projects[0]?.passed, 1);
+    assert.equal(after.projects[0]?.total, 1);
+    assert.equal(after.summary.firstPassRate, before.summary.firstPassRate);
+    assert.deepEqual(after.closeHistogram, before.closeHistogram);
+    assert.deepEqual(after.trend14d, before.trend14d);
+  } finally {
+    await rm(sandbox, { recursive: true, force: true });
+  }
+});
+
 test('workspace-service 进程提供 /v1/global-overview 鉴权端点并跨项目汇总', async () => {
   await mkdir(path.join(repo, '.artifacts'), { recursive: true });
   const sandbox = await mkdtemp(path.join(repo, '.artifacts', 'global-overview-svc-'));

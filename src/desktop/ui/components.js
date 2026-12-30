@@ -503,6 +503,27 @@ export function formatDeleteDraftsToast(deletedCount, skippedCount = 0) {
   if (skippedCount > 0) return `已删除 ${deletedCount} 条草稿，保留 ${skippedCount} 条已提交问题`;
   return `已删除 ${deletedCount} 条草稿`;
 }
+export function confirmArchivePassedIssues({ count = 1, skippedCount = 0, trigger = null } = {}) {
+  const skippedPrefix = skippedCount > 0 ? `另有 ${skippedCount} 条非已通过问题将保留；` : '';
+  const description = `${skippedPrefix}将从问题看板列表移除选中的 ${count} 条已通过记录；若对应下发批次中的问题已全部移出，该下发指令也会同步从「AI 交接」默认列表隐藏；历史统计与留痕记录仍会完整保留。`;
+  return confirmDialog({
+    title: '确认移出列表？',
+    description,
+    cancelText: '取消',
+    confirmText: '移出列表',
+    confirmTone: 'danger',
+    trigger,
+  });
+}
+export function formatArchivePassedToast(archivedCount, hiddenBatchCount = 0, skippedCount = 0) {
+  if (archivedCount <= 0) {
+    return skippedCount > 0 ? `未移出记录，保留 ${skippedCount} 条非已通过问题` : '未找到可移出列表的已通过记录';
+  }
+  const parts = [`已移出 ${archivedCount} 条已通过记录`];
+  if (hiddenBatchCount > 0) parts.push(`同步隐藏 ${hiddenBatchCount} 个已完成下发批次`);
+  if (skippedCount > 0) parts.push(`保留 ${skippedCount} 条非已通过问题`);
+  return parts.join('，');
+}
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const BRAND_STONE_PATHS = [
   { cls: 'c-brand-stone-top', d: 'M23.5 18.2 C21.8 12.6 29.8 5.2 41.2 2.4 C50.5 0.1 58.2 2.6 59.3 8.2 C60.4 13.9 52.8 21.1 41.0 23.6 C31.4 25.6 25.0 23.2 23.5 18.2 Z' },

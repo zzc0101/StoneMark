@@ -19,7 +19,7 @@ import { iconEl } from '../ui/icons.js';
 import { moduleLabel, pageLabel, scenarioLabel, scenarioValue, formatRevisionLabel } from '../ui/labels.js';
 import { isEnglish, onLocaleChange } from '../ui/i18n.js';
 import { registerWorkbenchKeyHandler } from '../ui/shortcuts.js';
-import { createWorkbenchNav, positionPopoverToTrigger } from '../ui/workbench-nav.js';
+import { createWorkbenchNav, getAdjacentPages, positionPopoverToTrigger } from '../ui/workbench-nav.js';
 
 const ONBOARDING_STORAGE_KEY = 'stonemark.onboarding.v1';
 const STAGE_HANDOFF_TTL_MS = 15000;
@@ -1642,6 +1642,7 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
   const openPageById = (targetPageId) => {
     const preview = current.preview;
     if (!targetPageId || !preview?.workspaceId || !preview?.revisionId) return;
+    if (typeof window.stonemarkDesktop?.openPage !== 'function') return;
     closePagePopover();
     if (targetPageId === preview.pageId) return;
     markOnboardingStep('browse');
@@ -1649,6 +1650,80 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
     void Promise.resolve(window.stonemarkDesktop.openPage(preview.workspaceId, preview.revisionId, scenarioValue(preview), targetPageId))
       .catch(() => undefined)
       .finally(() => { if (ctx.isCurrent?.()) setPreviewLoading(false); });
+  };
+
+  /**
+   * 仅检查是否存在会消费或阻断方向键导航的弹层、弹窗或下拉菜单。
+   * 供壳层快捷键与画布转发信号共同复用，避免交互冲突。
+   */
+  const safeQueryOverlay = (selector) => {
+    if (typeof document === 'undefined' || typeof document?.querySelector !== 'function') return null;
+    try {
+      return document.querySelector(selector);
+    } catch {
+      return null;
+    }
+  };
+
+  const hasVisibleDropdownMenu = () => {
+    if (safeQueryOverlay('[data-dropdown-menu]:not([hidden])')) return true;
+    if (typeof document !== 'undefined' && typeof document?.querySelectorAll === 'function') {
+      try {
+        const nodes = document.querySelectorAll('[data-dropdown-menu]');
+        for (const node of nodes || []) {
+          if (node && !node.hidden && !(typeof node.hasAttribute === 'function' && node.hasAttribute('hidden'))) {
+            return true;
+          }
+        }
+      } catch { /* 忽略非标准 DOM 实现差异 */ }
+    }
+    return false;
+  };
+
+  const hasBlockingOverlayOpen = () => {
+    if (workbenchNav?.isPagePopoverOpen?.()) return true;
+    if (revPopoverEl) return true;
+    if (customVpDialog?.open) return true;
+    if (
+      sceneDropdown?.isOpen?.()
+      || vpPopoverMenu?.isOpen?.()
+      || morePopoverMenu?.isOpen?.()
+      || zoomPopoverMenu?.isOpen?.()
+      || hostSelectDropdown?.isOpen?.()
+    ) {
+      return true;
+    }
+    if (
+      safeQueryOverlay('dialog[open]')
+      || safeQueryOverlay('.c-modal-mask.c-show')
+      || safeQueryOverlay('.c-cmdk.c-show')
+      || safeQueryOverlay('.c-dropdown.c-open')
+      || safeQueryOverlay('[data-page-popover]')
+      || safeQueryOverlay('.c-rev-popover')
+      || hasVisibleDropdownMenu()
+    ) {
+      return true;
+    }
+    return false;
+  };
+
+  /**
+   * 工作台浏览模式按方向切换上一页或下一页，与顶部「上一页 / 下一页」按钮行为保持一致。
+   * @param {'prev' | 'next'} direction
+   * @returns {boolean} 是否成功发起切页
+   */
+  const stepPage = (direction) => {
+    if (direction !== 'prev' && direction !== 'next') return false;
+    if (!ctx.isCurrent?.() || !isWorkspaceOpen() || previewLoading) return false;
+    const preview = current.preview;
+    if (!preview?.workspaceId || !preview?.revisionId) return false;
+    const allPages = current.index?.pages?.filter((item) => item.status === 'present') || [];
+    if (allPages.length < 2) return false;
+    const { prevPage, nextPage } = getAdjacentPages(allPages, preview.pageId || '');
+    const target = direction === 'prev' ? prevPage : nextPage;
+    if (!target?.pageId) return false;
+    openPageById(target.pageId);
+    return true;
   };
 
   workbenchNav = createWorkbenchNav({
@@ -2130,9 +2205,16 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
     else updateZoomControls();
   };
 
-  const unregisterWorkbenchKeys = registerWorkbenchKeyHandler((lowerKey) => {
+  const unregisterWorkbenchKeys = registerWorkbenchKeyHandler((lowerKey, event) => {
     if (!ctx.isCurrent?.()) return false;
+    if (event?.metaKey || event?.ctrlKey || event?.altKey || event?.shiftKey) return false;
     switch (lowerKey) {
+      case 'arrowleft':
+      case 'arrowright':
+        if (hasBlockingOverlayOpen()) return false;
+        if (event?.repeat) return true;
+        stepPage(lowerKey === 'arrowleft' ? 'prev' : 'next');
+        return true;
       case 'v':
         if (viewportState.handMode) void toggleHandMode(false);
         return true;
@@ -2236,7 +2318,18 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
   }).catch(() => undefined);
   const unsubscribeViewport = window.stonemarkDesktop?.onPreviewViewport?.(syncViewportState);
   const unsubscribePreviewSignal = window.stonemarkDesktop?.onProductPreviewSignal?.((signal) => {
-    if (signal?.type === 'preview-loading' && ctx.isCurrent?.()) setPreviewLoading(Boolean(signal.loading));
+    if (!ctx.isCurrent?.()) return;
+    if (signal?.type === 'preview-loading') {
+      setPreviewLoading(Boolean(signal.loading));
+      return;
+    }
+    if (signal?.type === 'workbench-key') {
+      if (hasBlockingOverlayOpen()) return;
+      const direction = signal.direction === 'prev' || signal.code === 'ArrowLeft' || signal.key === 'ArrowLeft'
+        ? 'prev'
+        : (signal.direction === 'next' || signal.code === 'ArrowRight' || signal.key === 'ArrowRight' ? 'next' : null);
+      if (direction) stepPage(direction);
+    }
   });
   const unsubscribeCanvasContext = window.stonemarkDesktop?.onCanvasContextAction?.((payload) => {
     if (!ctx.isCurrent?.()) return;

@@ -6,7 +6,7 @@ import { batchAttemptSchema, reviewBatchSchema, demoBaselineSchema, pathSchema, 
 import type { FrozenRevision, RevisionChange, RevisionDraft, RevisionFile, RevisionSummary, RevisionChanges } from '../contracts/revisions.js';
 import { deleteReviewDraftsInputSchema, reviewDraftPayloadSchema, type DeleteReviewDraftsResult, type ReviewDraft, type ReviewDraftPayload, type ReviewDraftPage } from '../contracts/review-drafts.js';
 import { firstMatchingRevision, fixReportSchema, reviewSubmitSchema, type FixReport, type ReviewSubmit } from '../contracts/index.js';
-import { createFeedbackBatchInputSchema, feedbackCommentSchema, feedbackDecisionSchema, feedbackReasonSchema, reviewStatusSchema, type CreateFeedbackBatchInput, type FeedbackBatch, type FeedbackBatchPage, type ReviewIssue, type ReviewIssueDetail, type ReviewIssuePage, type ReviewStatus } from '../contracts/review-feedback.js';
+import { archivePassedIssuesInputSchema, createFeedbackBatchInputSchema, feedbackCommentSchema, feedbackDecisionSchema, feedbackReasonSchema, reviewStatusSchema, type ArchivePassedIssuesResult, type CreateFeedbackBatchInput, type FeedbackBatch, type FeedbackBatchPage, type ReviewIssue, type ReviewIssueDetail, type ReviewIssuePage, type ReviewStatus } from '../contracts/review-feedback.js';
 import { recordedFlowPayloadSchema, type RecordedFlow, type RecordedFlowPage, type RecordedFlowPayload } from '../contracts/recorded-flows.js';
 import { replayRunPayloadSchema, type ReplayRun, type ReplayRunPage, type ReplayRunPayload } from '../contracts/replay-runs.js';
 import { publishedReviewListOptionsSchema, type PublishedReviewDetail, type PublishedReviewPage, type PublishedReviewSummary, type PublishedEvidence } from '../contracts/review-handoff.js';
@@ -1065,25 +1065,74 @@ export class WorkspaceDatabase {
     });
   }
   getReviewDraft(reviewId:string):ReviewDraft|null { this.ensureOpen(); const row=this.db.prepare('SELECT payload,version,created_at,updated_at FROM review_drafts WHERE review_id=?').get(reviewId) as {payload:string;version:number;created_at:string;updated_at:string}|undefined; return row?{...JSON.parse(row.payload),version:row.version,createdAt:row.created_at,updatedAt:row.updated_at}:null; }
-  private issueFromRow(row:{payload:string;status:string;batch_id:string|null;attempt_id:string|null;base_revision_id:string|null;target_revision_id:string;review_revision_id:string|null;report_json:string|null;updated_at:string}):ReviewIssue {const value=JSON.parse(row.payload) as Omit<ReviewIssue,'status'|'batchId'|'attemptId'|'baseRevisionId'|'targetRevisionId'|'reviewRevisionId'|'report'|'updatedAt'>;return {...value,status:reviewStatusSchema.parse(row.status),batchId:row.batch_id,attemptId:row.attempt_id,baseRevisionId:row.base_revision_id,targetRevisionId:row.target_revision_id,reviewRevisionId:row.review_revision_id,report:row.report_json?JSON.parse(row.report_json) as FixReport:null,updatedAt:row.updated_at};}
+  private issueFromRow(row:{payload:string;status:string;batch_id:string|null;attempt_id:string|null;base_revision_id:string|null;target_revision_id:string;review_revision_id:string|null;report_json:string|null;updated_at:string}):ReviewIssue {
+    const value=JSON.parse(row.payload) as Omit<ReviewIssue,'status'|'batchId'|'attemptId'|'baseRevisionId'|'targetRevisionId'|'reviewRevisionId'|'report'|'updatedAt'>;
+    const archivedAt=typeof value.archivedAt==='string'&&value.archivedAt.length>0?value.archivedAt:undefined;
+    return {
+      reviewId:value.reviewId,
+      draft:value.draft,
+      status:reviewStatusSchema.parse(row.status),
+      batchId:row.batch_id,
+      attemptId:row.attempt_id,
+      baseRevisionId:row.base_revision_id,
+      targetRevisionId:row.target_revision_id,
+      reviewRevisionId:row.review_revision_id,
+      report:row.report_json?JSON.parse(row.report_json) as FixReport:null,
+      updatedAt:row.updated_at,
+      ...(archivedAt!==undefined?{archivedAt}:{}),
+    };
+  }
   private getIssueRow(reviewId:string):ReviewIssue|null {const row=this.db.prepare('SELECT payload,status,batch_id,attempt_id,base_revision_id,target_revision_id,review_revision_id,report_json,updated_at FROM review_issues WHERE review_id=?').get(reviewId) as {payload:string;status:string;batch_id:string|null;attempt_id:string|null;base_revision_id:string|null;target_revision_id:string;review_revision_id:string|null;report_json:string|null;updated_at:string}|undefined;return row?this.issueFromRow(row):null;}
   private writeIssue(issue:ReviewIssue):void {
-    const {status,batchId,attemptId,baseRevisionId,targetRevisionId,reviewRevisionId,report,updatedAt,...payload}=issue;
+    const {status,batchId,attemptId,baseRevisionId,targetRevisionId,reviewRevisionId,report,updatedAt}=issue;
+    const payload:Record<string,unknown>={reviewId:issue.reviewId,draft:issue.draft};
+    if(status==='passed'&&typeof issue.archivedAt==='string'&&issue.archivedAt.length>0){
+      payload.archivedAt=issue.archivedAt;
+    }
     this.db.prepare('INSERT INTO review_issues(review_id,payload,status,batch_id,attempt_id,base_revision_id,target_revision_id,review_revision_id,report_json,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(review_id) DO UPDATE SET payload=excluded.payload,status=excluded.status,batch_id=excluded.batch_id,attempt_id=excluded.attempt_id,base_revision_id=excluded.base_revision_id,target_revision_id=excluded.target_revision_id,review_revision_id=excluded.review_revision_id,report_json=excluded.report_json,updated_at=excluded.updated_at').run(issue.reviewId,JSON.stringify(payload),status,batchId,attemptId,baseRevisionId,targetRevisionId,reviewRevisionId,report?JSON.stringify(report):null,updatedAt);
   }
   private snapshotPriorIssue(issue:ReviewIssue):void {if(!issue.batchId)return;const row=this.db.prepare('SELECT payload FROM feedback_batches WHERE batch_id=?').get(issue.batchId) as {payload:string}|undefined;if(!row)return;const batch=JSON.parse(row.payload) as FeedbackBatch;batch.items=batch.items.map(item=>item.reviewId===issue.reviewId?{...issue,draft:item.draft}:item);this.db.prepare('UPDATE feedback_batches SET payload=? WHERE batch_id=?').run(JSON.stringify(batch),issue.batchId);}
   private event(reviewId:string,kind:string,message:string,revisionId?:string,attemptId?:string):void {this.db.prepare('INSERT INTO feedback_events(review_id,at,kind,message,revision_id,attempt_id) VALUES(?,?,?,?,?,?)').run(reviewId,new Date().toISOString(),kind,message,revisionId??null,attemptId??null);}
   private projectLatestDraft(issue:ReviewIssue):ReviewIssue {if(!['returned','needsRelocation'].includes(issue.status))return issue;const draft=this.getReviewDraft(issue.reviewId);if(!draft)return issue;return {...issue,draft,targetRevisionId:draft.relocation?.revisionId??issue.targetRevisionId,updatedAt:draft.updatedAt};}
-  listReviewIssues(status:ReviewStatus|null,offset:number):ReviewIssuePage {
+  private isFeedbackBatchArchivedHidden(issues:ReviewIssue[],hasActiveAttempt:boolean):boolean {
+    if(hasActiveAttempt||issues.length===0)return false;
+    return issues.every(issue=>issue.status==='passed'&&typeof issue.archivedAt==='string'&&issue.archivedAt.length>0);
+  }
+  private summarizeFeedbackBatch(batchPayload:string):{summary:FeedbackBatchPage['items'][number];hidden:boolean} {
+    const batch=JSON.parse(batchPayload) as FeedbackBatch;
+    const issues=batch.items.map(item=>{
+      const current=this.getIssueRow(item.reviewId);
+      return current?.batchId===batch.batchId?current:item;
+    });
+    const remaining=issues.filter(issue=>['unclaimed','continuable','needsRelocation','processing'].includes(issue.status)).length;
+    const attempt=this.db.prepare("SELECT attempt_id FROM attempts WHERE batch_id=? AND status='active'").get(batch.batchId) as {attempt_id:string}|undefined;
+    const hasActiveAttempt=Boolean(attempt);
+    return {
+      summary:{
+        batchId:batch.batchId,
+        workspaceId:this.workspaceId,
+        host:batch.host,
+        createdAt:batch.createdAt,
+        count:batch.items.length,
+        remaining,
+        readyForReviewCount:issues.filter(issue=>issue.status==='readyForReview').length,
+        attemptId:attempt?.attempt_id??null,
+      },
+      hidden:this.isFeedbackBatchArchivedHidden(issues,hasActiveAttempt),
+    };
+  }
+  listReviewIssues(status:ReviewStatus|null,offset:number,includeArchived=false):ReviewIssuePage {
     this.ensureOpen();
     if(!Number.isSafeInteger(offset)||offset<0)throw error('INVALID_FEEDBACK','分页参数无效');
     if(status!==null&&!reviewStatusSchema.safeParse(status).success)throw error('INVALID_FEEDBACK','问题状态筛选无效');
+    if(typeof includeArchived!=='boolean')throw error('INVALID_FEEDBACK','归档筛选参数无效');
     const query=`SELECT d.review_id,d.payload,d.version,d.created_at,d.updated_at,
       i.payload AS issue_payload,i.status,i.batch_id,i.attempt_id,i.base_revision_id,i.target_revision_id,i.review_revision_id,i.report_json,i.updated_at AS issue_updated_at
       FROM review_drafts d LEFT JOIN review_issues i ON i.review_id=d.review_id
       WHERE (? IS NULL OR COALESCE(i.status,'draft')=?)
+        AND (? = 1 OR i.payload IS NULL OR json_extract(i.payload,'$.archivedAt') IS NULL)
       ORDER BY COALESCE(i.updated_at,d.updated_at) DESC,d.review_id ASC LIMIT 51 OFFSET ?`;
-    const rows=this.db.prepare(query).all(status,status,offset) as {review_id:string;payload:string;version:number;created_at:string;updated_at:string;issue_payload:string|null;status:string|null;batch_id:string|null;attempt_id:string|null;base_revision_id:string|null;target_revision_id:string|null;review_revision_id:string|null;report_json:string|null;issue_updated_at:string|null}[];
+    const rows=this.db.prepare(query).all(status,status,includeArchived?1:0,offset) as {review_id:string;payload:string;version:number;created_at:string;updated_at:string;issue_payload:string|null;status:string|null;batch_id:string|null;attempt_id:string|null;base_revision_id:string|null;target_revision_id:string|null;review_revision_id:string|null;report_json:string|null;issue_updated_at:string|null}[];
     const items=rows.slice(0,50).map(row=>{
       const draft={...JSON.parse(row.payload),version:row.version,createdAt:row.created_at,updatedAt:row.updated_at} as ReviewDraft;
       if(!row.status)return {reviewId:row.review_id,draft,status:'draft' as const,batchId:null,attemptId:null,baseRevisionId:null,targetRevisionId:draft.relocation?.revisionId??draft.evidence.revisionId,reviewRevisionId:null,report:null,updatedAt:row.updated_at};
@@ -1091,6 +1140,52 @@ export class WorkspaceDatabase {
       return ['returned','needsRelocation'].includes(issue.status)?{...issue,draft,targetRevisionId:draft.relocation?.revisionId??issue.targetRevisionId,updatedAt:draft.updatedAt}:issue;
     });
     return {items,nextOffset:rows.length>50?offset+50:null};
+  }
+  archivePassedIssues(reviewIds:string[]):ArchivePassedIssuesResult {
+    this.ensureOpen();
+    let parsed:ReturnType<typeof archivePassedIssuesInputSchema.parse>;
+    try{parsed=archivePassedIssuesInputSchema.parse({reviewIds});}catch(cause){throw error('INVALID_FEEDBACK',(cause as Error).message);}
+    const uniqueIds:string[]=[];
+    const seen=new Set<string>();
+    for(const id of parsed.reviewIds){
+      if(seen.has(id))continue;
+      seen.add(id);
+      uniqueIds.push(id);
+    }
+    return this.transaction(()=>{
+      const archivedIds:string[]=[];
+      const skippedIds:string[]=[];
+      const touchedBatchIds=new Set<string>();
+      let changed=false;
+      const now=new Date().toISOString();
+      for(const reviewId of uniqueIds){
+        const issue=this.getIssueRow(reviewId);
+        if(!issue||issue.status!=='passed'){
+          skippedIds.push(reviewId);
+          continue;
+        }
+        if(issue.batchId)touchedBatchIds.add(issue.batchId);
+        // 已经移出过列表的保持幂等，不重复写入留痕事件
+        if(typeof issue.archivedAt==='string'&&issue.archivedAt.length>0){
+          archivedIds.push(reviewId);
+          continue;
+        }
+        const archived:ReviewIssue={...issue,archivedAt:now};
+        this.writeIssue(archived);
+        this.event(reviewId,'archived','已从默认问题列表移出（保留历史留痕与统计）。',issue.reviewRevisionId??undefined,issue.attemptId??undefined);
+        archivedIds.push(reviewId);
+        changed=true;
+      }
+      const hiddenBatchIds:string[]=[];
+      for(const batchId of touchedBatchIds){
+        const row=this.db.prepare('SELECT payload FROM feedback_batches WHERE batch_id=?').get(batchId) as {payload:string}|undefined;
+        if(!row)continue;
+        if(this.summarizeFeedbackBatch(row.payload).hidden){
+          hiddenBatchIds.push(batchId);
+        }
+      }
+      return {value:{archivedIds,skippedIds,hiddenBatchIds},changed};
+    });
   }
   getReviewIssue(reviewId:string):ReviewIssueDetail|null {this.ensureOpen();let item=this.getIssueRow(reviewId);if(!item){const draft=this.getReviewDraft(reviewId);if(!draft)return null;item={reviewId,draft,status:'draft',batchId:null,attemptId:null,baseRevisionId:null,targetRevisionId:draft.relocation?.revisionId??draft.evidence.revisionId,reviewRevisionId:null,report:null,updatedAt:draft.updatedAt};}else item=this.projectLatestDraft(item);const rows=this.db.prepare('SELECT sequence,at,kind,message,revision_id,attempt_id FROM feedback_events WHERE review_id=? ORDER BY sequence').all(reviewId) as {sequence:number;at:string;kind:string;message:string;revision_id:string|null;attempt_id:string|null}[];return {item,history:rows.map(row=>({sequence:row.sequence,at:row.at,kind:row.kind,message:row.message,...(row.revision_id?{revisionId:row.revision_id}:{}),...(row.attempt_id?{attemptId:row.attempt_id}:{})}))};}
   createFeedbackBatch(input:CreateFeedbackBatchInput):FeedbackBatch {
@@ -1116,7 +1211,25 @@ export class WorkspaceDatabase {
       return {value:batch,changed:true};
     });
   }
-  listFeedbackBatches(offset:number):FeedbackBatchPage {this.ensureOpen();if(!Number.isSafeInteger(offset)||offset<0)throw error('INVALID_FEEDBACK','分页参数无效');const rows=this.db.prepare('SELECT batch_id,payload FROM feedback_batches ORDER BY created_at DESC,batch_id ASC LIMIT 51 OFFSET ?').all(offset) as {batch_id:string;payload:string}[];const items=rows.slice(0,50).map(row=>{const batch=JSON.parse(row.payload) as FeedbackBatch,issues=batch.items.map(item=>{const current=this.getIssueRow(item.reviewId);return current?.batchId===batch.batchId?current:item;}),remaining=issues.filter(issue=>['unclaimed','continuable','needsRelocation','processing'].includes(issue.status)).length;const attempt=this.db.prepare("SELECT attempt_id FROM attempts WHERE batch_id=? AND status='active'").get(batch.batchId) as {attempt_id:string}|undefined;return {batchId:batch.batchId,workspaceId:this.workspaceId,host:batch.host,createdAt:batch.createdAt,count:batch.items.length,remaining,readyForReviewCount:issues.filter(issue=>issue.status==='readyForReview').length,attemptId:attempt?.attempt_id??null};});return {items,nextOffset:rows.length>50?offset+50:null};}
+  listFeedbackBatches(offset:number,includeArchived=false):FeedbackBatchPage {
+    this.ensureOpen();
+    if(!Number.isSafeInteger(offset)||offset<0)throw error('INVALID_FEEDBACK','分页参数无效');
+    if(typeof includeArchived!=='boolean')throw error('INVALID_FEEDBACK','归档筛选参数无效');
+    if(includeArchived){
+      const rows=this.db.prepare('SELECT batch_id,payload FROM feedback_batches ORDER BY created_at DESC,batch_id ASC LIMIT 51 OFFSET ?').all(offset) as {batch_id:string;payload:string}[];
+      const items=rows.slice(0,50).map(row=>this.summarizeFeedbackBatch(row.payload).summary);
+      return {items,nextOffset:rows.length>50?offset+50:null};
+    }
+    const rows=this.db.prepare('SELECT batch_id,payload FROM feedback_batches ORDER BY created_at DESC,batch_id ASC').all() as {batch_id:string;payload:string}[];
+    const visible:FeedbackBatchPage['items']=[];
+    for(const row of rows){
+      const {summary,hidden}=this.summarizeFeedbackBatch(row.payload);
+      if(hidden)continue;
+      visible.push(summary);
+      if(visible.length>offset+50)break;
+    }
+    return {items:visible.slice(offset,offset+50),nextOffset:visible.length>offset+50?offset+50:null};
+  }
   getFeedbackBatch(batchId:string):FeedbackBatch|null {this.ensureOpen();const row=this.db.prepare('SELECT payload FROM feedback_batches WHERE batch_id=?').get(batchId) as {payload:string}|undefined;if(!row)return null;const batch=JSON.parse(row.payload) as FeedbackBatch,attemptRow=this.db.prepare("SELECT payload FROM attempts WHERE batch_id=? AND status='active' ORDER BY rowid DESC LIMIT 1").get(batchId) as {payload:string}|undefined;return {...batch,items:batch.items.map(item=>{const current=this.getIssueRow(item.reviewId);return current?.batchId===batchId?{...current,draft:item.draft}:item;}),attempt:attemptRow?JSON.parse(attemptRow.payload) as BatchAttempt:null};}
   listPublishedReviews(options:{batchId?:string;status?:ReviewStatus;offset?:number}={}):PublishedReviewPage {
     this.ensureOpen();

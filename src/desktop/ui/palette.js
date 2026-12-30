@@ -612,14 +612,19 @@ function createOverlay() {
     input.focus();
   });
 
-  const escKbd = document.createElement('kbd');
-  escKbd.className = 'c-cmdk-esc';
-  escKbd.dataset.cmdkEsc = '';
-  escKbd.setAttribute('title', '关闭');
-  escKbd.textContent = 'Esc';
-  escKbd.addEventListener('click', () => closePalette());
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.className = 'c-cmdk-close';
+  closeBtn.dataset.cmdkClose = '';
+  closeBtn.setAttribute('aria-label', '关闭');
+  closeBtn.setAttribute('data-tooltip', '关闭');
+  closeBtn.append(iconEl('close', { size: 14 }));
+  closeBtn.addEventListener('click', (event) => {
+    event.preventDefault();
+    closePalette();
+  });
 
-  inputRow.append(searchIconWrap, input, clearBtn, escKbd);
+  inputRow.append(searchIconWrap, input, clearBtn, closeBtn);
 
   tabBar = document.createElement('div');
   tabBar.className = 'c-cmdk-tabs';

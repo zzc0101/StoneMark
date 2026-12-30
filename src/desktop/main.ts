@@ -10,7 +10,7 @@ import { createReadStream } from 'node:fs';
 import { randomUUID, createHash } from 'node:crypto';
 import { z } from 'zod';
 import { readFile, mkdir, writeFile, open as openFile, realpath, lstat, readdir, stat, appendFile, truncate, unlink, rmdir, rename } from 'node:fs/promises';
-import { requestWorkspaceContext, requestWorkspaceContract, saveWorkspaceEvidenceObject, getWorkspaceEvidenceObject, listReviewDrafts, getReviewDraft, saveReviewDraft, deleteReviewDrafts, listReviewIssues, getReviewIssue, listFeedbackBatches, getFeedbackBatch, createFeedbackBatch, resumeFeedbackBatch, addFeedbackComment, resolveFeedbackRevision, decideFeedbackIssue, finishFeedbackAttempt, listRecordedFlows, getRecordedFlow, saveRecordedFlow, listReplayRuns, getReplayRun, saveReplayRun, listPublishedReviews, getPublishedBatch, getPublishedFlow, getReviewVerification, setRevisionBaseline, inspectProjectDirectory, openProjectDirectory, initializeProjectDirectory, listProjectWorkspaces, listProjectTrash, listArchivedProjectWorkspaces, archiveProjectWorkspace, unarchiveProjectWorkspace, deleteProjectWorkspace, restoreProjectWorkspace, purgeProjectWorkspace, saveProjectTemplate, listProjectTemplates, initializeProjectTemplate, requestProjectIndex, registerProjectPage, relocateProjectWorkspace, requestRevisionHistory, requestRevisionInfo, requestRevisionChanges, requestRevisionRefresh, openRevisionPreview, closeRevisionPreview, materializeRevisionForExport, getMaterializationStatus, ackMaterializationCleanup, exportWorkspacePackage, inspectWorkspacePackage, importWorkspacePackage, requestServiceStatus, getWorkspaceSettings as fetchWorkspaceSettings, saveWorkspaceSettings as persistWorkspaceSettings, getWorkspaceDiagnostics, getGlobalOverview, type WorkspaceContext } from '../workspace-service/client.js';
+import { requestWorkspaceContext, requestWorkspaceContract, saveWorkspaceEvidenceObject, getWorkspaceEvidenceObject, listReviewDrafts, getReviewDraft, saveReviewDraft, deleteReviewDrafts, listReviewIssues, getReviewIssue, archivePassedIssues, listFeedbackBatches, getFeedbackBatch, createFeedbackBatch, resumeFeedbackBatch, addFeedbackComment, resolveFeedbackRevision, decideFeedbackIssue, finishFeedbackAttempt, listRecordedFlows, getRecordedFlow, saveRecordedFlow, listReplayRuns, getReplayRun, saveReplayRun, listPublishedReviews, getPublishedBatch, getPublishedFlow, getReviewVerification, setRevisionBaseline, inspectProjectDirectory, openProjectDirectory, initializeProjectDirectory, listProjectWorkspaces, listProjectTrash, listArchivedProjectWorkspaces, archiveProjectWorkspace, unarchiveProjectWorkspace, deleteProjectWorkspace, restoreProjectWorkspace, purgeProjectWorkspace, saveProjectTemplate, listProjectTemplates, initializeProjectTemplate, requestProjectIndex, registerProjectPage, relocateProjectWorkspace, requestRevisionHistory, requestRevisionInfo, requestRevisionChanges, requestRevisionRefresh, openRevisionPreview, closeRevisionPreview, materializeRevisionForExport, getMaterializationStatus, ackMaterializationCleanup, exportWorkspacePackage, inspectWorkspacePackage, importWorkspacePackage, requestServiceStatus, getWorkspaceSettings as fetchWorkspaceSettings, saveWorkspaceSettings as persistWorkspaceSettings, getWorkspaceDiagnostics, getGlobalOverview, type WorkspaceContext } from '../workspace-service/client.js';
 import { workspaceEndpoint } from '../workspace-service/transport.js';
 import { workspaceDataRoot } from '../workspace-service/management-key.js';
 import type { ProjectImportInput, ProjectIndex, ProjectRegisterInput, RegisteredWorkspace } from '../contracts/project-index.js';
@@ -31,7 +31,7 @@ import type { WorkspaceSettings, WorkspaceServiceStatus } from '../contracts/wor
 import { limitReviewCandidates, reviewCandidateScript, type ReviewCandidate } from './review-dom.js';
 import { deleteReviewDraftsInputSchema, reviewDraftFieldsSchema, type ReviewDraftPayload } from '../contracts/review-drafts.js';
 import { advanceReviewCaptureAfterSave, locatorScript, parseReviewSelection, pngDimensions, shouldContinueReviewCapture, targetFromSelection } from './review-runtime.js';
-import { createFeedbackBatchInputSchema, feedbackCommentSchema, feedbackDecisionSchema, feedbackReasonSchema, reviewStatusSchema, type ReviewIssue, type ReviewIssuePage, type ReviewStatus } from '../contracts/review-feedback.js';
+import { archivePassedIssuesInputSchema, createFeedbackBatchInputSchema, feedbackCommentSchema, feedbackDecisionSchema, feedbackReasonSchema, reviewStatusSchema, type ReviewIssue, type ReviewIssuePage, type ReviewStatus } from '../contracts/review-feedback.js';
 import { publishedReviewListOptionsSchema } from '../contracts/review-handoff.js';
 import { recordedFlowPayloadSchema, type RecordedFlow, type RecordedFlowPage, type RecordedFlowPayload } from '../contracts/recorded-flows.js';
 import { RecordingRuntime, createRecordingPayload, makeNavigationStep, makeRecordedStep, recordingEventSchema, safeNavigationValue, type RecordingState } from './recording-runtime.js';
@@ -692,8 +692,8 @@ export type GlobalHandoffsResult = {
 export type GlobalViewsAggregationDeps = {
   listWorkspaces: () => Promise<RegisteredWorkspace[]>;
   readRecentProject: (workspaceId: string) => Promise<{ name: string; lastOpenedAt: string } | null>;
-  listReviewIssues: (workspaceId: string, status: ReviewStatus | null, offset: number) => Promise<ReviewIssuePage>;
-  listFeedbackBatches?: (workspaceId: string, offset: number) => Promise<Awaited<ReturnType<typeof listFeedbackBatches>>>;
+  listReviewIssues: (workspaceId: string, status: ReviewStatus | null, offset: number, includeArchived?: boolean) => Promise<ReviewIssuePage>;
+  listFeedbackBatches?: (workspaceId: string, offset: number, includeArchived?: boolean) => Promise<Awaited<ReturnType<typeof listFeedbackBatches>>>;
   listRecordedFlows: (workspaceId: string, offset: number) => Promise<RecordedFlowPage>;
   listReplayRuns: (workspaceId: string, flowId: string | null, offset: number) => Promise<ReplayRunPage>;
   requestRevisionHistory: (workspaceId: string, offset: number) => Promise<RevisionHistory>;
@@ -757,6 +757,15 @@ function parseOptionalIssueStatusFilter(rawOptions: unknown): ReviewStatus | nul
   const parsed = reviewStatusSchema.safeParse(rawStatus);
   if (!parsed.success) throw new Error('问题状态筛选无效');
   return parsed.data;
+}
+
+function parseOptionalIncludeArchived(rawOptions: unknown): boolean {
+  if (rawOptions === undefined || rawOptions === null) return false;
+  if (typeof rawOptions !== 'object' || Array.isArray(rawOptions)) throw new Error('全局查询筛选参数无效');
+  const raw = (rawOptions as Record<string, unknown>).includeArchived;
+  if (raw === undefined || raw === null) return false;
+  if (typeof raw !== 'boolean') throw new Error('归档筛选参数无效');
+  return raw;
 }
 
 function compareIsoDesc(left: string | null | undefined, right: string | null | undefined): number {
@@ -829,6 +838,7 @@ export async function aggregateGlobalIssues(
 ): Promise<GlobalIssuesResult> {
   const workspaceFilter = parseOptionalWorkspaceFilter(rawOptions);
   const statusFilter = parseOptionalIssueStatusFilter(rawOptions);
+  const includeArchived = parseOptionalIncludeArchived(rawOptions);
   let projects: GlobalProjectSummary[];
   try {
     projects = await collectActiveGlobalProjects(deps);
@@ -842,7 +852,11 @@ export async function aggregateGlobalIssues(
     : projects;
   const perProject = await Promise.all(targets.map(async (project): Promise<GlobalIssueItem[]> => {
     try {
-      const issues = await collectAllPages((offset) => deps.listReviewIssues(project.workspaceId, statusFilter, offset));
+      const issues = await collectAllPages((offset) => (
+        includeArchived
+          ? deps.listReviewIssues(project.workspaceId, statusFilter, offset, true)
+          : deps.listReviewIssues(project.workspaceId, statusFilter, offset)
+      ));
       return issues.map((issue) => ({
         ...issue,
         workspaceId: project.workspaceId,
@@ -986,7 +1000,7 @@ export async function aggregateGlobalDeliveries(
         }
         return { latestRevisionId, latestRevisionCreatedAt, revisionCount, baselineRevisionId };
       })(),
-      collectAllPages((offset) => deps.listReviewIssues(project.workspaceId, null, offset)),
+      collectAllPages((offset) => deps.listReviewIssues(project.workspaceId, null, offset, true)),
       collectAllPages((offset) => deps.listRecordedFlows(project.workspaceId, offset)),
       deps.requestProjectIndex(project.workspaceId),
     ]);
@@ -1073,6 +1087,7 @@ export async function aggregateGlobalHandoffs(
   rawOptions: unknown = {},
 ): Promise<GlobalHandoffsResult> {
   const workspaceFilter = parseOptionalWorkspaceFilter(rawOptions);
+  const includeArchived = parseOptionalIncludeArchived(rawOptions);
   const rawHost = rawOptions && typeof rawOptions === 'object' && !Array.isArray(rawOptions)
     ? (rawOptions as Record<string, unknown>).host
     : undefined;
@@ -1092,7 +1107,11 @@ export async function aggregateGlobalHandoffs(
     : projects;
   const perProject = await Promise.all(targets.map(async (project): Promise<GlobalHandoffBatchItem[]> => {
     try {
-      const batches = await collectAllPages((offset) => listBatches(project.workspaceId, offset));
+      const batches = await collectAllPages((offset) => (
+        includeArchived
+          ? listBatches(project.workspaceId, offset, true)
+          : listBatches(project.workspaceId, offset)
+      ));
       return batches
         .filter((batch) => !hostFilter || batch.host === hostFilter)
         .map((batch) => ({
@@ -1117,8 +1136,8 @@ function buildGlobalViewsDeps(): GlobalViewsAggregationDeps {
   return {
     listWorkspaces: () => listProjectWorkspaces(),
     readRecentProject: (workspaceId) => readRecentProject(recentDirectory(), workspaceId),
-    listReviewIssues: (workspaceId, status, offset) => listReviewIssues(workspaceId, status, offset),
-    listFeedbackBatches: (workspaceId, offset) => listFeedbackBatches(workspaceId, offset),
+    listReviewIssues: (workspaceId, status, offset, includeArchived = false) => listReviewIssues(workspaceId, status, offset, includeArchived),
+    listFeedbackBatches: (workspaceId, offset, includeArchived = false) => listFeedbackBatches(workspaceId, offset, includeArchived),
     listRecordedFlows: (workspaceId, offset) => listRecordedFlows(workspaceId, offset),
     listReplayRuns: (workspaceId, flowId, offset) => listReplayRuns(workspaceId, flowId, offset),
     requestRevisionHistory: (workspaceId, offset) => requestRevisionHistory(workspaceId, offset),
@@ -1275,9 +1294,11 @@ function publishViewportState(force = false): void {
 function configureCanvasInputView(): void {
   if (!mainView || mainView.webContents.isDestroyed()) return;
   const activeHandMode = Boolean(workbenchHandMode && !annotateAdjustActive && productSurface !== 'present' && !recordingIsActive() && !recordingStartBusy);
+  const activeWorkbenchBrowseMode = Boolean(productSurface === 'workbench' && !annotateAdjustActive && !recordingIsActive() && !recordingStartBusy);
   mainView.webContents.send('d06:configure-canvas', {
     handMode: activeHandMode,
     presentMode: productSurface === 'present',
+    workbenchBrowseMode: activeWorkbenchBrowseMode,
     cropOffsetX: currentCropOffsetX,
     cropOffsetY: currentCropOffsetY,
   });
@@ -1507,6 +1528,7 @@ const replayRuntime = new ReplayRuntime((state, error) => {
 const recordingRuntime = new RecordingRuntime((state) => {
   if (windowRef && !windowRef.isDestroyed()) windowRef.webContents.send('d09:state', state);
   configureRecordingView();
+  configureCanvasInputView();
 });
 const aiHostRuntime = new AIHostRuntime({
   update: async (run, patch) => persistAIHostUpdate(run, patch),
@@ -2402,6 +2424,7 @@ function installPreviewStateListeners(view: WebContentsView): void {
       rememberPreviewLocation(view, url);
       syncPreviewState();
       recordMainNavigation(view);
+      configureCanvasInputView();
       reapplyMainCanvasViewport(view);
     }
   });
@@ -2892,6 +2915,7 @@ async function startRecording(input: unknown): Promise<RecordingState> {
   if (workbenchHandMode) applyCanvasHandMode(false);
   panDragAnchor = null;
   recordingStartBusy = true;
+  configureCanvasInputView();
   try {
     if (startMode === 'entry') {
       await openWorkspaceRevision(originalPreview.revisionId, originalPreview.scenarioId, false, originalPreview.entryPageId, true);
@@ -2919,6 +2943,7 @@ async function startRecording(input: unknown): Promise<RecordingState> {
     return await recordingRuntime.start(payload, workspaceId, save);
   } finally {
     recordingStartBusy = false;
+    configureCanvasInputView();
   }
 }
 const replayStartSchema = z.object({
@@ -3527,7 +3552,7 @@ function registerIpc(): void {
     transferImportSelections.delete(input.requestId);
     return result;
   });
-  ipcMain.handle('d08:list', async (event,status=null,offset=0) => { senderIsShell(event); const filter=status??null; if(filter!==null&&!reviewStatusSchema.safeParse(filter).success)throw new Error('问题状态筛选无效'); return inActiveWorkspace(id=>listReviewIssues(id,filter,Number.isSafeInteger(offset)&&offset>=0?offset:0)); });
+  ipcMain.handle('d08:list', async (event,status=null,offset=0,includeArchived=false) => { senderIsShell(event); const filter=status??null; if(filter!==null&&!reviewStatusSchema.safeParse(filter).success)throw new Error('问题状态筛选无效'); return inActiveWorkspace(id=>listReviewIssues(id,filter,Number.isSafeInteger(offset)&&offset>=0?offset:0,includeArchived===true)); });
   ipcMain.handle('d08:published-list', async (event,workspaceId,rawOptions={}) => {
     senderIsShellOrViewer(event);
     const requestedId=requireWorkspaceId(workspaceId);
@@ -3647,7 +3672,22 @@ function registerIpc(): void {
       return `data:image/png;base64,${bytes.toString('base64')}`;
     });
   });
-  ipcMain.handle('d08:batches', async (event,offset=0) => { senderIsShell(event); return inActiveWorkspace(id=>listFeedbackBatches(id,Number.isSafeInteger(offset)&&offset>=0?offset:0)); });
+  ipcMain.handle('d08:batches', async (event,offset=0,includeArchived=false) => { senderIsShell(event); return inActiveWorkspace(id=>listFeedbackBatches(id,Number.isSafeInteger(offset)&&offset>=0?offset:0,includeArchived===true)); });
+  ipcMain.handle('d08:archive-passed', async (event, input, rawWorkspaceId?: unknown) => {
+    senderIsShell(event);
+    await waitForStartupBootstrap();
+    const parsed = archivePassedIssuesInputSchema.parse(input);
+    const hasExplicitWorkspace = rawWorkspaceId !== undefined && rawWorkspaceId !== null && rawWorkspaceId !== '';
+    if (hasExplicitWorkspace) {
+      const targetId = idSchema.parse(rawWorkspaceId);
+      if (targetId === 'ws-orders-demo') throw new Error('演示工作区不支持移出问题列表');
+      return await archivePassedIssues(targetId, parsed.reviewIds);
+    }
+    const owner = requireWorkspaceId(workspace.workspaceId);
+    const result = await archivePassedIssues(owner, parsed.reviewIds);
+    if (workspace.kind !== 'workspace' || workspace.workspaceId !== owner) throw new Error('移出已通过问题期间工作区已变化');
+    return result;
+  });
   ipcMain.handle('d08:batch', async (event,batchId) => { senderIsShell(event); return inActiveWorkspace(id=>getFeedbackBatch(id,requireFeedbackId(batchId))); });
   ipcMain.handle('d08:create', async (event,input) => { senderIsShell(event); const parsed=createFeedbackBatchInputSchema.parse(input); return inActiveWorkspace(id=>createFeedbackBatch(id,parsed)); });
   ipcMain.handle('d08:resume', async (event,batchId) => { senderIsShell(event); return inActiveWorkspace(id=>resumeFeedbackBatch(id,requireFeedbackId(batchId))); });
@@ -4402,6 +4442,30 @@ function registerIpc(): void {
       key,
       code,
       shiftKey,
+      direction,
+    });
+  });
+  ipcMain.on('d05:workbench-key', (event, rawInput) => {
+    if (
+      productSurface !== 'workbench'
+      || annotateAdjustActive
+      || recordingIsActive()
+      || recordingStartBusy
+      || !mainView
+      || mainView.webContents.isDestroyed()
+      || !windowRef
+      || windowRef.isDestroyed()
+    ) return;
+    if (event.sender !== mainView.webContents || event.senderFrame !== mainView.webContents.mainFrame) return;
+    if (!rawInput || typeof rawInput !== 'object') return;
+    const input = rawInput as Record<string, unknown>;
+    const code = input.code;
+    if (code !== 'ArrowLeft' && code !== 'ArrowRight') return;
+    const direction = code === 'ArrowLeft' ? 'prev' : 'next';
+    windowRef.webContents.send('d05:product-preview-signal', {
+      type: 'workbench-key',
+      key: code,
+      code,
       direction,
     });
   });

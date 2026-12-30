@@ -24,3 +24,106 @@ test('D08 部分回报续领剩余项、退回后展示新草稿而旧批次保�
 
 test('D08 V3 升级保留 D07 草稿和旧批次数据',()=>{const d=dir();let db:WorkspaceDatabase|undefined;let raw:DatabaseSync|undefined;try{db=new WorkspaceDatabase(d,'ws-d08');setup(db);save(db,'one');db!.saveBatch({batchId:'legacy-batch',workspaceId:'ws-d08',items:[{reviewId:'legacy-review',evidenceId:'old-evidence',evidenceRevisionId:'R1',targetRevisionId:'R1'}]});db!.close();db=undefined;raw=new DatabaseSync(join(d,'reviews.sqlite3'));raw.exec('DROP TABLE ai_host_runs;DROP TABLE ai_host_configurations;DROP TABLE published_review_targets;DROP TABLE published_flows;DROP TABLE replay_runs;DROP TABLE recorded_flows;DROP TABLE feedback_submissions;DROP TABLE feedback_events;DROP TABLE review_issues;DROP TABLE feedback_batches;PRAGMA user_version=3');raw.close();raw=undefined;db=new WorkspaceDatabase(d,'ws-d08');assert.equal(db!.getReviewDraft('one')?.version,1);assert.equal(db!.getState().batchCount,1);assert.equal(db!.listReviewIssues('draft',0).items[0]?.reviewId,'one');}finally{raw?.close();db?.close();clean(d);}});
 test('D08 待重定位草稿只可改定位并保留原证据与附件',()=>{const d=dir();let db:WorkspaceDatabase|undefined;try{db=new WorkspaceDatabase(d,'ws-d08');setup(db);db!.referenceObject('attachment-one',{sha256:'9'.repeat(64),sizeBytes:6});db!.referenceObject('ev-one',{sha256:'c'.repeat(64),sizeBytes:20});const input={...draft('one'),attachments:[{evidenceId:'attachment-one',fileName:'日志.txt',sizeBytes:6}]};const saved=db!.saveReviewDraft(input,null),batch=db!.createFeedbackBatch({requestId:'request-relocate',host:'codex',items:[{reviewId:'one',version:saved.version}]}),attempt=db!.claimBatch(batch.batchId,'claim-relocate');publish(db!,2,'f'.repeat(64),'8'.repeat(64));db!.submitFeedbackFix({workspaceId:'ws-d08',batchId:batch.batchId,attemptId:attempt.attemptId,requestId:'report-relocate',items:[{reviewId:'one',result:'needsRelocation',note:'原目标不唯一',reason:'ambiguous',evidenceRevisionId:'R1'}]});db!.finishAttempt(batch.batchId,attempt.attemptId);const current=db!.getReviewDraft('one')!;const relocation={revisionId:'R2',pageId:'detail',path:'订单 模块/detail.html',target:{kind:'element' as const,stonemarkId:'relocated-submit'},confirmedAt:new Date().toISOString()};assert.throws(()=>db!.saveReviewDraft({...input,fields:{...input.fields,actual:'被改写'} ,relocation},current.version),{code:'REVIEW_DRAFT_PUBLISHED'});assert.throws(()=>db!.saveReviewDraft({...input,attachments:[{...input.attachments[0]!,sizeBytes:5}],relocation},current.version),{code:'REVIEW_DRAFT_PUBLISHED'});const confirmed=db!.saveReviewDraft({...input,evidence:current.evidence,fields:current.fields,attachments:current.attachments,relocation},current.version);assert.equal(confirmed.evidence.revisionId,'R1');assert.equal(confirmed.evidence.screenshot,'ev-one');assert.equal(confirmed.relocation?.revisionId,'R2');assert.equal(db!.getReviewIssue('one')?.item.targetRevisionId,'R2');assert.equal(db!.claimBatch(batch.batchId,'claim-relocated').itemIds[0],'one');}finally{db?.close();clean(d);}});
+
+test('D08 archivePassedIssues 仅移出已通过记录、保留留痕与详情、支持幂等并在全员移出且无活跃尝试时隐藏下发批次',()=>{
+  const d=dir();
+  let db:WorkspaceDatabase|undefined;
+  try{
+    db=new WorkspaceDatabase(d,'ws-d08');
+    setup(db);
+    const one=save(db,'one');
+    const two=save(db,'two');
+    const three=save(db,'three'); // 保持 draft 状态
+    assert.equal(three.reviewId,'three');
+
+    // 批次 A 包含 one + two，批次 B 单独包含另一条（用于验证存在活跃 attempt 时不隐藏）
+    const fourDraft={...draft('four'),evidence:{...draft('four').evidence,evidenceId:'ev-four',screenshot:'ev-four'}};
+    db.referenceObject('ev-four',{sha256:'7'.repeat(64),sizeBytes:20});
+    const four=db.saveReviewDraft(fourDraft,null);
+
+    const batchA=db.createFeedbackBatch({
+      requestId:'req-archive-a',
+      host:'codex',
+      items:[{reviewId:'one',version:one.version},{reviewId:'two',version:two.version}],
+    });
+    const attemptA=db.claimBatch(batchA.batchId,'claim-archive-a');
+    publish(db,2,'f'.repeat(64),'8'.repeat(64));
+    db.submitFeedbackFix({
+      workspaceId:'ws-d08',
+      batchId:batchA.batchId,
+      attemptId:attemptA.attemptId,
+      requestId:'submit-archive-a',
+      items:[
+        {reviewId:'one',result:'fixed',note:'已修 one',targetCheck:{checkedRevisionId:'R1',evidenceRevisionId:'R1',targetRevisionId:'R1',outcome:'unique',rationale:'唯一'},retestMethod:'刷新',changes:[{path:'订单 模块/detail.html',state:'present',sha256:'f'.repeat(64)}]},
+        {reviewId:'two',result:'fixed',note:'已修 two',targetCheck:{checkedRevisionId:'R1',evidenceRevisionId:'R1',targetRevisionId:'R1',outcome:'unique',rationale:'唯一'},retestMethod:'刷新',changes:[{path:'订单 模块/detail.html',state:'present',sha256:'f'.repeat(64)}]},
+      ],
+      finishAttempt:true,
+    });
+    db.decideFeedbackIssue('one','R2','pass','one 复验通过');
+    // two 此时仍为 readyForReview，three 为 draft
+
+    // 1) 混选移出：仅 passed(one) 被移出，readyForReview(two)、draft(three)、不存在 ID 均跳过；批次 A 尚未全员移出故不隐藏
+    const updatedBefore=db.getReviewIssue('one')!.item.updatedAt;
+    const res1=db.archivePassedIssues(['one','two','three','not-exist','one']);
+    assert.deepEqual(res1,{archivedIds:['one'],skippedIds:['two','three','not-exist'],hiddenBatchIds:[]});
+
+    // 校验留痕与详情：archivedAt 写入、updatedAt 保持不变、feedback_events 记录 archived 事件
+    const detailOne=db.getReviewIssue('one')!;
+    assert.equal(detailOne.item.status,'passed');
+    assert.ok(detailOne.item.archivedAt,'已移出问题应记录 archivedAt');
+    assert.equal(detailOne.item.updatedAt,updatedBefore,'移出列表不应篡改原 updatedAt');
+    assert.equal(detailOne.history.at(-1)?.kind,'archived');
+
+    // 默认 listReviewIssues 过滤已移出项，includeArchived=true 可追溯
+    assert.deepEqual(db.listReviewIssues(null,0).items.map(i=>i.reviewId).sort(),['four','three','two']);
+    assert.deepEqual(db.listReviewIssues('passed',0).items,[]);
+    assert.deepEqual(db.listReviewIssues('passed',0,true).items.map(i=>i.reviewId),['one']);
+    assert.equal(db.listFeedbackBatches(0).items.some(b=>b.batchId===batchA.batchId),true,'批次 A 尚有未移出项不应隐藏');
+
+    // 2) 幂等调用：不重复追加事件、sequence 不递增
+    const seqBefore=db.getState().sequence;
+    const eventsBefore=db.getReviewIssue('one')!.history.length;
+    const resIdempotent=db.archivePassedIssues(['one']);
+    assert.deepEqual(resIdempotent,{archivedIds:['one'],skippedIds:[],hiddenBatchIds:[]});
+    assert.equal(db.getState().sequence,seqBefore,'重复移出同一问题应保持幂等不递增 sequence');
+    assert.equal(db.getReviewIssue('one')!.history.length,eventsBefore,'重复移出不应重复写 archived 事件');
+
+    // 3) two 也通过并移出后，批次 A 全员通过且全员移出且无活跃 attempt -> 返回 hiddenBatchIds 并从默认列表隐藏
+    db.decideFeedbackIssue('two','R2','pass','two 复验通过');
+    const res2=db.archivePassedIssues(['two']);
+    assert.deepEqual(res2,{archivedIds:['two'],skippedIds:[],hiddenBatchIds:[batchA.batchId]});
+    assert.equal(db.listFeedbackBatches(0).items.some(b=>b.batchId===batchA.batchId),false,'全员移出的批次 A 应从默认交接列表隐藏');
+    assert.equal(db.listFeedbackBatches(0,true).items.some(b=>b.batchId===batchA.batchId),true,'includeArchived=true 仍可追溯批次 A');
+    const batchADetail=db.getFeedbackBatch(batchA.batchId)!;
+    assert.equal(batchADetail.items.length,2,'getFeedbackBatch 按 ID 仍可查到完整留痕');
+    assert.ok(batchADetail.items.every(item=>item.status==='passed'&&Boolean(item.archivedAt)));
+
+    // 4) 批次 B：存在活跃 attempt 时即使全员 passed 且已移出，也不得隐藏；finishAttempt 后自动隐藏
+    const batchB=db.createFeedbackBatch({
+      requestId:'req-archive-b',
+      host:'dsh',
+      items:[{reviewId:'four',version:four.version}],
+    });
+    const attemptB=db.claimBatch(batchB.batchId,'claim-archive-b');
+    db.submitFeedbackFix({
+      workspaceId:'ws-d08',
+      batchId:batchB.batchId,
+      attemptId:attemptB.attemptId,
+      requestId:'submit-archive-b',
+      items:[{reviewId:'four',result:'noChange',note:'已符合预期',targetCheck:{checkedRevisionId:'R2',evidenceRevisionId:'R1',targetRevisionId:'R1',outcome:'manuallyConfirmed',rationale:'手动核对'},retestMethod:'复核',checkedFiles:[{path:'订单 模块/detail.html',sha256:'f'.repeat(64)}]}],
+      finishAttempt:false,
+    });
+    db.decideFeedbackIssue('four','R2','pass','four 通过');
+    const resBActive=db.archivePassedIssues(['four']);
+    assert.deepEqual(resBActive,{archivedIds:['four'],skippedIds:[],hiddenBatchIds:[]},'存在活跃 attempt 时不得隐藏批次 B');
+    assert.equal(db.listFeedbackBatches(0).items.some(b=>b.batchId===batchB.batchId),true,'活跃 attempt 期间批次 B 仍可见');
+
+    db.finishAttempt(batchB.batchId,attemptB.attemptId);
+    assert.equal(db.listFeedbackBatches(0).items.some(b=>b.batchId===batchB.batchId),false,'结束活跃 attempt 后全员已移出的批次 B 自动隐藏');
+    assert.equal(db.listFeedbackBatches(0,true).items.some(b=>b.batchId===batchB.batchId),true);
+    assert.ok(db.getFeedbackBatch(batchB.batchId),'隐藏后 getFeedbackBatch 仍可按 ID 查回');
+  }finally{
+    db?.close();
+    clean(d);
+  }
+});

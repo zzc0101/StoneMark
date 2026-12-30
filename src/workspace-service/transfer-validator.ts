@@ -69,6 +69,7 @@ const feedbackIssueSchema = z.object({
   reviewRevisionId: idSchema.nullable(),
   report: fixReportSchema.nullable(),
   updatedAt: z.string().datetime(),
+  archivedAt: z.string().datetime().optional(),
 }).strict();
 const feedbackBatchSchema = z.object({
   batchId: idSchema,
@@ -392,7 +393,13 @@ export function validateTransferTables(input: unknown, expectedWorkspaceId: stri
     const row=exactRow('review_issues',value);
     const status=reviewStatusSchema.parse(row.status);
     const payload=object(parseJson(row.payload,'评审问题'));
-    if (Object.keys(payload).sort().join(',') !== 'draft,reviewId') throw new Error('评审问题JSON字段与数据库结构不匹配');
+    const payloadKeys=Object.keys(payload).sort().join(',');
+    if (payloadKeys !== 'draft,reviewId' && payloadKeys !== 'archivedAt,draft,reviewId') throw new Error('评审问题JSON字段与数据库结构不匹配');
+    let archivedAt: string | undefined;
+    if ('archivedAt' in payload) {
+      if (status !== 'passed') throw new Error('仅已通过的评审问题允许记录归档时间');
+      archivedAt = timestamp(payload.archivedAt, 'review_issues.payload.archivedAt');
+    }
     const draft=reviewDraftSchema.parse(payload.draft) as ReviewDraftPayload & {version:number;createdAt:string;updatedAt:string};
     if(payload.reviewId!==row.review_id||draft.reviewId!==row.review_id||!drafts.has(draft.reviewId))throw new Error('评审问题标识或草稿关联无效');
     if(row.batch_id!==null&&!feedbackBatchIds.has(text(row.batch_id,'review_issues.batch_id')!))throw new Error('评审问题批次关联无效');
@@ -422,6 +429,7 @@ export function validateTransferTables(input: unknown, expectedWorkspaceId: stri
       reviewRevisionId,
       report,
       updatedAt,
+      ...(archivedAt !== undefined ? { archivedAt } : {}),
     });
     validateIssueReferences(issue, expectedWorkspaceId, projects, evidenceIds, objects);
     const frozenBatch=batchId===null?undefined:batchPayloads.get(batchId);
@@ -437,7 +445,7 @@ export function validateTransferTables(input: unknown, expectedWorkspaceId: stri
     const revisionId=text(row.revision_id,'feedback_events.revision_id',true);
     const message=text(row.message,'feedback_events.message')!;
     const kind=text(row.kind,'feedback_events.kind')!;
-    if (!['submitted','claimed','comment','report-fixed','report-noChange','report-blocked','report-needsRelocation','blocked','attempt-finished','revision-linked','revision-unlinked','revision-matched','passed','returned','relocated'].includes(kind)) throw new Error('反馈历史事件类型无效');
+    if (!['submitted','claimed','comment','report-fixed','report-noChange','report-blocked','report-needsRelocation','blocked','attempt-finished','revision-linked','revision-unlinked','revision-matched','passed','returned','relocated','archived'].includes(kind)) throw new Error('反馈历史事件类型无效');
     if (!message.length) throw new Error('反馈历史消息不能为空');
     if(!issueIds.has(reviewId))throw new Error('反馈历史的问题不存在');
     if(attemptId!==null&&!tables.attempts!.some(attemptRow=>exactRow('attempts',attemptRow).attempt_id===attemptId))throw new Error('反馈历史的尝试不存在');

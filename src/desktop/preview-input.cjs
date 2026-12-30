@@ -7,6 +7,7 @@ let recordingPaused = true;
 let previewInputNotified = false;
 let handMode = false;
 let presentMode = false;
+let workbenchBrowseMode = false;
 const ANNOTATE_DRAG_THRESHOLD = 5;
 let annotateAdjustActive = false;
 let annotateDragScroll = false;
@@ -34,6 +35,7 @@ ipcRenderer.on('d09:configure', (_event, state) => {
 ipcRenderer.on('d06:configure-canvas', (_event, state) => {
   handMode = Boolean(state && state.handMode);
   presentMode = Boolean(state && state.presentMode);
+  workbenchBrowseMode = Boolean(state && state.workbenchBrowseMode);
   if (state && typeof state.cropOffsetX === 'number' && Number.isFinite(state.cropOffsetX)) {
     cropOffsetX = Math.max(0, state.cropOffsetX);
   }
@@ -575,6 +577,25 @@ window.addEventListener('keydown', (event) => {
         code: event.code,
         shiftKey: Boolean(event.shiftKey),
         direction,
+      });
+    }
+    return;
+  }
+  if (
+    !presentMode
+    && !annotateAdjustActive
+    && !recordingEnabled
+    && workbenchBrowseMode
+    && !event.shiftKey
+    && (event.code === 'ArrowLeft' || event.code === 'ArrowRight')
+  ) {
+    if (isEditableTarget(event.target) || isEditableTarget(document?.activeElement)) return;
+    event.preventDefault();
+    if (!event.repeat) {
+      ipcRenderer.send('d05:workbench-key', {
+        key: event.code,
+        code: event.code,
+        direction: event.code === 'ArrowLeft' ? 'prev' : 'next',
       });
     }
     return;

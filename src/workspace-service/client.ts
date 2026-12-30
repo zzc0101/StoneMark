@@ -9,7 +9,7 @@ import type { ProjectInspection, ProjectImportInput, ProjectIndex, ProjectRegist
 import type { DemoBaseline } from '../contracts/index.js';
 import type { RevisionChanges, RevisionHistory, RevisionInfo, RevisionPreview } from '../contracts/revisions.js';
 import type { DeleteReviewDraftsResult, ReviewDraft, ReviewDraftPage, ReviewDraftPayload } from '../contracts/review-drafts.js';
-import type { ReviewStatus, ReviewIssuePage, ReviewIssueDetail, FeedbackBatch, FeedbackBatchPage, CreateFeedbackBatchInput, ReviewSubmit } from '../contracts/review-feedback.js';
+import type { ArchivePassedIssuesResult, ReviewStatus, ReviewIssuePage, ReviewIssueDetail, FeedbackBatch, FeedbackBatchPage, CreateFeedbackBatchInput, ReviewSubmit } from '../contracts/review-feedback.js';
 import type { RecordedFlow, RecordedFlowPage, RecordedFlowPayload } from '../contracts/recorded-flows.js';
 import type { ReplayRun, ReplayRunPage, ReplayRunPayload } from '../contracts/replay-runs.js';
 import type { PublishedReviewListOptions, PublishedReviewPage, PublishedBatchPage, PublishedBatch, PublishedReviewDetail, PublishedEvidence, PublishedFlow } from '../contracts/review-handoff.js';
@@ -23,8 +23,9 @@ export async function listReviewDrafts(workspaceId:string,offset=0):Promise<Revi
 export async function getReviewDraft(workspaceId:string,reviewId:string):Promise<ReviewDraft>{return await requestWorkspaceTransport(endpoint,{method:'review_draft_get',workspaceId,reviewId}) as ReviewDraft;}
 export async function saveReviewDraft(workspaceId:string,draft:ReviewDraftPayload,expectedVersion:number|null):Promise<ReviewDraft>{return await requestWorkspaceTransport(endpoint,{method:'review_draft_save',workspaceId,draft,expectedVersion}) as ReviewDraft;}
 export async function deleteReviewDrafts(workspaceId:string,reviewIds:string[]):Promise<DeleteReviewDraftsResult>{return await management('review_draft_delete',{workspaceId,reviewIds}) as DeleteReviewDraftsResult;}
-export async function listReviewIssues(workspaceId:string,status:ReviewStatus|null=null,offset=0):Promise<ReviewIssuePage>{return await management('review_issue_list',{workspaceId,status,offset}) as ReviewIssuePage;}
+export async function listReviewIssues(workspaceId:string,status:ReviewStatus|null=null,offset=0,includeArchived=false):Promise<ReviewIssuePage>{return await management('review_issue_list',{workspaceId,status,offset,...(includeArchived?{includeArchived:true}:{})}) as ReviewIssuePage;}
 export async function getReviewIssue(workspaceId:string,reviewId:string):Promise<ReviewIssueDetail>{return await management('review_issue_get',{workspaceId,reviewId}) as ReviewIssueDetail;}
+export async function archivePassedIssues(workspaceId:string,reviewIds:string[]):Promise<ArchivePassedIssuesResult>{return await management('review_issue_archive_passed',{workspaceId,reviewIds}) as ArchivePassedIssuesResult;}
 export async function getReviewVerification(workspaceId:string,reviewId:string,batchId?:string):Promise<ReviewVerificationContext>{return await management('review_verification_get',{workspaceId,reviewId,...(batchId?{batchId}:{})}) as ReviewVerificationContext;}
 export async function exportWorkspacePackage(workspaceId:string,input:ExportWorkspacePackageInput):Promise<ExportWorkspacePackageResult>{return await management('workspace_transfer_export',{workspaceId,input},30*60_000) as ExportWorkspacePackageResult;}
 export async function inspectWorkspacePackage(input:InspectWorkspacePackageInput):Promise<InspectWorkspacePackageResult>{return await management('workspace_transfer_inspect',{input},30*60_000) as InspectWorkspacePackageResult;}
@@ -32,7 +33,7 @@ export async function importWorkspacePackage(input:ImportWorkspacePackageInput):
 export async function materializeRevisionForExport(workspaceId:string,input:MaterializeRevisionForExportInput):Promise<MaterializeRevisionForExportResult>{return await management('workspace_transfer_materialize',{workspaceId,input},30*60_000) as MaterializeRevisionForExportResult;}
 export async function getMaterializationStatus(workspaceId:string,operationId:string):Promise<MaterializationStatus>{return await management('workspace_materialization_status',{workspaceId,operationId}) as MaterializationStatus;}
 export async function ackMaterializationCleanup(workspaceId:string,input:MaterializationAckInput):Promise<void>{await management('workspace_materialization_ack',{workspaceId,input});}
-export async function listFeedbackBatches(workspaceId:string,offset=0):Promise<FeedbackBatchPage>{return await management('feedback_batch_list',{workspaceId,offset}) as FeedbackBatchPage;}
+export async function listFeedbackBatches(workspaceId:string,offset=0,includeArchived=false):Promise<FeedbackBatchPage>{return await management('feedback_batch_list',{workspaceId,offset,...(includeArchived?{includeArchived:true}:{})}) as FeedbackBatchPage;}
 export async function getFeedbackBatch(workspaceId:string,batchId:string):Promise<FeedbackBatch>{return await management('feedback_batch_get',{workspaceId,batchId}) as FeedbackBatch;}
 export async function createFeedbackBatch(workspaceId:string,input:CreateFeedbackBatchInput){return await management('feedback_batch_create',{workspaceId,input});}
 export async function resumeFeedbackBatch(workspaceId:string,batchId:string){return await management('feedback_batch_resume',{workspaceId,batchId});}

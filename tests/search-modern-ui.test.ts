@@ -438,14 +438,34 @@ test('全局搜索弹窗（⌘K）Spotlight 现代结构：大输入栏、4 分�
     const overlay = env.doc.querySelector('.c-cmdk')!;
     assert.ok(overlay && !overlay.hidden, '打开后命令面板应可见');
 
-    // 1. 顶部大输入栏：放大镜、placeholder、清空按钮（初始隐藏）、Esc 键帽
+    // 1. 顶部大输入栏：放大镜、placeholder、清空按钮（初始隐藏）、语义化关闭图标按钮（不再渲染 Esc 键帽）
     assert.ok(overlay.querySelector('.c-cmdk-input-row .c-cmdk-search-icon svg'), '顶部输入栏左侧应有放大镜图标');
     const input = overlay.querySelector('.c-cmdk-input')!;
     assert.equal(input.getAttribute('placeholder'), '搜索项目、评审问题或输入快捷操作…');
     const clearBtn = overlay.querySelector('[data-cmdk-clear]')!;
     assert.equal(clearBtn.hidden, true, '空输入时圆形清空按钮应隐藏');
-    const escKbd = overlay.querySelector('kbd.c-cmdk-esc')!;
-    assert.equal(escKbd.textContent, 'Esc');
+    assert.equal(overlay.querySelector('kbd.c-cmdk-esc'), null, '右上角不应再渲染 kbd.c-cmdk-esc');
+    assert.equal(overlay.querySelector('[data-cmdk-esc]'), null, '右上角不应再残留 data-cmdk-esc');
+    assert.doesNotMatch(overlay.querySelector('.c-cmdk-input-row')!.textContent, /Esc/u, '顶部输入栏不应再出现 Esc 文字');
+    const closeBtn = overlay.querySelector('button.c-cmdk-close[data-cmdk-close]')!;
+    assert.ok(closeBtn, '右上角应渲染语义化关闭图标按钮 button.c-cmdk-close[data-cmdk-close]');
+    assert.equal(closeBtn.type, 'button');
+    assert.equal(closeBtn.getAttribute('aria-label'), '关闭');
+    assert.equal(closeBtn.getAttribute('data-tooltip'), '关闭');
+    const closeIcon = closeBtn.querySelector('svg[data-icon="close"]')!;
+    assert.ok(closeIcon, '关闭按钮内部应渲染线性关闭 SVG 图标');
+    assert.equal(closeIcon.getAttribute('width'), '14');
+    assert.equal(closeIcon.getAttribute('height'), '14');
+
+    // 点击关闭按钮应关闭面板；重新打开后按 Escape 键盘快捷键仍可关闭
+    closeBtn.click();
+    assert.equal(overlay.hidden, true, '点击关闭图标按钮应关闭搜索面板');
+    await paletteMod.openPalette();
+    assert.equal(overlay.hidden, false, '重新打开后搜索面板应再次可见');
+    overlay.dispatchEvent({ type: 'keydown', key: 'Escape' });
+    assert.equal(overlay.hidden, true, '按键盘 Escape 键仍应正常关闭搜索面板');
+    await paletteMod.openPalette();
+    assert.equal(overlay.hidden, false);
 
     // 2. 4 个现代分类分段标签：全部 / 项目 / 问题 / 快捷操作（同时保留 data-cmdk-prefix 兼容）
     const tabs = overlay.querySelectorAll('.c-cmdk-tab');
@@ -686,8 +706,14 @@ test('侧栏搜索框样式 A（纯净浮起白胶囊）文案联动、暗色适
   assert.match(appCss, /\.c-ui\[data-theme="dark"\] \.c-sidebar \.c-sidebar-search \.c-sidebar-search-btn\{[^}]*background:rgba\(255,255,255,\.075\);[^}]*inset 0 1px 0 rgba\(255,255,255,\.09\)/u);
   assert.match(appCss, /\.c-ui \.c-app\.c-sidebar-collapsed \.c-sidebar-search \.c-sidebar-search-btn\{width:36px;height:36px;/u);
 
-  // 全局搜索弹窗：52px 大输入栏、无衬线副文案、32×32 分类图标块
+  // 全局搜索弹窗：52px 大输入栏、关闭图标按钮（无旧 .c-cmdk-esc）、无衬线副文案、32×32 分类图标块
   assert.match(appCss, /\.c-ui \.c-cmdk-input-row\{[^}]*height:52px;/u);
+  assert.doesNotMatch(appCss, /\.c-cmdk-esc\b/u, 'app.css 不应再残留旧 .c-cmdk-esc 样式');
+  assert.match(appCss, /\.c-ui \.c-cmdk-close\{[^}]*width:26px;height:26px;min-height:26px;[^}]*border:1px solid transparent;background:transparent;/u);
+  assert.match(appCss, /\.c-ui \.c-cmdk-close \.c-svg-icon\{width:14px;height:14px\}/u);
+  assert.match(appCss, /\.c-ui \.c-cmdk-close:hover\{[^}]*background:var\(--sidebar-fill\);border-color:var\(--line\);color:var\(--ink\)\}/u);
+  assert.match(appCss, /\.c-ui \.c-cmdk-close:focus-visible\{[^}]*border-color:var\(--accent\);/u);
+  assert.match(appCss, /\.c-ui\[data-theme="dark"\] \.c-cmdk-close:hover\{[^}]*background:rgba\(255,255,255,\.08\);border-color:var\(--line-2\);color:var\(--ink\)\}/u);
   assert.match(appCss, /\.c-ui \.c-cmdk-icon-box\{[^}]*width:32px;height:32px;/u);
   assert.match(appCss, /\.c-ui \.c-cmdk-item-sub\{[^}]*font-family:var\(--sans\);/u);
   assert.doesNotMatch(appCss, /\.c-ui \.c-cmdk-item-sub\{[^}]*font-family:var\(--mono\)/u, '结果副文案不应再使用生硬等宽字体');

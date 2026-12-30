@@ -323,6 +323,34 @@ test('D14 typed备份保留多轮评审、冻结流程、回放与宿主记录',
       issuePayload.status = 'passed';
       issuePayloadConflict.review_issues[0]!.payload = JSON.stringify(issuePayload);
       assert.throws(() => validateTransferTables(issuePayloadConflict, workspaceId), /评审问题JSON字段/);
+
+      // 非 passed 状态伪造 archivedAt 应被严格拒绝
+      const nonPassedArchived = structuredClone(validated.tables) as {review_issues:Array<{status:string;payload:string}>};
+      const nonPassedPayload = JSON.parse(nonPassedArchived.review_issues[0]!.payload) as Record<string, unknown>;
+      nonPassedPayload.archivedAt = '2026-11-19T00:00:00.000Z';
+      nonPassedArchived.review_issues[0]!.payload = JSON.stringify(nonPassedPayload);
+      assert.throws(() => validateTransferTables(nonPassedArchived, workspaceId), /仅已通过/);
+
+      // 合法 passed 问题移出列表后的 archivedAt 与 feedback_events.kind='archived' 应通过校验
+      const passedArchived = structuredClone(validated.tables) as {
+        review_issues: Array<{ review_id: string; status: string; payload: string }>;
+        feedback_events: Array<Record<string, unknown>>;
+      };
+      passedArchived.review_issues[0]!.status = 'passed';
+      const validArchivedPayload = JSON.parse(passedArchived.review_issues[0]!.payload) as Record<string, unknown>;
+      validArchivedPayload.archivedAt = '2026-11-19T00:00:00.000Z';
+      passedArchived.review_issues[0]!.payload = JSON.stringify(validArchivedPayload);
+      const nextSeq = passedArchived.feedback_events.reduce((max, row) => Math.max(max, Number(row.sequence)), 0) + 1;
+      passedArchived.feedback_events.push({
+        sequence: nextSeq,
+        review_id: passedArchived.review_issues[0]!.review_id,
+        at: '2026-11-19T00:00:00.000Z',
+        kind: 'archived',
+        message: '已从默认问题列表移出（保留历史留痕与统计）。',
+        revision_id: null,
+        attempt_id: null,
+      });
+      assert.doesNotThrow(() => validateTransferTables(passedArchived, workspaceId), '已通过问题的 archivedAt 与 archived 事件应通过归档校验');
     }finally{await removeSafeZipStage(entries);}
   }finally{
     db?.close();

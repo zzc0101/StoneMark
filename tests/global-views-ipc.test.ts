@@ -504,3 +504,100 @@ test('aggregateGlobalDeliveries 汇总各活跃项目版本、问题统计、最
   assert.deepEqual(failed.items, []);
   assert.match(failed.serviceError ?? '', /service down/);
 });
+
+test('d08:archive-passed IPC/Preload 契约与全局视图 includeArchived 过滤/追溯行为', async () => {
+  const preloadSource = readFileSync('src/desktop/preload.cjs', 'utf8');
+  const mainSource = readFileSync('src/desktop/main.ts', 'utf8');
+
+  assert.match(
+    preloadSource,
+    /archivePassedIssues:\(input,workspaceId\)=>ipcRenderer\.invoke\('d08:archive-passed',input,workspaceId\)/u,
+    'preload.cjs 应暴露 archivePassedIssues(input, workspaceId)',
+  );
+  assert.match(
+    preloadSource,
+    /listFeedbackIssues:\(status,offset=0,includeArchived=false\)=>ipcRenderer\.invoke\('d08:list',status,offset,includeArchived\)/u,
+  );
+  assert.match(
+    preloadSource,
+    /listFeedbackBatches:\(offset=0,includeArchived=false\)=>ipcRenderer\.invoke\('d08:batches',offset,includeArchived\)/u,
+  );
+  assert.match(
+    mainSource,
+    /ipcMain\.handle\('d08:archive-passed'[\s\S]{0,220}senderIsShell\(event\)[\s\S]{0,120}await waitForStartupBootstrap\(\)/u,
+    'd08:archive-passed 应具备 senderIsShell 与 waitForStartupBootstrap 防护',
+  );
+  assert.match(
+    mainSource,
+    /ipcMain\.handle\('d08:archive-passed'[\s\S]{0,450}ws-orders-demo/u,
+    'd08:archive-passed 应拦截演示工作区',
+  );
+
+  const { aggregateGlobalIssues, aggregateGlobalHandoffs, aggregateGlobalDeliveries } = await loadMainExportsWithElectronMock();
+  const workspaces: RegisteredWorkspace[] = [
+    { workspaceId: 'ws-alpha', projectId: 'alpha', directory: '/projects/alpha', state: 'available', lifecycle: 'active', name: '订单中心' },
+  ];
+  const issueCalls: Array<{ status: ReviewStatus | null; offset: number; includeArchived?: boolean }> = [];
+  const batchCalls: Array<{ offset: number; includeArchived?: boolean }> = [];
+  const activeIssue = makeIssue('ws-alpha', 'rev-active', 'passed', '2026-12-22T10:00:00.000Z');
+  const archivedIssue = { ...makeIssue('ws-alpha', 'rev-archived', 'passed', '2026-12-21T10:00:00.000Z'), archivedAt: '2026-12-22T12:00:00.000Z' };
+
+  const issueDeps = {
+    listWorkspaces: async () => workspaces,
+    readRecentProject: async () => ({ name: '订单中心', lastOpenedAt: '2026-12-22T12:00:00.000Z' }),
+    listReviewIssues: async (_wid: string, status: ReviewStatus | null, offset: number, includeArchived?: boolean) => {
+      issueCalls.push({ status, offset, includeArchived });
+      const items = includeArchived ? [activeIssue, archivedIssue] : [activeIssue];
+      return { items, nextOffset: null };
+    },
+  };
+
+  // 默认 aggregateGlobalIssues 过滤已移出项
+  const defaultIssues = await aggregateGlobalIssues(issueDeps);
+  assert.deepEqual(defaultIssues.items.map((i) => i.reviewId), ['rev-active']);
+  assert.equal(issueCalls.at(-1)?.includeArchived, undefined);
+
+  // includeArchived: true 透传追溯
+  const allIssues = await aggregateGlobalIssues(issueDeps, { includeArchived: true });
+  assert.deepEqual(allIssues.items.map((i) => i.reviewId), ['rev-active', 'rev-archived']);
+  assert.equal(issueCalls.at(-1)?.includeArchived, true);
+
+  // aggregateGlobalHandoffs 默认过滤已隐藏批次，includeArchived: true 可追溯
+  const handoffDeps = {
+    listWorkspaces: async () => workspaces,
+    readRecentProject: async () => ({ name: '订单中心', lastOpenedAt: '2026-12-22T12:00:00.000Z' }),
+    listFeedbackBatches: async (_wid: string, offset: number, includeArchived?: boolean) => {
+      batchCalls.push({ offset, includeArchived });
+      const visible = [{ batchId: 'b-visible', workspaceId: 'ws-alpha', host: 'codex' as const, createdAt: '2026-12-22T10:00:00.000Z', count: 1, remaining: 0, readyForReviewCount: 1, attemptId: null }];
+      const hidden = [{ batchId: 'b-hidden', workspaceId: 'ws-alpha', host: 'codex' as const, createdAt: '2026-12-20T10:00:00.000Z', count: 1, remaining: 0, readyForReviewCount: 0, attemptId: null }];
+      return { items: includeArchived ? [...visible, ...hidden] : visible, nextOffset: null };
+    },
+  };
+  const defaultHandoffs = await aggregateGlobalHandoffs(handoffDeps);
+  assert.deepEqual(defaultHandoffs.items.map((b) => b.batchId), ['b-visible']);
+  assert.equal(batchCalls.at(-1)?.includeArchived, undefined);
+
+  const allHandoffs = await aggregateGlobalHandoffs(handoffDeps, { includeArchived: true });
+  assert.deepEqual(allHandoffs.items.map((b) => b.batchId), ['b-visible', 'b-hidden']);
+  assert.equal(batchCalls.at(-1)?.includeArchived, true);
+
+  // aggregateGlobalDeliveries 累计统计传入 includeArchived = true 保留完整已通过数
+  issueCalls.length = 0;
+  const deliveries = await aggregateGlobalDeliveries({
+    ...issueDeps,
+    listRecordedFlows: async () => ({ items: [], nextOffset: null }),
+    requestRevisionHistory: async () => ({
+      latestRevisionId: 'R1',
+      baseline: null,
+      revisions: [{ revisionId: 'R1', parentRevisionId: null, contentSha256: 'b1', createdAt: '2026-12-22T09:00:00.000Z', fileCount: 1 }],
+      status: { state: 'ready' as const },
+      nextOffset: null,
+    }),
+    requestProjectIndex: async () => makeProjectIndex('alpha', '订单中心', 1),
+    readRecentDeliveries: async () => ({}),
+    readShareSessions: async () => ({}),
+    now: () => Date.parse('2026-12-22T13:00:00.000Z'),
+  });
+  assert.equal(issueCalls[0]?.includeArchived, true, '全局交付统计应传 includeArchived=true 保留累计通过留痕');
+  assert.equal(deliveries.items[0]?.issues.passed, 2);
+});

@@ -756,15 +756,26 @@ test('全站空态轻量化改造：彻底移除叠石大白卡，保留真实�
     await tick(6);
     assert.equal(root.querySelector('.c-brand-mark-hero'), null, '问题看板不应渲染叠石大白卡');
     assert.ok(root.querySelector('[data-board-project-filter]'), '0 项目时应保留项目筛选器');
+    assert.equal(root.querySelector('[data-board-batch-toggle]'), null, '0 项目看板不应保留右上角批量选择开关按钮');
     const cols = root.querySelectorAll('.c-col');
     assert.equal(cols.length, 4, '0 项目时应保留真实四列看板骨架');
     assert.deepEqual(
       cols.map((c) => `${c.querySelector('.c-n')?.textContent}:${c.querySelector('.c-c')?.textContent}`),
       ['待提交:0', 'AI 处理中:0', '待验收:0', '已通过:0'],
     );
+    const colChecks = root.querySelectorAll('[data-board-col-select]');
+    assert.equal(colChecks.length, 4, '四列列头均应渲染按列全选勾选框');
+    for (const check of colChecks) {
+      assert.equal(check.disabled, true, '空列按列全选勾选框应禁用避免误操作');
+      assert.equal(check.checked, false);
+    }
     const slotEmpties = root.querySelectorAll('.c-board-slot-empty');
     assert.equal(slotEmpties.length, 4, '四列浅灰槽位均应渲染空态');
     for (const slot of slotEmpties) assert.equal(slot.textContent, '暂无记录');
+    const issuesCss = readFileSync('src/desktop/styles/issues.css', 'utf8');
+    assert.match(issuesCss, /\.c-ui \.c-issues \.c-board\{[^}]*align-items:stretch/u, '四列看板应拉伸等高对齐底边');
+    assert.match(issuesCss, /\.c-ui \.c-issues \.c-board-slot-empty\{[^}]*border:0;border-radius:0;background:transparent;/u, '浅色模式空列不应再套内层边框或独立底色');
+    assert.match(issuesCss, /\.c-ui\[data-theme="dark"\] \.c-issues \.c-board-slot-empty\{[^}]*border:0;border-radius:0;background:transparent;/u, '深色模式空列不应再套内层边框或独立底色');
     const viewSeg = root.querySelector('.c-viewseg');
     assert.ok(viewSeg, '应保留视图切换容器');
     const listToggleBtn = viewSeg!.querySelector('[data-board-view="list"]') || viewSeg!.querySelectorAll('button').find((b) => b.getAttribute('aria-label') === '列表视图');

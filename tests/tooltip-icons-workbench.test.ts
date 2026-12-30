@@ -677,10 +677,10 @@ test('全站纯图标按钮瘦身：项目页、问题看板、流程页、交�
     await mountBoard(root, {}, makeCtx());
     await tick(8);
     assertIconButton(root.querySelector('[data-board-refresh]'), '刷新问题状态', '看板刷新');
-    assertIconButton(root.querySelector('[data-board-batch-toggle]'), '批量选择', '看板批量选择');
+    assert.equal(root.querySelector('[data-board-batch-toggle]'), null, '问题看板右上角不再展示批量选择开关按钮');
     assertIconButton(root.querySelector('[data-board-view="board"]'), '看板视图', '看板视图切换');
     assertIconButton(root.querySelector('[data-board-view="list"]'), '列表视图', '列表视图切换');
-    assertIconButton(root.querySelector('[data-batch-cancel]'), '退出批量选择', '批量条退出按钮');
+    assertIconButton(root.querySelector('[data-batch-cancel]'), '清空选择', '批量条清空选择按钮');
     assert.match(root.querySelector('.c-board-create')!.textContent, /新建标注/u, '新建标注主 CTA 保留文字');
 
     // 3. 流程页

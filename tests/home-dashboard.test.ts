@@ -685,11 +685,28 @@ test('首页去 AI 味与微交互回归：零卡片说明书 .c-sub、4 张 KPI
     root.querySelector('[data-trend-toggle="passed"]')!.click();
     assert.equal(root.querySelector('[data-trend-toggle="passed"]')!.getAttribute('aria-pressed'), 'true');
 
-    // 4. 项目进度卡片支持「未闭环 ↓ / 最近」实时排序切换
+    // 4. 项目进度卡片支持「未闭环 ↓ / 最近」实时排序切换，且排序分段控件保持高特异性尺寸对齐
+    const sortSeg = root.querySelector('.c-home-sort-seg')!;
+    assert.ok(sortSeg, '多项目时应展示排序分段容器 .c-home-sort-seg');
+    assert.equal(sortSeg.classList.contains('c-viewseg'), true, '排序分段容器应同时携带 .c-viewseg 与 .c-home-sort-seg 以匹配高特异性样式');
     const sortRecent = root.querySelector('[data-project-sort="recent"]')!;
     assert.ok(sortRecent, '多项目时应展示排序切换控件');
     sortRecent.click();
     assert.equal(root.querySelector('[data-project-sort="recent"]')!.getAttribute('aria-pressed'), 'true');
+
+    // 静态样式特异性与高度精确匹配守卫：26px 外框（2px border + 4px padding）严格容纳 20px 内部按钮，避免被后面 .c-ui .c-viewseg button 覆盖溢出
+    const appCss = readFileSync('src/desktop/styles/app.css', 'utf8');
+    assert.doesNotMatch(appCss, /\.c-ui \.c-home-sort-seg\{height:24px/u, '不得保留易被 .c-viewseg 覆盖溢出的旧 24px 低特异性规则');
+    assert.match(
+      appCss,
+      /\.c-ui \.c-viewseg\.c-home-sort-seg\{[^}]*display:inline-flex;align-items:center;gap:2px;height:26px;padding:2px;box-sizing:border-box;/u,
+      '.c-home-sort-seg 外框应使用更高特异性选择器并严格设定 26px 高度与 2px 内边距',
+    );
+    assert.match(
+      appCss,
+      /\.c-ui \.c-viewseg\.c-home-sort-seg button\{[^}]*height:20px;min-height:20px;padding:0 9px;font-size:11px;line-height:1;/u,
+      '.c-home-sort-seg 内部按钮应使用高于 .c-ui .c-viewseg button 的特异性并严格设定 20px 高度（20+4+2=26px）',
+    );
 
     for (const fn of cleanups) fn();
   } finally {
