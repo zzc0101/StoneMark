@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: '仅构建并上传构建产物，不创建 GitHub Draft Release'
+        description: '仅构建并上传构建产物，不发布 GitHub Release'
         type: boolean
         required: false
         default: true
@@ -189,14 +189,21 @@ jobs:
             .artifacts/d16/ci-mac-release/beta-mac.yml
           if-no-files-found: error
 
-  publish-draft-release:
-    name: 汇总产物并创建 GitHub Draft Release
+  publish-release:
+    name: 汇总产物、生成中文说明并发布 GitHub Release
     needs: [preflight, build-windows, build-mac]
     if: needs.preflight.outputs.should_publish == 'true'
     runs-on: ubuntu-latest
     steps:
-      - name: 检出代码
+      - name: 检出完整 Git 历史（用于生成版本中文更新说明）
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 配置 Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.12.0'
 
       - name: 下载 Windows 发行产物
         uses: actions/download-artifact@v4
@@ -218,22 +225,37 @@ jobs:
           sha256sum StoneMark-* latest*.yml beta*.yml > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: 创建或更新 GitHub Draft Release
+      - name: 生成中文版本发布说明
+        env:
+          TAG: ${{ needs.preflight.outputs.tag }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          node scripts/generate-release-notes.mjs \
+            --tag "${TAG}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --output release-notes.md
+          cat release-notes.md
+
+      - name: 创建或更新并正式发布 GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.preflight.outputs.tag }}
           IS_PRE: ${{ needs.preflight.outputs.is_prerelease }}
         run: |
-          PRE_FLAG=""
+          RELEASE_FLAGS=(--latest)
           if [[ "${IS_PRE}" == "true" ]]; then
-            PRE_FLAG="--prerelease"
+            RELEASE_FLAGS=(--prerelease --latest=false)
           fi
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" release-assets/* --clobber
+            gh release edit "${TAG}" \
+              --draft=false \
+              --title "StoneMark ${TAG}" \
+              --notes-file release-notes.md \
+              "${RELEASE_FLAGS[@]}"
           else
             gh release create "${TAG}" release-assets/* \
-              --draft \
               --title "StoneMark ${TAG}" \
-              --generate-notes \
-              ${PRE_FLAG}
+              --notes-file release-notes.md \
+              "${RELEASE_FLAGS[@]}"
           fi
