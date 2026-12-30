@@ -461,8 +461,8 @@ test('P3 样式与全站视图回归守卫：零 .c-kicker / .c-brand-seal / .c-
     assert.doesNotMatch(src, /R1\s*·\s*基线/u, `${file} 不应残留生硬的 R1 · 基线`);
   }
 
-  // 5. main.ts 演示副本友好命名且不改动仓库 samples/orders-r17 源文件
-  assert.match(mainTs, /rawManifest\.name\s*=\s*'订单管理示例'/u);
+  // 5. main.ts 已移除 d03:open-demo-project 体验示例项目入口，且不改动仓库 samples/orders-r17 测试夹具源文件
+  assert.doesNotMatch(mainTs, /d03:open-demo-project/u);
   const sampleManifest = JSON.parse(readFileSync('samples/orders-r17/stonemark.project.json', 'utf8'));
   assert.equal(sampleManifest.projectId, 'orders-demo', '不得修改仓库 samples/orders-r17 源文件');
 });

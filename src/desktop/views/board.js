@@ -175,7 +175,7 @@ export async function mountBoard(root, params, ctx) {
         || (projects.length === 1 ? projects[0].workspaceId : '');
       if (!targetWid) {
         if (!projects.length) {
-          toast('当前尚未关联项目，请先在「项目」页打开本地目录或体验示例项目。');
+          toast('当前尚未关联项目，请先在「项目」页打开本地目录。');
           navigate('/projects');
           return;
         }

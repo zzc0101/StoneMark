@@ -604,29 +604,17 @@ test('P2 可堆叠交互式 Toast 支持最多 3 条堆叠、悬停暂停、内�
   }
 });
 
-test('P2 首页纯净无引导横幅与按钮，项目页点击「体验示例项目」调用 openDemoProject 并在隔离目录打开工作区', async () => {
+test('P2 首页与项目页均已彻底移除「体验示例项目」入口及 openDemoProject IPC', async () => {
   const env = installDomEnv('#/');
   try {
-    let demoOpenCalls = 0;
-    const adopted: unknown[] = [];
     env.win.stonemarkDesktop = {
       listProjects: async () => [],
       listArchivedProjects: async () => [],
       getServiceStatus: async () => ({ ready: true, platform: 'darwin' }),
-      openDemoProject: async () => {
-        demoOpenCalls += 1;
-        return {
-          workspaceId: 'ws-orders-demo-copy',
-          name: '订单管理示例',
-          directory: '/tmp/userData/demo-projects/orders-r17',
-          context: { kind: 'workspace', workspaceId: 'ws-orders-demo-copy' },
-          index: { pages: [] },
-        };
-      },
     };
     env.win.stonemarkViewBridge = {
       snapshot: () => ({}),
-      adoptWorkspace: async (opened: unknown) => { adopted.push(opened); },
+      adoptWorkspace: async () => {},
     };
 
     const homeMod = await import(pathToFileURL(path.resolve('src/desktop/views/home.js')).href);
@@ -647,7 +635,7 @@ test('P2 首页纯净无引导横幅与按钮，项目页点击「体验示例�
     assert.equal(env.root.querySelector('[data-home-open-project]'), null, '首页不再保留打开本地目录按钮');
     for (const fn of cleanups) fn();
 
-    // 「体验示例项目」入口位于「项目」页顶栏，点击应调用 openDemoProject() 并进入工作台
+    // 项目页空态仅引导「打开本地目录」，不再展示「体验示例项目」入口
     env.locationObj.hash = '#/projects';
     await projectsMod.mountProjectsList(env.root, {}, {
       isCurrent: () => true,
@@ -655,24 +643,16 @@ test('P2 首页纯净无引导横幅与按钮，项目页点击「体验示例�
     });
     await tick();
 
-    const demoBtn = env.root.querySelector('[data-projects-launch-demo]');
-    assert.ok(demoBtn, '项目页顶栏应展示体验示例项目入口');
-    assert.doesNotMatch(demoBtn!.textContent, /orders-r17/u, '示例入口文案不应暴露 orders-r17 目录名');
-    demoBtn!.click();
-    await tick(8);
+    assert.equal(env.root.querySelector('[data-projects-launch-demo]'), null, '项目页不应再渲染体验示例项目入口');
+    assert.doesNotMatch(env.root.textContent, /体验示例项目|orders-r17/u, '项目页不应出现体验示例项目文案或 orders-r17 目录名');
+    assert.match(env.root.textContent, /点击右上角「打开本地目录」关联第一个 HTML 原型。/u);
 
-    assert.equal(demoOpenCalls, 1, '点击体验示例项目应调用 window.stonemarkDesktop.openDemoProject()');
-    assert.equal(adopted.length, 1, '打开演示项目后应调用 adoptWorkspace');
-    assert.equal(env.locationObj.hash, '#/workbench', '打开演示项目后应直接进入工作台');
-
-    // 静态确认 preload.cjs 与 main.ts 在 userData 隔离副本中初始化并美化演示名，不污染安装包或仓库源码目录
+    // 静态确认 preload.cjs 与 main.ts 已彻底移除 openDemoProject / d03:open-demo-project
     const preloadSrc = readFileSync('src/desktop/preload.cjs', 'utf8');
     const mainSrc = readFileSync('src/desktop/main.ts', 'utf8');
-    assert.match(preloadSrc, /openDemoProject:\(\)=>ipcRenderer\.invoke\('d03:open-demo-project'\)/u);
+    assert.doesNotMatch(preloadSrc, /openDemoProject|d03:open-demo-project/u, 'preload.cjs 不应再暴露 openDemoProject');
     assert.match(preloadSrc, /restoreCanvasTransform:\(input\)=>ipcRenderer\.invoke\('d06:canvas-restore-transform',input\)/u);
-    assert.match(mainSrc, /ipcMain\.handle\('d03:open-demo-project'/u);
-    assert.match(mainSrc, /path\.join\(app\.getPath\('userData'\),\s*'demo-projects',\s*'orders-r17'\)/u);
-    assert.match(mainSrc, /rawManifest\.name\s*=\s*'订单管理示例'/u);
+    assert.doesNotMatch(mainSrc, /ipcMain\.handle\('d03:open-demo-project'/u, 'main.ts 不应再注册 d03:open-demo-project');
   } finally {
     env.restore();
   }

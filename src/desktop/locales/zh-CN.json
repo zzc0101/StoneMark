@@ -95,8 +95,6 @@
     "currentProject": "当前项目",
     "switchProject": "切换项目",
     "getStarted": "开始评审",
-    "tryDemoProject": "体验示例项目",
-    "demoProjectName": "订单管理示例",
     "allProjects": "管理全部项目",
     "importFolder": "打开本地目录",
     "noOtherProjects": "暂无其他已登记项目",
@@ -104,7 +102,6 @@
     "readyForReviewCount": "{count} 条待验收",
     "projectBadgeCount": "{count} 项待验收",
     "switchedProject": "已切换到「{name}」",
-    "openedDemoProject": "已打开「{name}」",
     "globalRecRecording": "REC 正在录制",
     "globalRecPaused": "REC 已暂停",
     "globalRecStopping": "REC 正在结束…",
@@ -123,7 +120,6 @@
     "emptyTitle": "开始原型评审",
     "emptyLead": "打开本地 HTML 原型，标注修改意见、交接 AI 并在画布上直接验收。",
     "continueReview": "继续评审",
-    "tryDemo": "体验示例项目",
     "openLocalFolder": "打开本地目录",
     "activeProjects": "活跃项目",
     "awaitingReview": "待你验收",
@@ -161,7 +157,7 @@
     "recordTitle": "录制交互流程",
     "recordLead": "在画布中直接操作原型，自动记录关键步骤与检查点。",
     "emptyGuideTitle": "打开项目后即可管理交互流程",
-    "emptyGuideDesc": "选择本地 HTML 原型目录开始录制与回放关键路径，或直接打开示例项目体验完整流程。"
+    "emptyGuideDesc": "选择本地 HTML 原型目录即可开始录制与回放关键路径。"
   },
   "issues": {
     "editDraft": "编辑草稿"
@@ -243,7 +239,7 @@
     "collapseAnnotatePanel": "收起右侧标注面板",
     "expandAnnotatePanel": "展开右侧标注面板",
     "emptyGuideTitle": "打开一个项目，开始画布评审",
-    "emptyGuideDesc": "选择本地 HTML 原型目录即可浏览、标注问题并交接 AI，或先打开示例项目体验完整闭环。"
+    "emptyGuideDesc": "选择本地 HTML 原型目录即可浏览、标注问题并交接 AI。"
   },
   "palette": {
     "placeholder": "搜索项目、评审问题或输入快捷操作…",

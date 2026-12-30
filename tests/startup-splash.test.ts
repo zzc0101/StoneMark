@@ -630,3 +630,79 @@ test('主进程、样式与工作台画布具备无白闪启动、视图轻量�
   assert.match(qualityCss, /\.c-ui\[data-theme="dark"\] \.c-canvas-loading-bar/u);
   assert.match(qualityCss, /\.c-ui\.c-boot-entering \.c-app \{ opacity:1; transform:none; \}/u);
 });
+
+test('boot-splash 在真实渲染帧模式下以首帧 rAF 起算且等待入场 animationend 播完后再打开主程序', async () => {
+  const { createBootSplashController, BOOT_MIN_HOLD_MS } = await importBootSplash();
+  const splash = new FakeElement('stonemark-boot-splash');
+  const statusEl = new FakeElement('stonemark-boot-status');
+  const host = new FakeElement('host');
+  const timers = makeFakeTimers();
+  const rafQueue: Array<() => void> = [];
+  const flushNextRaf = () => {
+    const fn = rafQueue.shift();
+    if (fn) fn();
+  };
+
+  const controller = createBootSplashController({
+    doc: {
+      getElementById: (id: string) => (id === 'stonemark-boot-splash' ? splash : id === 'stonemark-boot-status' ? statusEl : null),
+      documentElement: new FakeElement('html'),
+    },
+    win: {
+      location: { hash: '#product' },
+      addEventListener() {},
+      removeEventListener() {},
+      requestAnimationFrame: (cb: () => void) => {
+        rafQueue.push(cb);
+        return rafQueue.length;
+      },
+      cancelAnimationFrame() {},
+    },
+    host,
+    startedAt: 0,
+    now: timers.now,
+    waitForWindowShow: true,
+    requiredGates: ['service', 'content'],
+    schedule: timers.schedule,
+    clear: timers.clear,
+  });
+
+  // 100ms 窗口显示，但主线程构建首页阻塞了 300ms 才画出启动动画第一帧
+  timers.advance(100);
+  controller.markVisible();
+  controller.completeGate('service', { ok: true });
+  controller.completeGate('content');
+  assert.equal(splash.classList.contains('is-playing'), true);
+  assert.equal(splash.classList.contains('is-ready'), true);
+  assert.equal(splash.classList.contains('is-leaving'), false);
+
+  // 模拟主线程耗时 300ms 才真正进入双 rAF 首帧绘制（t = 400ms）
+  timers.advance(150);
+  flushNextRaf();
+  timers.advance(150);
+  flushNextRaf();
+  assert.equal(splash.classList.contains('is-leaving'), false);
+
+  // 从真正首帧(400ms)起算已过 880ms，但若 animationend 尚未触发且未满 BOOT_MIN_HOLD_MS，绝不提前退出
+  timers.advance(880);
+  assert.equal(splash.classList.contains('is-leaving'), false);
+
+  // 收到最晚入场元素 animationend 后，仍需播满 BOOT_MIN_HOLD_MS（还差 BOOT_MIN_HOLD_MS - 880）
+  statusEl.dispatch('animationend', { animationName: 'sm-boot-rise' });
+  timers.advance(BOOT_MIN_HOLD_MS - 881);
+  assert.equal(splash.classList.contains('is-leaving'), false);
+
+  // 完整播完启动动画后才开始退场并揭示主程序
+  timers.advance(1);
+  assert.equal(controller.isLeaving(), true);
+  assert.equal(splash.classList.contains('is-leaving'), true);
+  assert.equal(host.classList.contains('c-boot-entering'), false);
+  assert.equal(host.classList.contains('c-boot-revealed'), true);
+});
+
+test('preload 提前缓存 d05:window-shown 避免 app.js 晚注册监听漏接窗口显示事件', () => {
+  const preloadSource = readFileSync('src/desktop/preload.cjs', 'utf8');
+  assert.match(preloadSource, /let windowShownEmitted=false;/u);
+  assert.match(preloadSource, /ipcRenderer\.on\('d05:window-shown',\(\)=>\{windowShownEmitted=true\}\);/u);
+  assert.match(preloadSource, /onWindowShown:\(callback\)=>\{if\(windowShownEmitted\)/u);
+});

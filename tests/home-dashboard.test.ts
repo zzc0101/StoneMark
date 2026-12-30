@@ -460,7 +460,7 @@ test('首页默认直接渲染全量数据统计看板（Hero/4-KPI/2x2图表/3�
     assert.match(root.textContent, /70% 在 30 分钟内闭环/u, '(5+9)/20 = 70%');
     assert.ok(root.querySelector('[data-home-review-queue]'), '应展示待你人工验收快捷下钻队列');
     assert.match(root.textContent, /待你人工验收（6）/u);
-    assert.ok(root.querySelector('[data-home-quick-switch]'), '应展示快捷进入项目工作台入口');
+    assert.equal(root.querySelector('[data-home-quick-switch]'), null, '首页不再展示底部快捷进入工作台与服务状态条');
 
     // 点击项目进度条：应打开对应项目并进入工作台
     root.querySelector('[data-open-project="ws-orders"]')!.click();
@@ -570,9 +570,8 @@ test('0 项目直接展示纯净 0 基线数据统计看板（无引导横幅、
     assert.equal(root.querySelectorAll('[data-heat-date]').length, 28, '0 项目时热力图应渲染 28 天格子');
     assert.equal(root.querySelectorAll('[data-bucket]').length, 5, '0 项目时直方图应渲染 5 个耗时桶');
     assert.ok(root.querySelector('[data-home-review-queue]'), '0 项目时应渲染待验收队列卡片');
-    assert.ok(root.querySelector('[data-home-quick-switch]'), '0 项目时应渲染快捷工作台与服务状态条');
+    assert.equal(root.querySelector('[data-home-quick-switch]'), null, '0 项目首页不再渲染底部快捷工作台与服务状态条');
     assert.doesNotMatch(root.textContent, /orders-r17|darwin|ATELIER|清晰克制|NaN/u, '0 项目首页不应暴露内部目录名、darwin 平台名、旧眉标或 NaN');
-    assert.match(root.textContent, /macOS/u, '本机服务状态应友好展示 macOS 平台名');
 
     // 0 项目状态下也支持直接切换近 7 天 / 近 14 天周期
     root.querySelector('[data-home-range-btn="7"]')!.click();

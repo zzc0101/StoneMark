@@ -73,7 +73,7 @@ module.exports = {
     runAfterFinish: false,
     createDesktopShortcut: true,
     createStartMenuShortcut: true,
-    shortcutName: '石标 StoneMark',
+    shortcutName: 'StoneMark',
     include: path.join(root, 'release', 'installer.nsh'),
     artifactName: 'StoneMark-${version}-Setup-${arch}.${ext}',
   },

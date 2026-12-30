@@ -95,8 +95,6 @@
     "currentProject": "Current Project",
     "switchProject": "Switch Project",
     "getStarted": "Get Started",
-    "tryDemoProject": "Try Demo Project",
-    "demoProjectName": "Order Management Demo",
     "allProjects": "All Projects",
     "importFolder": "Open Local Folder",
     "noOtherProjects": "No other projects yet",
@@ -104,7 +102,6 @@
     "readyForReviewCount": "{count} awaiting verification",
     "projectBadgeCount": "{count} awaiting verification",
     "switchedProject": "Switched to \"{name}\"",
-    "openedDemoProject": "Opened \"{name}\"",
     "globalRecRecording": "REC Recording",
     "globalRecPaused": "REC Paused",
     "globalRecStopping": "REC Stopping…",
@@ -123,7 +120,6 @@
     "emptyTitle": "Start Prototype Review",
     "emptyLead": "Open a local HTML prototype to annotate feedback, hand off to AI, and verify directly on the canvas.",
     "continueReview": "Continue Review",
-    "tryDemo": "Try Demo Project",
     "openLocalFolder": "Open Local Folder",
     "activeProjects": "Active Projects",
     "awaitingReview": "Awaiting Review",
@@ -161,7 +157,7 @@
     "recordTitle": "Record Interactive Flow",
     "recordLead": "Interact directly with the prototype on the canvas to capture steps and checkpoints automatically.",
     "emptyGuideTitle": "Open a project to manage interactive flows",
-    "emptyGuideDesc": "Choose a local HTML prototype folder to record and replay key paths, or try the demo project."
+    "emptyGuideDesc": "Choose a local HTML prototype folder to record and replay key paths."
   },
   "issues": {
     "editDraft": "Edit Draft"
@@ -243,7 +239,7 @@
     "collapseAnnotatePanel": "Collapse annotation panel",
     "expandAnnotatePanel": "Expand annotation panel",
     "emptyGuideTitle": "Open a project to start canvas review",
-    "emptyGuideDesc": "Choose a local HTML prototype folder to browse, annotate, and hand off to AI, or try the demo project."
+    "emptyGuideDesc": "Choose a local HTML prototype folder to browse, annotate, and hand off to AI."
   },
   "palette": {
     "placeholder": "Search projects, issues, or quick actions…",

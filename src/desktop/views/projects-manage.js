@@ -46,7 +46,7 @@ export async function mountProjectsManage(root, params = {}, ctx = {}) {
   head.append(h('div', { class: 'c-actions c-subpage-actions' }, [
     button([iconEl('arrow-left'), h('span', { text: '返回项目列表' })], { class: 'c-ghost', onClick: () => navigate('/projects') }),
     h('span', { class: 'c-grow' }),
-    button([iconEl('trash'), h('span', { text: '回收站' })], { class: 'c-ghost', onClick: () => navigate('/projects/trash') }),
+    button([iconEl('trash'), h('span', { text: '回收站' })], { class: 'c-ghost c-trash-entry-btn', onClick: () => navigate('/projects/trash') }),
     openInWorkbenchBtn,
   ])); page.append(head);
   const content = h('section', { class: 'c-content-block' }); page.append(content); root.replaceChildren(page);

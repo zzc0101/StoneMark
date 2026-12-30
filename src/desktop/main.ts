@@ -9,7 +9,7 @@ import path from 'node:path';
 import { createReadStream } from 'node:fs';
 import { randomUUID, createHash } from 'node:crypto';
 import { z } from 'zod';
-import { readFile, mkdir, writeFile, open as openFile, realpath, lstat, readdir, stat, appendFile, truncate, unlink, rmdir, rename, cp } from 'node:fs/promises';
+import { readFile, mkdir, writeFile, open as openFile, realpath, lstat, readdir, stat, appendFile, truncate, unlink, rmdir, rename } from 'node:fs/promises';
 import { requestWorkspaceContext, requestWorkspaceContract, saveWorkspaceEvidenceObject, getWorkspaceEvidenceObject, listReviewDrafts, getReviewDraft, saveReviewDraft, deleteReviewDrafts, listReviewIssues, getReviewIssue, listFeedbackBatches, getFeedbackBatch, createFeedbackBatch, resumeFeedbackBatch, addFeedbackComment, resolveFeedbackRevision, decideFeedbackIssue, finishFeedbackAttempt, listRecordedFlows, getRecordedFlow, saveRecordedFlow, listReplayRuns, getReplayRun, saveReplayRun, listPublishedReviews, getPublishedBatch, getPublishedFlow, getReviewVerification, setRevisionBaseline, inspectProjectDirectory, openProjectDirectory, initializeProjectDirectory, listProjectWorkspaces, listProjectTrash, listArchivedProjectWorkspaces, archiveProjectWorkspace, unarchiveProjectWorkspace, deleteProjectWorkspace, restoreProjectWorkspace, purgeProjectWorkspace, saveProjectTemplate, listProjectTemplates, initializeProjectTemplate, requestProjectIndex, registerProjectPage, relocateProjectWorkspace, requestRevisionHistory, requestRevisionInfo, requestRevisionChanges, requestRevisionRefresh, openRevisionPreview, closeRevisionPreview, materializeRevisionForExport, getMaterializationStatus, ackMaterializationCleanup, exportWorkspacePackage, inspectWorkspacePackage, importWorkspacePackage, requestServiceStatus, getWorkspaceSettings as fetchWorkspaceSettings, saveWorkspaceSettings as persistWorkspaceSettings, getWorkspaceDiagnostics, getGlobalOverview, type WorkspaceContext } from '../workspace-service/client.js';
 import { workspaceEndpoint } from '../workspace-service/transport.js';
 import { workspaceDataRoot } from '../workspace-service/management-key.js';
@@ -5121,57 +5121,6 @@ function registerIpc(): void {
     if (oldPreview && oldPreview !== preview) { await oldPreview.close(); ownedSessions.splice(ownedSessions.indexOf(oldPreview), 1); }
     if (oldRevisionSession) await closeRevisionPreview(oldRevisionSession.workspaceId, oldRevisionSession.sessionId).catch(() => undefined);
     return { workspaceId: workspace.workspaceId, revisionId: revision };
-  });
-  ipcMain.handle('d03:open-demo-project', async (event) => {
-    senderIsShell(event);
-    assertNoActiveRecording('打开内置演示项目');
-    if (replayStartBusy) throw new Error('回放启动期间不能切换项目');
-    await closeReplaySession();
-    const sourceDir = path.join(samplesRoot, 'orders-r17');
-    if (!existsSync(path.join(sourceDir, 'stonemark.project.json'))) {
-      throw new Error('内置演示样例（orders-r17）不可用');
-    }
-    const demoDir = path.join(app.getPath('userData'), 'demo-projects', 'orders-r17');
-    const manifestPath = path.join(demoDir, 'stonemark.project.json');
-    if (!existsSync(manifestPath)) {
-      await mkdir(path.dirname(demoDir), { recursive: true });
-      await cp(sourceDir, demoDir, { recursive: true, force: true });
-    }
-    try {
-      const rawManifest = JSON.parse(await readFile(manifestPath, 'utf8')) as Record<string, unknown>;
-      const legacyDemoNames = new Set(['订单验收样例 R17', '订单评审样例 R17', '订单验收样例 R18', 'orders-r17', 'orders-r18']);
-      if (rawManifest && typeof rawManifest === 'object' && typeof rawManifest.name === 'string' && legacyDemoNames.has(rawManifest.name.trim())) {
-        rawManifest.name = '订单管理示例';
-        await writeFile(manifestPath, `${JSON.stringify(rawManifest, null, 2)}\n`, 'utf8');
-      }
-    } catch { /* 隔离副本清单格式化失败时保持原状，不影响演示项目打开 */ }
-    const resolvedDemoDir = await realpath(demoDir).catch(() => demoDir);
-    const trashed = await listProjectTrash().catch(() => []);
-    for (const item of trashed) {
-      if (typeof item.directory === 'string' && sameLocalPath(item.directory, resolvedDemoDir)) {
-        if (existsSync(manifestPath)) await restoreProjectWorkspace(item.workspaceId).catch(() => undefined);
-        else await purgeProjectWorkspace(item.workspaceId).catch(() => undefined);
-      }
-    }
-    const archived = await listArchivedProjectWorkspaces().catch(() => []);
-    for (const item of archived) {
-      if (typeof item.directory === 'string' && sameLocalPath(item.directory, resolvedDemoDir)) {
-        await unarchiveProjectWorkspace(item.workspaceId).catch(() => undefined);
-      }
-    }
-    const inspection = await inspectProjectDirectory(resolvedDemoDir);
-    if (inspection.kind !== 'project') throw new Error('内置演示项目清单无效');
-    const nextWorkspace = await openProjectDirectory(inspection.selectionToken);
-    const index = await requestProjectIndex(nextWorkspace.workspaceId);
-    await replaceWorkspace(nextWorkspace);
-    await rememberWorkspace(nextWorkspace);
-    return {
-      context: { ...workspace, directory: resolvedDemoDir },
-      index,
-      directory: resolvedDemoDir,
-      name: workspace.project.name,
-      workspaceId: workspace.workspaceId,
-    };
   });
 }
 

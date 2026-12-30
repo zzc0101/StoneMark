@@ -239,11 +239,25 @@
 }
 .c-ui .c-trash-meta-icon{width:12px;height:12px;flex:none;color:var(--faint)}
 .c-ui .c-trash-item-actions{display:inline-flex;align-items:center;gap:6px;flex:none;margin-left:auto}
+.c-ui .c-btn.c-trash-entry-btn:hover:not(:disabled),
+.c-ui .c-icon-tool[data-projects-trash]:hover:not(:disabled){
+  background:var(--home-high-soft);border-color:rgba(220,38,38,.36);color:var(--high);
+}
+.c-ui[data-theme="dark"] .c-btn.c-trash-entry-btn:hover:not(:disabled),
+.c-ui[data-theme="dark"] .c-icon-tool[data-projects-trash]:hover:not(:disabled){
+  background:rgba(248,113,113,.16);border-color:rgba(248,113,113,.42);color:var(--high);
+}
 .c-ui .c-trash-purge-btn,.c-ui .c-trash-empty-btn{
-  border-color:var(--clay-border);background:transparent;color:var(--clay-deep);box-shadow:none;
+  border-color:var(--clay-border);background:var(--card);color:var(--clay-deep);box-shadow:var(--shadow-sm);
 }
 .c-ui .c-trash-purge-btn:hover:not(:disabled),.c-ui .c-trash-empty-btn:hover:not(:disabled){
   background:var(--clay-soft);border-color:var(--clay);color:var(--clay-deep);
+}
+.c-ui[data-theme="dark"] .c-trash-purge-btn,.c-ui[data-theme="dark"] .c-trash-empty-btn{
+  border-color:var(--clay-border);background:rgba(240,105,78,.08);color:var(--clay-deep);
+}
+.c-ui[data-theme="dark"] .c-trash-purge-btn:hover:not(:disabled),.c-ui[data-theme="dark"] .c-trash-empty-btn:hover:not(:disabled){
+  background:var(--clay-soft);border-color:var(--clay);color:#FCA594;
 }
 @media(max-width:720px){
   .c-ui .c-trash-item{flex-direction:column;align-items:stretch;gap:10px}

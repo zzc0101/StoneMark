@@ -91,41 +91,9 @@ export async function mountProjectsList(root, params = {}, ctx = {}) {
   const openLocalFolder = () => {
     navigate('/import');
   };
-  let launchingDemo = false;
-  const launchDemoProject = async (btn) => {
-    if (launchingDemo) return;
-    launchingDemo = true;
-    if (btn) btn.disabled = true;
-    try {
-      const api = window.stonemarkDesktop;
-      if (typeof api?.openDemoProject === 'function') {
-        const opened = await api.openDemoProject();
-        if (opened) {
-          await window.stonemarkViewBridge?.adoptWorkspace?.(opened);
-          window.dispatchEvent(new Event('stonemark:issues-updated'));
-          toast('已打开示例项目');
-          navigate('/workbench');
-          return;
-        }
-      }
-      if (typeof api?.demo === 'function') {
-        const opened = await api.demo('R17');
-        if (opened) await window.stonemarkViewBridge?.adoptWorkspace?.(opened);
-        toast('已打开示例项目');
-        navigate('/workbench');
-        return;
-      }
-      toast('示例项目暂不可用，请直接打开本地目录。', { tone: 'error' });
-    } catch {
-      toast('示例项目启动失败，请重试或直接打开本地目录。', { tone: 'error' });
-    } finally {
-      launchingDemo = false;
-      if (btn && btn.isConnected) btn.disabled = false;
-    }
-  };
   const actions = h('div', { class: 'c-actions' }, [
     button(iconEl('trash'), {
-      class: 'c-icon-tool',
+      class: 'c-icon-tool c-trash-entry-btn',
       'aria-label': '回收站',
       'data-tooltip': '回收站',
       dataset: { projectsTrash: '' },
@@ -189,14 +157,7 @@ export async function mountProjectsList(root, params = {}, ctx = {}) {
         grid.append(quietEmpty({
           icon: 'folder',
           title: '暂无已关联的项目',
-          description: '点击右上角「打开本地目录」关联第一个 HTML 原型，或先「体验示例项目」。',
-          actions: [
-            button([iconEl('sparkles'), h('span', { text: '体验示例项目' })], {
-              'data-tooltip': '打开内置示例项目快速体验',
-              dataset: { projectsLaunchDemo: '' },
-              onClick: (event) => void launchDemoProject(event.currentTarget),
-            }),
-          ],
+          description: '点击右上角「打开本地目录」关联第一个 HTML 原型。',
           dataset: { quietEmpty: 'projects' },
         }));
       }

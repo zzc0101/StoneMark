@@ -63,6 +63,7 @@ test('发行配置固定 appId、per-user NSIS 与 Mac 最低系统版本', () =
     const config = require(configPath);
     assert.equal(config.appId, 'com.stonemark.desktop');
     assert.equal(config.productName, 'StoneMark');
+    assert.equal(config.nsis.shortcutName, 'StoneMark');
     assert.equal(config.nsis.oneClick, false);
     assert.equal(config.nsis.perMachine, false);
     assert.equal(config.nsis.allowElevation, false);

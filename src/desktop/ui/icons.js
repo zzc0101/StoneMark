@@ -408,7 +408,6 @@ const ICON_ALIASES = Object.freeze({
   chevronDown: 'chevron-down',
   sidebarToggle: 'sidebar-toggle',
   panelRight: 'panel-right',
-  demo: 'sparkles',
   sliders: 'settings',
   desktop: 'monitor',
   mobile: 'smartphone',

@@ -3,14 +3,19 @@ export const BOOT_STATUS_ID = 'stonemark-boot-status';
 // 对应 shell.html 内联 CSS 开场动画的最晚落定时间：
 // 三块石标(820ms) + 品牌字标(820ms) + 进度条(840ms) + 状态文案(560ms+320ms=880ms)
 export const BOOT_INTRO_ANIMATION_MS = 880;
-// 完整播完开场动画(880ms)后再保留 80ms 落定呼吸感，避免动画半截被切断
-export const BOOT_MIN_HOLD_MS = 960;
+// 完整播完开场动画(880ms) + 进度条平滑拉满与品牌定格呼吸感，确保启动动画完整播完后再揭示主程序
+export const BOOT_MIN_HOLD_MS = 1560;
 export const BOOT_REDUCED_HOLD_MS = 120;
-// 从窗口可见起算的最长等待上限，确保慢启动场景仍永不阻塞用户
-export const BOOT_MAX_WAIT_MS = 2400;
+// 从窗口可见且首帧动画起播起算的最长等待上限，确保慢启动场景仍永不阻塞用户
+export const BOOT_MAX_WAIT_MS = 3600;
 export const BOOT_EXIT_FALLBACK_MS = 420;
-export const BOOT_READY_BEAT_MS = 120;
+// 晚于入场动画才就绪时，至少留足进度条拉满过渡(460ms)与短定格后再退场
+export const BOOT_READY_BEAT_MS = 500;
 export const BOOT_VISIBLE_FALLBACK_MS = 250;
+// 进度条槽在 520ms 开始浮现，拉满动画不早于 620ms 起跑，确保用户看清从左到右走满全过程
+const BOOT_PROGRESS_FILL_START_MS = 620;
+// 等待最晚入场元素 animationend 的安全兜底冗余时长
+const BOOT_INTRO_END_BUFFER_MS = 480;
 
 export function createBootSplashController(options = {}) {
   const doc = options.doc ?? document;
@@ -31,6 +36,12 @@ export function createBootSplashController(options = {}) {
   const reducedMotion = options.reducedMotion ?? Boolean(win.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
   const schedule = options.schedule ?? setTimeout;
   const clear = options.clear ?? clearTimeout;
+  const requestFrame = typeof options.requestAnimationFrame === 'function'
+    ? options.requestAnimationFrame
+    : (typeof win.requestAnimationFrame === 'function' ? win.requestAnimationFrame.bind(win) : null);
+  const cancelFrame = typeof options.cancelAnimationFrame === 'function'
+    ? options.cancelAnimationFrame
+    : (typeof win.cancelAnimationFrame === 'function' ? win.cancelAnimationFrame.bind(win) : null);
 
   const rawGates = Array.isArray(options.requiredGates)
     ? options.requiredGates.filter((name) => typeof name === 'string' && name.trim())
@@ -41,21 +52,42 @@ export function createBootSplashController(options = {}) {
   const splash = doc.getElementById?.(BOOT_SPLASH_ID) ?? doc.querySelector?.(`#${BOOT_SPLASH_ID}`) ?? null;
   const statusEl = doc.getElementById?.(BOOT_STATUS_ID) ?? doc.querySelector?.(`#${BOOT_STATUS_ID}`) ?? null;
 
+  const trackIntroAnimation = !reducedMotion
+    && Boolean(requestFrame)
+    && Boolean(statusEl && typeof statusEl.addEventListener === 'function');
+
   let visibleStartedAt = startedAt;
   let visibleStarted = !waitForWindowShow;
+  let frameSynced = !requestFrame || reducedMotion;
+  let introAnimationDone = !trackIntroAnimation;
   let readyMarked = false;
+  let readyMarkedAt = null;
   let serviceOk = true;
   let leaving = false;
   let dismissed = false;
   let visibleTimer = null;
   let holdTimer = null;
+  let introFallbackTimer = null;
   let maxTimer = null;
   let exitTimer = null;
   let revealCleanupTimer = null;
+  let rafHandle1 = null;
+  let rafHandle2 = null;
 
   const clearTimer = (handle) => {
     if (handle !== null) clear(handle);
     return null;
+  };
+
+  const clearFrames = () => {
+    if (rafHandle1 !== null) {
+      cancelFrame?.(rafHandle1);
+      rafHandle1 = null;
+    }
+    if (rafHandle2 !== null) {
+      cancelFrame?.(rafHandle2);
+      rafHandle2 = null;
+    }
   };
 
   const unrefTimer = (handle) => {
@@ -63,9 +95,16 @@ export function createBootSplashController(options = {}) {
     return handle;
   };
 
+  const cleanupIntroTracking = () => {
+    introFallbackTimer = clearTimer(introFallbackTimer);
+    statusEl?.removeEventListener?.('animationend', onIntroAnimationEnd);
+  };
+
   const finishRemoval = () => {
     if (dismissed) return;
     dismissed = true;
+    clearFrames();
+    cleanupIntroTracking();
     visibleTimer = clearTimer(visibleTimer);
     holdTimer = clearTimer(holdTimer);
     maxTimer = clearTimer(maxTimer);
@@ -134,6 +173,8 @@ export function createBootSplashController(options = {}) {
   const beginExit = () => {
     if (leaving || dismissed) return;
     leaving = true;
+    clearFrames();
+    cleanupIntroTracking();
     visibleTimer = clearTimer(visibleTimer);
     holdTimer = clearTimer(holdTimer);
     maxTimer = clearTimer(maxTimer);
@@ -175,12 +216,15 @@ export function createBootSplashController(options = {}) {
   };
 
   const scheduleReadyExit = () => {
-    if (!readyMarked || !visibleStarted || leaving || dismissed) return;
+    if (!readyMarked || !visibleStarted || !frameSynced || !introAnimationDone || leaving || dismissed) return;
     holdTimer = clearTimer(holdTimer);
-    const elapsed = Math.max(0, now() - visibleStartedAt);
+    const currentNow = now();
+    const elapsed = Math.max(0, currentNow - visibleStartedAt);
     const targetHold = reducedMotion ? reducedHoldMs : minHoldMs;
     const minBeat = reducedMotion ? 0 : readyBeatMs;
-    const remaining = Math.max(minBeat, Math.round(targetHold - elapsed));
+    const readyAnchor = typeof readyMarkedAt === 'number' ? readyMarkedAt : currentNow;
+    const beatRemaining = Math.max(0, Math.round(minBeat - Math.max(0, currentNow - readyAnchor)));
+    const remaining = Math.max(beatRemaining, Math.round(targetHold - elapsed));
 
     if (remaining <= 0) {
       beginExit();
@@ -189,21 +233,83 @@ export function createBootSplashController(options = {}) {
     }
   };
 
+  function onIntroAnimationEnd(event) {
+    if (event && event.target && statusEl && event.target !== statusEl) return;
+    if (introAnimationDone) return;
+    introAnimationDone = true;
+    cleanupIntroTracking();
+    scheduleReadyExit();
+  }
+
+  const startIntroCompletionTracking = () => {
+    if (!trackIntroAnimation || introAnimationDone || leaving || dismissed) return;
+    statusEl.addEventListener('animationend', onIntroAnimationEnd);
+    introFallbackTimer = clearTimer(introFallbackTimer);
+    introFallbackTimer = unrefTimer(schedule(() => {
+      introFallbackTimer = null;
+      if (introAnimationDone || leaving || dismissed) return;
+      introAnimationDone = true;
+      cleanupIntroTracking();
+      scheduleReadyExit();
+    }, BOOT_INTRO_ANIMATION_MS + BOOT_INTRO_END_BUFFER_MS));
+  };
+
+  const syncProgressFillDelay = () => {
+    if (!splash?.style || typeof splash.style.setProperty !== 'function') return;
+    if (reducedMotion) {
+      splash.style.setProperty('--sm-boot-fill-delay', '0ms');
+      return;
+    }
+    const elapsed = visibleStarted && frameSynced ? Math.max(0, now() - visibleStartedAt) : 0;
+    const delayMs = Math.max(0, Math.round(BOOT_PROGRESS_FILL_START_MS - elapsed));
+    splash.style.setProperty('--sm-boot-fill-delay', `${delayMs}ms`);
+  };
+
+  const beginAnimationPlayback = (useAnchorFromNow) => {
+    splash.classList?.add?.('is-playing');
+    if (requestFrame && !reducedMotion) {
+      frameSynced = false;
+      clearFrames();
+      // 等待两帧 rAF，将计时锚定到浏览器真正开始绘制启动动画的那一帧，避免主线程初始化偷走播放时长
+      rafHandle1 = requestFrame(() => {
+        rafHandle1 = null;
+        if (leaving || dismissed) return;
+        rafHandle2 = requestFrame(() => {
+          rafHandle2 = null;
+          if (leaving || dismissed) return;
+          frameSynced = true;
+          visibleStartedAt = now();
+          if (readyMarked) syncProgressFillDelay();
+          startIntroCompletionTracking();
+          scheduleMaxWait(visibleStartedAt);
+          if (readyMarked) scheduleReadyExit();
+        });
+      });
+      return;
+    }
+    frameSynced = true;
+    if (useAnchorFromNow) visibleStartedAt = now();
+    if (readyMarked) syncProgressFillDelay();
+    startIntroCompletionTracking();
+    scheduleMaxWait(visibleStartedAt);
+    if (readyMarked) scheduleReadyExit();
+  };
+
   const markVisible = () => {
     if (visibleStarted || leaving || dismissed) return;
     visibleStarted = true;
     visibleTimer = clearTimer(visibleTimer);
     visibleStartedAt = now();
-    splash.classList?.add?.('is-playing');
-    scheduleMaxWait(visibleStartedAt);
-    if (readyMarked) scheduleReadyExit();
+    beginAnimationPlayback(true);
   };
 
   const markReady = (statusText = '准备就绪') => {
     if (readyMarked || leaving || dismissed) return;
     readyMarked = true;
+    readyMarkedAt = now();
     for (const gate of requiredGates) completedGates.add(gate);
     setStatus(statusText);
+    syncProgressFillDelay();
     splash.classList?.add?.('is-ready');
     scheduleReadyExit();
   };
@@ -244,8 +350,7 @@ export function createBootSplashController(options = {}) {
   };
 
   if (visibleStarted) {
-    splash.classList?.add?.('is-playing');
-    scheduleMaxWait(startedAt);
+    beginAnimationPlayback(false);
   } else {
     visibleTimer = unrefTimer(schedule(markVisible, visibleFallbackMs));
     scheduleMaxWait(startedAt, visibleFallbackMs);

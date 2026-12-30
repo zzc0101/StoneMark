@@ -2088,30 +2088,6 @@ export async function mountHome(root, _params = {}, ctx = {}) {
         ]),
     ]);
 
-    // 底部快捷项目入口条 + 本机服务就绪状态
-    const recentQuickProjects = sortRecentProjects(overview.projects).slice(0, 6);
-    const quickBar = h('section', { class: 'c-card c-home-quick-bar', dataset: { homeQuickSwitch: '' } }, [
-      h('div', { class: 'c-home-quick-projects' }, [
-        h('span', { class: 'c-home-quick-label', text: en ? 'Open Workbench:' : '快捷进入工作台：' }),
-        ...(recentQuickProjects.length
-          ? recentQuickProjects.map((project) => h('button', {
-            class: 'c-btn c-sm',
-            type: 'button',
-            dataset: { quickSwitchProject: project.workspaceId },
-            onclick: () => void openProjectAndGo(project.workspaceId, '/workbench'),
-          }, [
-            formatProjectDisplayName(project.name, locale),
-            project.review > 0
-              ? h('span', { class: 'c-muted', text: en ? ` (${project.review} to verify)` : ` (${project.review}待验)` })
-              : null,
-          ]))
-          : [
-            h('span', { class: 'c-muted', text: en ? 'No projects yet' : '暂无已登记项目' }),
-          ]),
-      ]),
-      renderServiceBadge(serviceStatus, locale),
-    ]);
-
     return h('div', { class: 'c-home-stack', dataset: { homePanel: 'dashboard' } }, [
       overviewError && hasProjects ? renderOverviewWarningBanner(locale) : null,
       heroBanner,
@@ -2120,7 +2096,6 @@ export async function mountHome(root, _params = {}, ctx = {}) {
       secondaryChartsGrid,
       midRow,
       reviewQueueCard,
-      quickBar,
     ]);
   };
 

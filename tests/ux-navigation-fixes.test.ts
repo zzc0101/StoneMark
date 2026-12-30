@@ -713,7 +713,6 @@ test('全站空态轻量化改造：彻底移除叠石大白卡，保留真实�
 
   const env = createEnv('#/projects');
   try {
-    let demoOpenCalls = 0;
     env.win.stonemarkViewBridge = {
       snapshot: () => ({ context: { kind: 'empty' }, workspaceId: null }),
       subscribe: () => () => {},
@@ -726,10 +725,6 @@ test('全站空态轻量化改造：彻底移除叠石大白卡，保留真实�
       listProjects: async () => [],
       listArchivedProjects: async () => [],
       getGlobalOverview: async () => ({ summary: { projectsTotal: 0 }, projects: [] }),
-      openDemoProject: async () => {
-        demoOpenCalls += 1;
-        return { workspaceId: 'ws-demo', name: '订单管理示例', context: { kind: 'workspace', workspaceId: 'ws-demo' } };
-      },
       listGlobalIssues: async () => ({ projects: [], items: [] }),
       listGlobalFlows: async () => ({ projects: [], flows: [], runs: [] }),
       listGlobalDeliveries: async () => ({ projects: [], items: [] }),
@@ -743,20 +738,17 @@ test('全站空态轻量化改造：彻底移除叠石大白卡，保留真实�
     const cleanups: Array<() => void> = [];
     const makeCtx = () => ({ isCurrent: () => true, search: new URLSearchParams(), signal: { aborted: false }, cleanup: (fn: () => void) => cleanups.push(fn) });
 
-    // 1. 「项目」页：顶栏保留「打开本地目录」+「体验示例项目」，0 项目列表区无外框极简空态
+    // 1. 「项目」页：顶栏保留「打开本地目录」，0 项目列表区无外框极简空态且不再保留「体验示例项目」
     const { mountProjectsList } = await import(pathToFileURL(path.resolve('src/desktop/views/projects-list.js')).href) as any;
     await mountProjectsList(root, {}, makeCtx());
     await tick(6);
     assert.equal(root.querySelector('.c-brand-mark-hero'), null, '项目页不应渲染叠石大白卡');
     assert.ok(root.querySelector('[data-projects-open-local]'), '项目页顶栏应保留「打开本地目录」主按钮');
-    const demoBtn = root.querySelector('[data-projects-launch-demo]');
-    assert.ok(demoBtn, '项目页顶栏应补充「体验示例项目」按钮');
+    assert.equal(root.querySelector('[data-projects-launch-demo]'), null, '项目页不应再保留「体验示例项目」按钮');
     assert.ok(root.querySelector('[data-quiet-empty="projects"]'), '项目页 0 项目区应展示极简安静空态');
     assert.match(root.textContent, /暂无已关联的项目/u);
-    assert.match(root.textContent, /点击右上角「打开本地目录」关联第一个 HTML 原型，或先「体验示例项目」。/u);
-    demoBtn!.click();
-    await tick(6);
-    assert.equal(demoOpenCalls, 1, '点击项目页顶栏「体验示例项目」应复用 openDemoProject');
+    assert.match(root.textContent, /点击右上角「打开本地目录」关联第一个 HTML 原型。/u);
+    assert.doesNotMatch(root.textContent, /体验示例项目/u);
 
     // 2. 「问题看板」页：0 项目保留页头、项目筛选、视图切换和真实四列看板骨架 + 列表模式表头与空态行
     const { mountBoard } = await import(pathToFileURL(path.resolve('src/desktop/views/board.js')).href) as any;

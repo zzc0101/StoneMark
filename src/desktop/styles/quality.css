@@ -5,7 +5,8 @@
 .c-ui[data-theme="dark"] ::-webkit-scrollbar-thumb { background:rgba(255,255,255,0.18); }
 .c-ui[data-theme="dark"] ::-webkit-scrollbar-thumb:hover { background:rgba(255,255,255,0.30); }
 .c-ui[data-theme="dark"] .c-sidebar { background:var(--surface); border-color:transparent; }
-.c-ui[data-theme="dark"] .c-sidebar-toggle:hover { background:var(--sidebar-fill); border-color:transparent; color:var(--ink); }
+.c-ui[data-theme="dark"] .c-sidebar-toggle { background:rgba(255,255,255,.06); border-color:var(--line); color:var(--ink-2); box-shadow:none; }
+.c-ui[data-theme="dark"] .c-sidebar-toggle:hover { background:rgba(255,255,255,.11); border-color:var(--line-2); color:var(--ink); }
 .c-ui[data-theme="dark"] .c-sidebar-search .c-sidebar-search-btn { background:var(--sidebar-fill); border-color:transparent; color:var(--muted); box-shadow:none; }
 .c-ui[data-theme="dark"] .c-sidebar-search .c-sidebar-search-btn:hover { background:var(--sidebar-fill-hover); border-color:var(--line); color:var(--ink); box-shadow:none; }
 .c-ui[data-theme="dark"] .c-cmdk-btn kbd { color:var(--ink-2); border-color:var(--line); background:rgba(255,255,255,0.08); }

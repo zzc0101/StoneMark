@@ -1,4 +1,6 @@
 const {contextBridge,ipcRenderer}=require('electron');
+let windowShownEmitted=false;
+ipcRenderer.on('d05:window-shown',()=>{windowShownEmitted=true});
 contextBridge.exposeInMainWorld('stonemarkDesktop',Object.freeze({
   platform:process.platform,
   context:()=>ipcRenderer.invoke('d01:context'),open:(revision,scenario)=>ipcRenderer.invoke('d01:open',revision,scenario),
@@ -8,7 +10,7 @@ contextBridge.exposeInMainWorld('stonemarkDesktop',Object.freeze({
   initializeProject:(token,input)=>ipcRenderer.invoke('d03:initialize',token,input),listProjects:()=>ipcRenderer.invoke('d03:list'),getProjectCovers:(ids)=>ipcRenderer.invoke('d03:project-covers',ids),openProjectDirectory:(workspaceId)=>ipcRenderer.invoke('d03:open-project-directory',workspaceId),
   projectIndex:(id)=>ipcRenderer.invoke('d03:index',id),openRegistered:(id)=>ipcRenderer.invoke('d03:open-id',id),registerPage:(id,input)=>ipcRenderer.invoke('d03:register',id,input),
   listProjectTrash:()=>ipcRenderer.invoke('d03:list-trash'),listArchivedProjects:()=>ipcRenderer.invoke('d03:list-archived'),archiveProject:(id)=>ipcRenderer.invoke('d03:archive',id),unarchiveProject:(id)=>ipcRenderer.invoke('d03:unarchive',id),deleteProject:(id)=>ipcRenderer.invoke('d03:delete',id),restoreProject:(id)=>ipcRenderer.invoke('d03:restore',id),purgeProject:(id)=>ipcRenderer.invoke('d03:purge',id),listProjectTemplates:()=>ipcRenderer.invoke('d03:templates'),saveProjectTemplate:(input)=>ipcRenderer.invoke('d03:template-save',input),initializeProjectTemplate:(input)=>ipcRenderer.invoke('d03:template-initialize',input),chooseDirectory:(title)=>ipcRenderer.invoke('d03:choose-directory',title),
-  relocate:(id)=>ipcRenderer.invoke('d03:relocate',id),demo:(revision,scenario)=>ipcRenderer.invoke('d03:demo',revision,scenario),openDemoProject:()=>ipcRenderer.invoke('d03:open-demo-project'),
+  relocate:(id)=>ipcRenderer.invoke('d03:relocate',id),demo:(revision,scenario)=>ipcRenderer.invoke('d03:demo',revision,scenario),
   projectPanel:(visible)=>ipcRenderer.invoke('d03:panel',visible),cancelProjectSelection:()=>ipcRenderer.invoke('d03:cancel-selection')
   ,revisionHistory:(id,offset=0)=>ipcRenderer.invoke('d04:history',id,offset),revisionInfo:(id,revision)=>ipcRenderer.invoke('d04:info',id,revision),revisionChanges:(id,revision,from,offset=0)=>ipcRenderer.invoke('d04:changes',id,revision,from,offset),refreshRevisions:(id)=>ipcRenderer.invoke('d04:refresh',id),openRevision:(id,revision,scenario,external,pageId)=>ipcRenderer.invoke('d04:open',id,revision,scenario,external,pageId),
   setCanvasBounds:(rect)=>ipcRenderer.invoke('d05:set-bounds',rect),previewState:()=>ipcRenderer.invoke('d05:preview-state'),navigatePreview:(direction)=>ipcRenderer.invoke('d05:navigate',direction),focusCanvas:()=>ipcRenderer.invoke('d05:focus-canvas'),openPage:(workspaceId,revisionId,scenarioId,pageId)=>ipcRenderer.invoke('d05:open-page',workspaceId,revisionId,scenarioId,pageId),
@@ -23,7 +25,7 @@ contextBridge.exposeInMainWorld('stonemarkDesktop',Object.freeze({
   onWorkbenchShortcut:(callback)=>{const listener=(_event,action)=>callback(action);ipcRenderer.on('d05:shortcut',listener);return()=>ipcRenderer.removeListener('d05:shortcut',listener)},
   showContextMenu:(items,anchor)=>ipcRenderer.invoke('d05:show-context-menu',items,anchor),
   onCanvasContextAction:(callback)=>{const listener=(_event,payload)=>callback(payload);ipcRenderer.on('d05:canvas-context-action',listener);return()=>ipcRenderer.removeListener('d05:canvas-context-action',listener)},
-  onWindowShown:(callback)=>{const listener=()=>callback();ipcRenderer.on('d05:window-shown',listener);return()=>ipcRenderer.removeListener('d05:window-shown',listener)},
+  onWindowShown:(callback)=>{if(windowShownEmitted){queueMicrotask(()=>callback());return()=>{}}const listener=()=>{windowShownEmitted=true;callback()};ipcRenderer.on('d05:window-shown',listener);return()=>ipcRenderer.removeListener('d05:window-shown',listener)},
   setProductSurface:(surface)=>ipcRenderer.invoke('d05:set-product-surface',surface),
   syncPresentOverlayState:(payload)=>ipcRenderer.invoke('d05:present-overlay-sync',payload),
   onPresentOverlayAction:(callback)=>{const listener=(_event,action)=>callback(action);ipcRenderer.on('d05:present-overlay-action',listener);return()=>ipcRenderer.removeListener('d05:present-overlay-action',listener)},

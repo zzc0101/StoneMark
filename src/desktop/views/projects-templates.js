@@ -11,7 +11,7 @@ export async function mountProjectsTemplates(root, params = {}, ctx = {}) {
     button([iconEl('arrow-left'), h('span', { text: '返回项目列表' })], { class: 'c-ghost', onClick: () => navigate('/projects') }),
     h('span', { class: 'c-grow' }),
     button([iconEl('settings'), h('span', { text: '项目管理' })], { class: 'c-ghost', onClick: () => navigate('/projects/manage') }),
-    button([iconEl('trash'), h('span', { text: '回收站' })], { class: 'c-ghost', onClick: () => navigate('/projects/trash') }),
+    button([iconEl('trash'), h('span', { text: '回收站' })], { class: 'c-ghost c-trash-entry-btn', onClick: () => navigate('/projects/trash') }),
   ]));
   page.append(head);
   const content = h('section', { class: 'c-content-block' }); page.append(content); root.replaceChildren(page);
