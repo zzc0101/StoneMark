@@ -70,7 +70,12 @@ import {
   type UpdateSnapshot,
 } from '../contracts/updater.js';
 import { checkUpdateInstallReadiness, type UpdateReadinessResult } from './update-guard.js';
-import { UpdateManager, type UpdaterFetchFn } from './updater.js';
+import {
+  UpdateManager,
+  createElectronNetRequestFetch,
+  type ElectronNetRequestFactory,
+  type UpdaterFetchFn,
+} from './updater.js';
 
 type OfflineWorkspaceContext = Omit<WorkspaceContext, 'storage'> & { storage?: WorkspaceContext['storage'] };
 type Preview = Awaited<ReturnType<typeof createPreviewSession>>;
@@ -438,11 +443,19 @@ function applyApplicationMenu(locale: AppLocale): void {
 let updateManagerInstance: UpdateManager | null = null;
 let startupUpdateCheckTimer: ReturnType<typeof setTimeout> | null = null;
 
-/** 优先通过 Electron net.fetch 发请求以自动继承系统代理，测试 stub 环境下安全回退到 globalThis.fetch。 */
+/** 优先通过 Electron net.request 发请求以继承系统代理并安全支持 manual 重定向，测试 stub 环境下安全回退。 */
 function resolveElectronNetFetch(): UpdaterFetchFn {
   try {
     const req = createRequire(import.meta.url);
-    const electronMod = req('electron') as { net?: { fetch?: UpdaterFetchFn } };
+    const electronMod = req('electron') as {
+      net?: {
+        request?: ElectronNetRequestFactory;
+        fetch?: UpdaterFetchFn;
+      };
+    };
+    if (electronMod?.net && typeof electronMod.net.request === 'function') {
+      return createElectronNetRequestFetch((options) => electronMod.net!.request!(options));
+    }
     if (electronMod?.net && typeof electronMod.net.fetch === 'function') {
       return (input, init) => electronMod.net!.fetch!(input, init);
     }

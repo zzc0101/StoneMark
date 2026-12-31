@@ -18,12 +18,16 @@ import {
   UpdateManager,
   assertSafeUpdateUrl,
   compareSemver,
+  createElectronNetRequestFetch,
   isNewerVersion,
   parseMacUpdateManifest,
   readReleaseCapabilities,
   resolveInstallMode,
   selectMacDmgArtifact,
+  type ElectronNetClientRequestLike,
+  type ElectronNetIncomingMessageLike,
   type ElectronUpdaterAdapter,
+  type UpdaterFetchFn,
 } from '../src/desktop/updater.js';
 
 function startMockServer(
@@ -429,4 +433,234 @@ test('原生菜单中英双平台包含「检查更新」入口，preload 暴露
   assert.equal(settingsSource.includes('c-update-prefs'), false, '设置页关于卡片不应再渲染自动检查与高级更新源配置区');
   assert.equal(settingsSource.includes('c-update-mode-pill'), false, '设置页关于卡片不应再渲染更新模式标签');
   assert.equal(settingsSource.includes('macOS DMG 引导更新'), false, '设置页关于卡片不应再显示 macOS DMG 引导更新标签');
+});
+
+test('Electron net.request 适配器正确处理 manual 重定向且不触发 Redirect was cancelled，并支持跨域资产下载', async () => {
+  const dmgBytes = Buffer.from('StoneMark 0.1.1 real redirect dmg payload '.repeat(128));
+  const validSha512 = createHash('sha512').update(dmgBytes).digest('base64');
+  const requestedUrls: string[] = [];
+
+  // 模拟 Electron ClientRequest 在 redirect: 'manual' 未调用 followRedirect() 时会发出 Redirect was cancelled 错误事件
+  const fakeNetRequestFetch: UpdaterFetchFn = createElectronNetRequestFetch((options) => {
+    requestedUrls.push(options.url);
+    const reqEmitter = new EventEmitter();
+    const request: ElectronNetClientRequestLike = {
+      setHeader() {},
+      on(event: string, listener: (...args: any[]) => void) {
+        reqEmitter.on(event, listener);
+        return request;
+      },
+      followRedirect() {},
+      abort() {
+        queueMicrotask(() => reqEmitter.emit('abort'));
+      },
+      end() {
+        queueMicrotask(() => {
+          // 1) GitHub latest 跳转至具体 tag 目录（同源）
+          if (options.url === 'https://github.com/zzc0101/StoneMark/releases/latest/download/latest-mac.yml') {
+            reqEmitter.emit(
+              'redirect',
+              302,
+              'GET',
+              'https://github.com/zzc0101/StoneMark/releases/download/v0.1.1/latest-mac.yml',
+              { location: ['https://github.com/zzc0101/StoneMark/releases/download/v0.1.1/latest-mac.yml'] },
+            );
+            // 复现 Electron 未同步 followRedirect 时随后抛出的错误
+            reqEmitter.emit('error', new Error('Redirect was cancelled'));
+            return;
+          }
+          // 2) GitHub tag 下载链接跳转至跨域对象存储签名地址
+          if (options.url === 'https://github.com/zzc0101/StoneMark/releases/download/v0.1.1/latest-mac.yml') {
+            reqEmitter.emit(
+              'redirect',
+              302,
+              'GET',
+              'https://release-assets.githubusercontent.com/github-production-release-asset/12345/uuid-manifest?sig=abc',
+              {},
+            );
+            reqEmitter.emit('error', new Error('Redirect was cancelled'));
+            return;
+          }
+          // 3) 跨域对象存储返回 latest-mac.yml 内容
+          if (options.url === 'https://release-assets.githubusercontent.com/github-production-release-asset/12345/uuid-manifest?sig=abc') {
+            const resEmitter = new EventEmitter();
+            const incoming: ElectronNetIncomingMessageLike = {
+              statusCode: 200,
+              headers: { 'content-type': 'text/yaml' },
+              on(event: string, listener: (...args: any[]) => void) {
+                resEmitter.on(event, listener);
+                return incoming;
+              },
+            };
+            reqEmitter.emit('response', incoming);
+            const yaml = [
+              'version: 0.1.1',
+              'releaseDate: "2026-12-31T06:38:14.526Z"',
+              'files:',
+              '  - url: StoneMark-0.1.1-arm64.dmg',
+              `    sha512: ${validSha512}`,
+              `    size: ${dmgBytes.byteLength}`,
+            ].join('\n');
+            queueMicrotask(() => {
+              resEmitter.emit('data', Buffer.from(yaml, 'utf8'));
+              resEmitter.emit('end');
+            });
+            return;
+          }
+          // 4) GitHub API 发布说明
+          if (options.url === 'https://api.github.com/repos/zzc0101/StoneMark/releases/tags/v0.1.1') {
+            const resEmitter = new EventEmitter();
+            const incoming: ElectronNetIncomingMessageLike = {
+              statusCode: 200,
+              headers: { 'content-type': 'application/json' },
+              on(event: string, listener: (...args: any[]) => void) {
+                resEmitter.on(event, listener);
+                return incoming;
+              },
+            };
+            reqEmitter.emit('response', incoming);
+            queueMicrotask(() => {
+              resEmitter.emit('data', Buffer.from(JSON.stringify({ body: 'v0.1.1 中文更新日志' }), 'utf8'));
+              resEmitter.emit('end');
+            });
+            return;
+          }
+          // 5) DMG 相对路径应基于同源 tag 地址拼接，而不是跨域 release-assets 域名
+          if (options.url === 'https://github.com/zzc0101/StoneMark/releases/download/v0.1.1/StoneMark-0.1.1-arm64.dmg') {
+            reqEmitter.emit(
+              'redirect',
+              302,
+              'GET',
+              'https://release-assets.githubusercontent.com/github-production-release-asset/12345/uuid-dmg?sig=def',
+              {},
+            );
+            reqEmitter.emit('error', new Error('Redirect was cancelled'));
+            return;
+          }
+          if (options.url === 'https://release-assets.githubusercontent.com/github-production-release-asset/12345/uuid-dmg?sig=def') {
+            const resEmitter = new EventEmitter();
+            const incoming: ElectronNetIncomingMessageLike = {
+              statusCode: 200,
+              headers: {
+                'content-type': 'application/octet-stream',
+                'content-length': String(dmgBytes.byteLength),
+              },
+              on(event: string, listener: (...args: any[]) => void) {
+                resEmitter.on(event, listener);
+                return incoming;
+              },
+            };
+            reqEmitter.emit('response', incoming);
+            queueMicrotask(() => {
+              resEmitter.emit('data', dmgBytes.subarray(0, 1024));
+              resEmitter.emit('data', dmgBytes.subarray(1024));
+              resEmitter.emit('end');
+            });
+            return;
+          }
+          reqEmitter.emit('error', new Error(`未预期的请求 URL: ${options.url}`));
+        });
+      },
+    };
+    return request;
+  });
+
+  const tempRoot = mkdtempSync(path.join(os.tmpdir(), 'stonemark-ota-redirect-'));
+  const appRoot = path.join(tempRoot, 'app');
+  const userDataDir = path.join(tempRoot, 'userData');
+  mkdirSync(appRoot, { recursive: true });
+  mkdirSync(userDataDir, { recursive: true });
+
+  try {
+    const manager = new UpdateManager({
+      currentVersion: '0.1.0',
+      platform: 'darwin',
+      arch: 'arm64',
+      appRoot,
+      userDataDir,
+      isPackaged: true,
+      readPreferences: async () => ({ ...DEFAULT_APP_UPDATE_PREFERENCES }),
+      savePreferences: async (patch) => appUpdatePreferencesSchema.parse({ ...DEFAULT_APP_UPDATE_PREFERENCES, ...patch }),
+      checkReadiness: async () => ({
+        ready: true,
+        blockers: [],
+        serviceRunning: false,
+        servicePid: null,
+        serviceStatus: null,
+      }),
+      prepareBeforeInstall: async () => undefined,
+      openDownloadedInstaller: async () => '',
+      openExternalUrl: async () => undefined,
+      quitApplication: () => undefined,
+      fetchFn: fakeNetRequestFetch,
+    });
+
+    const checked = await manager.checkForUpdates({ silent: false });
+    assert.equal(checked.status, 'available');
+    assert.equal(checked.available?.version, '0.1.1');
+    assert.equal(checked.available?.releaseNotes, 'v0.1.1 中文更新日志');
+
+    const downloaded = await manager.downloadUpdate();
+    assert.equal(downloaded.status, 'downloaded');
+    assert.ok(downloaded.downloadedPath && existsSync(downloaded.downloadedPath));
+    assert.ok(
+      requestedUrls.includes('https://github.com/zzc0101/StoneMark/releases/download/v0.1.1/StoneMark-0.1.1-arm64.dmg'),
+      'DMG 下载地址应基于同源 tag 地址拼接',
+    );
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('HTTPS 降级重定向到 HTTP 在 Electron net.request 适配器下仍被安全拦截', async () => {
+  const downgradeFetch: UpdaterFetchFn = createElectronNetRequestFetch((options) => {
+    const reqEmitter = new EventEmitter();
+    const request: ElectronNetClientRequestLike = {
+      setHeader() {},
+      on(event: string, listener: (...args: any[]) => void) {
+        reqEmitter.on(event, listener);
+        return request;
+      },
+      followRedirect() {},
+      abort() {},
+      end() {
+        queueMicrotask(() => {
+          reqEmitter.emit('redirect', 302, 'GET', 'http://insecure.example.com/latest-mac.yml', {});
+        });
+      },
+    };
+    return request;
+  });
+
+  const tempRoot = mkdtempSync(path.join(os.tmpdir(), 'stonemark-ota-downgrade-'));
+  try {
+    const manager = new UpdateManager({
+      currentVersion: '0.1.0',
+      platform: 'darwin',
+      arch: 'arm64',
+      appRoot: tempRoot,
+      userDataDir: tempRoot,
+      isPackaged: true,
+      readPreferences: async () => ({ ...DEFAULT_APP_UPDATE_PREFERENCES }),
+      savePreferences: async (patch) => appUpdatePreferencesSchema.parse({ ...DEFAULT_APP_UPDATE_PREFERENCES, ...patch }),
+      checkReadiness: async () => ({
+        ready: true,
+        blockers: [],
+        serviceRunning: false,
+        servicePid: null,
+        serviceStatus: null,
+      }),
+      prepareBeforeInstall: async () => undefined,
+      openDownloadedInstaller: async () => '',
+      openExternalUrl: async () => undefined,
+      quitApplication: () => undefined,
+      fetchFn: downgradeFetch,
+    });
+
+    const checked = await manager.checkForUpdates({ silent: false });
+    assert.equal(checked.status, 'error');
+    assert.match(checked.error || '', /降级重定向/);
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
 });

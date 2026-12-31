@@ -59,10 +59,265 @@ export type UpdaterFetchFn = (
   init?: {
     method?: string;
     headers?: Record<string, string>;
-    redirect?: 'manual' | 'follow';
+    redirect?: 'manual' | 'follow' | 'error';
     signal?: AbortSignal;
   },
 ) => Promise<UpdaterFetchResponse>;
+
+export interface ElectronNetIncomingMessageLike {
+  statusCode: number;
+  headers: Record<string, string | string[] | undefined>;
+  on(event: 'data', listener: (chunk: Buffer) => void): unknown;
+  on(event: 'end', listener: () => void): unknown;
+  on(event: 'error', listener: (error: Error) => void): unknown;
+  on(event: 'aborted', listener: () => void): unknown;
+}
+
+export interface ElectronNetClientRequestLike {
+  setHeader(name: string, value: string): void;
+  on(
+    event: 'redirect',
+    listener: (
+      statusCode: number,
+      method: string,
+      redirectUrl: string,
+      responseHeaders: Record<string, string | string[] | undefined>,
+    ) => void,
+  ): unknown;
+  on(event: 'response', listener: (response: ElectronNetIncomingMessageLike) => void): unknown;
+  on(event: 'error', listener: (error: Error) => void): unknown;
+  on(event: 'abort', listener: () => void): unknown;
+  followRedirect(): void;
+  abort(): void;
+  end(): void;
+}
+
+export type ElectronNetRequestFactory = (options: {
+  method?: string;
+  url: string;
+  redirect?: 'follow' | 'error' | 'manual';
+}) => ElectronNetClientRequestLike;
+
+function createHeadersAccessor(
+  rawHeaders: Record<string, string | string[] | undefined>,
+  overrideLocation?: string,
+): { get(name: string): string | null } {
+  const normalized = new Map<string, string>();
+  for (const [key, value] of Object.entries(rawHeaders ?? {})) {
+    if (typeof value === 'string') {
+      normalized.set(key.toLowerCase(), value);
+    } else if (Array.isArray(value) && value.length > 0) {
+      normalized.set(key.toLowerCase(), value.join(', '));
+    }
+  }
+  if (typeof overrideLocation === 'string' && overrideLocation.trim()) {
+    normalized.set('location', overrideLocation);
+  }
+  return {
+    get(name: string): string | null {
+      return normalized.get(name.toLowerCase()) ?? null;
+    },
+  };
+}
+
+function createSignalAbortError(reason: unknown): Error {
+  if (reason instanceof Error) {
+    if (reason.name === 'AbortError' || reason.message === 'UPDATE_DOWNLOAD_CANCELLED') {
+      return reason;
+    }
+    return Object.assign(new Error(reason.message), { name: 'AbortError' });
+  }
+  return Object.assign(new Error(typeof reason === 'string' && reason ? reason : '请求已取消'), {
+    name: 'AbortError',
+  });
+}
+
+/**
+ * 基于 Electron `net.request` 构造标准 `UpdaterFetchFn`：
+ * - 自动继承 Chromium 系统代理与证书配置；
+ * - 在 `redirect: 'manual'` 模式下把 3xx 跳转转换成标准响应对象返回给上层逐跳校验，
+ *   避免 `electron.net.fetch(..., { redirect: 'manual' })` 直接抛出 `Redirect was cancelled`。
+ */
+export function createElectronNetRequestFetch(
+  requestFactory: ElectronNetRequestFactory,
+): UpdaterFetchFn {
+  return (input, init) => new Promise<UpdaterFetchResponse>((resolve, reject) => {
+    const signal = init?.signal;
+    if (signal?.aborted) {
+      reject(createSignalAbortError(signal.reason));
+      return;
+    }
+
+    const redirectMode = init?.redirect ?? 'follow';
+    const request = requestFactory({
+      method: init?.method ?? 'GET',
+      url: input,
+      redirect: redirectMode,
+    });
+
+    if (init?.headers) {
+      for (const [name, value] of Object.entries(init.headers)) {
+        request.setHeader(name, value);
+      }
+    }
+
+    let settled = false;
+    let currentUrl = input;
+    let abortStream: ((err: Error) => void) | null = null;
+
+    const cleanupSignal = () => {
+      if (signal) {
+        signal.removeEventListener('abort', onAbort);
+      }
+    };
+
+    const onAbort = () => {
+      const abortErr = createSignalAbortError(signal?.reason);
+      cleanupSignal();
+      if (!settled) {
+        settled = true;
+        reject(abortErr);
+      } else if (abortStream) {
+        abortStream(abortErr);
+      }
+      try {
+        request.abort();
+      } catch {
+        // 请求可能已结束，安全忽略
+      }
+    };
+
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+
+    request.on('redirect', (statusCode, _method, redirectUrl, responseHeaders) => {
+      if (settled) return;
+      if (redirectMode === 'manual') {
+        settled = true;
+        cleanupSignal();
+        resolve({
+          ok: false,
+          status: statusCode,
+          url: currentUrl,
+          headers: createHeadersAccessor(responseHeaders, redirectUrl),
+          body: null,
+          text: async () => '',
+        });
+        return;
+      }
+      if (redirectMode === 'error') {
+        settled = true;
+        cleanupSignal();
+        reject(new Error('更新请求不允许重定向'));
+        try {
+          request.abort();
+        } catch {
+          // 忽略中止异常
+        }
+        return;
+      }
+      currentUrl = redirectUrl;
+      request.followRedirect();
+    });
+
+    request.on('response', (incoming) => {
+      if (settled) return;
+      settled = true;
+      const status = incoming.statusCode;
+      const headers = createHeadersAccessor(incoming.headers);
+
+      let streamClosed = false;
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          abortStream = (err: Error) => {
+            if (streamClosed) return;
+            streamClosed = true;
+            controller.error(err);
+          };
+
+          incoming.on('data', (chunk) => {
+            if (streamClosed) return;
+            controller.enqueue(new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength));
+          });
+          incoming.on('end', () => {
+            if (streamClosed) return;
+            streamClosed = true;
+            cleanupSignal();
+            controller.close();
+          });
+          incoming.on('error', (err) => {
+            if (streamClosed) return;
+            streamClosed = true;
+            cleanupSignal();
+            controller.error(err);
+          });
+          incoming.on('aborted', () => {
+            if (streamClosed) return;
+            streamClosed = true;
+            cleanupSignal();
+            controller.error(
+              signal?.aborted
+                ? createSignalAbortError(signal.reason)
+                : new Error('更新网络连接被中断'),
+            );
+          });
+        },
+        cancel() {
+          streamClosed = true;
+          cleanupSignal();
+          try {
+            request.abort();
+          } catch {
+            // 忽略中止异常
+          }
+        },
+      });
+
+      resolve({
+        ok: status >= 200 && status < 300,
+        status,
+        url: currentUrl,
+        headers,
+        body,
+        text: async () => {
+          const reader = body.getReader();
+          const chunks: Buffer[] = [];
+          try {
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              chunks.push(Buffer.from(value));
+            }
+          } finally {
+            reader.releaseLock();
+          }
+          return Buffer.concat(chunks).toString('utf8');
+        },
+      });
+    });
+
+    request.on('error', (error) => {
+      if (settled) return;
+      settled = true;
+      cleanupSignal();
+      reject(error);
+    });
+
+    request.on('abort', () => {
+      if (settled) return;
+      settled = true;
+      cleanupSignal();
+      reject(
+        signal?.aborted
+          ? createSignalAbortError(signal.reason)
+          : new Error('更新请求被中止'),
+      );
+    });
+
+    request.end();
+  });
+}
 
 export interface ReleaseCapabilities {
   macAutoUpdateCapable: boolean;
@@ -333,7 +588,8 @@ function formatError(error: unknown): string {
  * 跟随受控 HTTP 重定向：
  * - 最多 MAX_REDIRECTS 跳；
  * - 严禁从 HTTPS 降级跳转到 HTTP；
- * - 每次跳转均重新核验 URL 协议与凭据安全。
+ * - 每次跳转均重新核验 URL 协议与凭据安全；
+ * - 同时保留与初始地址同源的最后一跳地址 `sameOriginFinalUrl`，避免跨域跳转至对象存储签名 URL 后相对安装包路径拼错。
  */
 async function fetchWithSafeRedirects(
   fetchFn: UpdaterFetchFn,
@@ -343,8 +599,10 @@ async function fetchWithSafeRedirects(
     headers?: Record<string, string>;
     signal?: AbortSignal;
   },
-): Promise<{ response: UpdaterFetchResponse; finalUrl: URL }> {
-  let currentUrl = assertSafeUpdateUrl(initialUrl, options.allowLocalHttp);
+): Promise<{ response: UpdaterFetchResponse; finalUrl: URL; sameOriginFinalUrl: URL }> {
+  const initialParsed = assertSafeUpdateUrl(initialUrl, options.allowLocalHttp);
+  let currentUrl = initialParsed;
+  let sameOriginFinalUrl = initialParsed;
   for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
     const response = await fetchFn(currentUrl.href, {
       method: 'GET',
@@ -365,9 +623,12 @@ async function fetchWithSafeRedirects(
         throw new Error('安全拦截：拒绝从 HTTPS 更新源降级重定向到非 HTTPS 地址');
       }
       currentUrl = assertSafeUpdateUrl(nextUrl.href, options.allowLocalHttp);
+      if (currentUrl.origin === initialParsed.origin) {
+        sameOriginFinalUrl = currentUrl;
+      }
       continue;
     }
-    return { response, finalUrl: currentUrl };
+    return { response, finalUrl: currentUrl, sameOriginFinalUrl };
   }
   throw new Error('更新源重定向次数超过安全上限');
 }
@@ -949,7 +1210,7 @@ export class UpdateManager {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), MANIFEST_TIMEOUT_MS);
     let response: UpdaterFetchResponse;
-    let finalManifestUrl: URL;
+    let artifactBaseUrl: URL;
     try {
       const result = await fetchWithSafeRedirects(fetchFn, manifestUrl, {
         allowLocalHttp: feed.allowLocalHttp,
@@ -960,12 +1221,13 @@ export class UpdateManager {
         signal: controller.signal,
       });
       response = result.response;
-      finalManifestUrl = result.finalUrl;
+      artifactBaseUrl = result.sameOriginFinalUrl;
     } finally {
       clearTimeout(timer);
     }
 
     if (response.status === 404) {
+      this.log(`更新清单返回 404（${manifestUrl}），按无可用更新处理；若使用 GitHub 源请确认仓库公开且对应平台清单已发布`);
       return this.setState({
         status: 'not_available',
         available: null,
@@ -1012,7 +1274,7 @@ export class UpdateManager {
       throw new Error(`更新清单中未找到适用于 macOS ${this.arch} 的 DMG 安装包`);
     }
 
-    const downloadUrl = new URL(artifact.url, finalManifestUrl).href;
+    const downloadUrl = new URL(artifact.url, artifactBaseUrl).href;
     assertSafeUpdateUrl(downloadUrl, feed.allowLocalHttp);
     const fileName = sanitizeArtifactFileName(artifact.url, manifest.version);
 
@@ -1225,9 +1487,21 @@ export class UpdateManager {
       let lastEmitAt = 0;
 
       const writeChunk = (chunk: Uint8Array) => new Promise<void>((resolve, reject) => {
-        if (writer.write(chunk)) resolve();
-        else writer.once('drain', resolve);
-        writer.once('error', reject);
+        const onError = (err: Error) => {
+          writer.off('drain', onDrain);
+          reject(err);
+        };
+        const onDrain = () => {
+          writer.off('error', onError);
+          resolve();
+        };
+        writer.once('error', onError);
+        if (writer.write(chunk)) {
+          writer.off('error', onError);
+          resolve();
+        } else {
+          writer.once('drain', onDrain);
+        }
       });
 
       try {
