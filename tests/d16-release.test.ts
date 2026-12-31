@@ -261,7 +261,8 @@ test('builder缓存拒绝预存目录联接', async t => {
 });
 
 test('服务、MCP 与宿主握手共用实际 package 版本', () => {
-  assert.equal(applicationVersion(), '0.1.0');
+  const pkg = JSON.parse(readFileSync(path.resolve('package.json'), 'utf8')) as { version: string };
+  assert.equal(applicationVersion(), pkg.version);
 });
 
 test('升级守卫准确识别带中文空格路径的空闲 service，并排除维护进程', () => {

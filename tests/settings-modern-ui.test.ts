@@ -563,7 +563,7 @@ test('设置页现代风升级：4 个 Tab 渲染、外观预览卡、语言、�
     assert.match(generalCards[0]!.textContent, /外观与语言/u);
     assert.match(generalCards[1]!.textContent, /启动与默认偏好/u);
     assert.match(generalCards[2]!.textContent, /StoneMark/u);
-    assert.match(generalCards[2]!.textContent, /v0\.1\.0/u);
+    assert.match(generalCards[2]!.textContent, /v\d+\.\d+\.\d+/u);
 
     // 7. 切换语言时保留当前 Tab 并联动刷新面板
     const i18nMod = await import(pathToFileURL(path.resolve('src/desktop/ui/i18n.js')).href) as {

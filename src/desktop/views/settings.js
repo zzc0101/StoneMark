@@ -878,7 +878,7 @@ export async function mountSettings(root, params = {}, routeCtx = {}) {
       return `${(num / (1024 * 1024)).toFixed(1)} MB`;
     };
 
-    const versionPill = h('span', { class: 'c-settings-version-pill', dataset: { settingsVersionPill: '' }, text: 'v0.1.0' });
+    const versionPill = h('span', { class: 'c-settings-version-pill', dataset: { settingsVersionPill: '' }, text: 'v0.1.1' });
     const checkBtn = button(isEnLocale() ? 'Check for Updates' : '检查更新', {
       size: 'sm',
       dataset: { updateCheckBtn: '' },
@@ -1851,7 +1851,7 @@ export async function mountSettings(root, params = {}, routeCtx = {}) {
     });
 
     const serviceBadge = h('span', { class: 'c-diag-pill c-diag-pill-idle', dataset: { settingsServiceBadge: '' }, text: '检测中…' });
-    const serviceVersionEl = h('span', { class: 'c-mono', text: 'v0.1.0' });
+    const serviceVersionEl = h('span', { class: 'c-mono', text: 'v0.1.1' });
     const serviceLatencyEl = h('span', { class: 'c-mono', text: '—' });
     const servicePlatformEl = h('span', { text: formatPlatformLabel(window.stonemarkDesktop?.platform) || '本地桌面' });
 
@@ -2127,7 +2127,7 @@ export async function mountSettings(root, params = {}, routeCtx = {}) {
           const ready = Boolean(result?.ready);
           serviceBadge.textContent = ready ? '运行正常' : '未就绪';
           serviceBadge.className = `c-diag-pill ${ready ? 'c-diag-pill-ok' : 'c-diag-pill-err'}`;
-          serviceVersionEl.textContent = result?.version ? `v${String(result.version).replace(/^v/i, '')}` : 'v0.1.0';
+          serviceVersionEl.textContent = result?.version ? `v${String(result.version).replace(/^v/i, '')}` : 'v0.1.1';
           serviceLatencyEl.textContent = Number.isFinite(Number(result?.latencyMs)) ? `${Math.max(0, Math.round(Number(result.latencyMs)))} ms` : '正常';
           servicePlatformEl.textContent = formatPlatformLabel(result?.platform || window.stonemarkDesktop?.platform) || '本地桌面';
           if (!ready) warnings.push('本地后台服务当前未就绪，可尝试点击下方「重启本地后台服务」。');
