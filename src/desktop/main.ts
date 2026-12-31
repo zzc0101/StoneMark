@@ -10,7 +10,7 @@ import { createReadStream } from 'node:fs';
 import { randomUUID, createHash } from 'node:crypto';
 import { z } from 'zod';
 import { readFile, mkdir, writeFile, open as openFile, realpath, lstat, readdir, stat, appendFile, truncate, unlink, rmdir, rename } from 'node:fs/promises';
-import { requestWorkspaceContext, requestWorkspaceContract, saveWorkspaceEvidenceObject, getWorkspaceEvidenceObject, listReviewDrafts, getReviewDraft, saveReviewDraft, deleteReviewDrafts, listReviewIssues, getReviewIssue, archivePassedIssues, listFeedbackBatches, getFeedbackBatch, createFeedbackBatch, resumeFeedbackBatch, addFeedbackComment, resolveFeedbackRevision, decideFeedbackIssue, finishFeedbackAttempt, listRecordedFlows, getRecordedFlow, saveRecordedFlow, listReplayRuns, getReplayRun, saveReplayRun, listPublishedReviews, getPublishedBatch, getPublishedFlow, getReviewVerification, setRevisionBaseline, inspectProjectDirectory, openProjectDirectory, initializeProjectDirectory, listProjectWorkspaces, listProjectTrash, listArchivedProjectWorkspaces, archiveProjectWorkspace, unarchiveProjectWorkspace, deleteProjectWorkspace, restoreProjectWorkspace, purgeProjectWorkspace, saveProjectTemplate, listProjectTemplates, initializeProjectTemplate, requestProjectIndex, registerProjectPage, relocateProjectWorkspace, requestRevisionHistory, requestRevisionInfo, requestRevisionChanges, requestRevisionRefresh, openRevisionPreview, closeRevisionPreview, materializeRevisionForExport, getMaterializationStatus, ackMaterializationCleanup, exportWorkspacePackage, inspectWorkspacePackage, importWorkspacePackage, requestServiceStatus, getWorkspaceSettings as fetchWorkspaceSettings, saveWorkspaceSettings as persistWorkspaceSettings, getWorkspaceDiagnostics, getGlobalOverview, type WorkspaceContext } from '../workspace-service/client.js';
+import { requestWorkspaceContext, requestWorkspaceContract, saveWorkspaceEvidenceObject, getWorkspaceEvidenceObject, listReviewDrafts, getReviewDraft, saveReviewDraft, deleteReviewDrafts, listReviewIssues, getReviewIssue, archivePassedIssues, listFeedbackBatches, getFeedbackBatch, createFeedbackBatch, resumeFeedbackBatch, addFeedbackComment, resolveFeedbackRevision, decideFeedbackIssue, returnUnfinishedFeedbackIssue, finishFeedbackAttempt, listRecordedFlows, getRecordedFlow, saveRecordedFlow, listReplayRuns, getReplayRun, saveReplayRun, listPublishedReviews, getPublishedBatch, getPublishedFlow, getReviewVerification, setRevisionBaseline, inspectProjectDirectory, openProjectDirectory, initializeProjectDirectory, listProjectWorkspaces, listProjectTrash, listArchivedProjectWorkspaces, archiveProjectWorkspace, unarchiveProjectWorkspace, deleteProjectWorkspace, restoreProjectWorkspace, purgeProjectWorkspace, saveProjectTemplate, listProjectTemplates, initializeProjectTemplate, requestProjectIndex, registerProjectPage, relocateProjectWorkspace, requestRevisionHistory, requestRevisionInfo, requestRevisionChanges, requestRevisionRefresh, openRevisionPreview, closeRevisionPreview, materializeRevisionForExport, getMaterializationStatus, ackMaterializationCleanup, exportWorkspacePackage, inspectWorkspacePackage, importWorkspacePackage, requestServiceStatus, getWorkspaceSettings as fetchWorkspaceSettings, saveWorkspaceSettings as persistWorkspaceSettings, getWorkspaceDiagnostics, getGlobalOverview, type WorkspaceContext } from '../workspace-service/client.js';
 import { workspaceEndpoint } from '../workspace-service/transport.js';
 import { workspaceDataRoot } from '../workspace-service/management-key.js';
 import type { ProjectImportInput, ProjectIndex, ProjectRegisterInput, RegisteredWorkspace } from '../contracts/project-index.js';
@@ -49,7 +49,7 @@ import { AIHostRuntime, type AIHostRuntimeState, type HostExit, type HostApprova
 import { discoverHostCommand, launchAIHost } from './ai-host-adapters.js';
 import { canResumeFrom } from './ai-host-runtime.js';
 import { sendPreviewTestInput } from './preview-test-input.js';
-import { closeComparisonResources, comparisonScroll, comparisonTarget, comparisonWindowTitle, ComparisonOperationTracker, openCurrentComparisonResource, ReviewComparison } from './review-comparison.js';
+import { closeComparisonResources, comparisonAnchor, comparisonScroll, comparisonTarget, comparisonWindowTitle, ComparisonOperationTracker, openCurrentComparisonResource, ReviewComparison } from './review-comparison.js';
 import { analyzeDependencies, assertTransferDestinationAllowed, createPrototypeBundle, CompletedTransferCache, D14OperationTracker, runRestoreAfterClose, TransferRequestCache } from './prototype-export.js';
 import { prototypeExportInputSchema, type PrototypeDiagnostic, type PrototypeExportInput } from '../contracts/prototype-export.js';
 import type { FrozenRevision } from '../contracts/revisions.js';
@@ -3140,7 +3140,7 @@ function registerIpc(): void {
       const pending = { workspaceId: owner, comparisonId, reviewId: parsed.reviewId, batchId: parsed.batchId ?? null, revisionId: parsed.revisionId, preview, desktop: null as ReviewComparison | null };
       comparisonSession = pending;
       const desktop = await ReviewComparison.open({
-        preview, workspaceId: owner, comparisonId, width: target.width, height: target.height, scroll: comparisonScroll(context),
+        preview, workspaceId: owner, comparisonId, width: target.width, height: target.height, scroll: comparisonScroll(context), anchor: comparisonAnchor(context),
         title: comparisonWindowTitle(parsed.revisionId, target.evidenceRevisionId),
         isCurrent,
         onCreated: created => { pending.desktop = created; if (!isCurrent()) created.close(); },
@@ -3183,7 +3183,7 @@ function registerIpc(): void {
       const pending = { workspaceId: owner, comparisonId, reviewId: parsed.reviewId, batchId: parsed.batchId ?? null, revisionId: parsed.revisionId, preview, desktop: null as ReviewComparison | null };
       comparisonSession = pending;
       const desktop = await ReviewComparison.open({
-        preview, workspaceId: owner, comparisonId, width: target.width, height: target.height, scroll: comparisonScroll(context),
+        preview, workspaceId: owner, comparisonId, width: target.width, height: target.height, scroll: comparisonScroll(context), anchor: comparisonAnchor(context),
         title: comparisonWindowTitle(parsed.revisionId, target.evidenceRevisionId), isCurrent, show: false,
         onCreated: created => { pending.desktop = created; if (!isCurrent()) created.close(); },
         onClosed: () => { if (comparisonSession === pending) void closeReviewComparison(); },
@@ -3694,6 +3694,7 @@ function registerIpc(): void {
   ipcMain.handle('d08:comment', async (event,reviewId,text) => { senderIsShell(event); const comment=feedbackCommentSchema.parse(text); return inActiveWorkspace(id=>addFeedbackComment(id,requireFeedbackId(reviewId),comment)); });
   ipcMain.handle('d08:resolve', async (event,reviewId,revisionId,reason,expectedBatchId) => { senderIsShell(event); const rid=revisionId===null?null:requireFeedbackId(revisionId),batch=expectedBatchId===undefined?undefined:expectedBatchId===null?null:requireFeedbackId(expectedBatchId),note=feedbackReasonSchema.parse(reason); return inActiveWorkspace(id=>resolveFeedbackRevision(id,requireFeedbackId(reviewId),rid,note,batch)); });
   ipcMain.handle('d08:decide', async (event,reviewId,revisionId,decision,reason,expectedBatchId) => { senderIsShell(event); const rid=requireFeedbackId(revisionId),batch=expectedBatchId===undefined?undefined:expectedBatchId===null?null:requireFeedbackId(expectedBatchId),action=feedbackDecisionSchema.parse(decision),note=feedbackReasonSchema.parse(reason); return inActiveWorkspace(id=>decideFeedbackIssue(id,requireFeedbackId(reviewId),rid,action,note,batch)); });
+  ipcMain.handle('d08:return-unfinished', async (event,reviewId,reason,expectedBatchId) => { senderIsShell(event); const batch=expectedBatchId===undefined?undefined:expectedBatchId===null?null:requireFeedbackId(expectedBatchId),note=feedbackReasonSchema.parse(reason); return inActiveWorkspace(id=>returnUnfinishedFeedbackIssue(id,requireFeedbackId(reviewId),note,batch)); });
   ipcMain.handle('d08:finish', async (event,batchId,attemptId) => { senderIsShell(event); const bid=requireFeedbackId(batchId),aid=requireFeedbackId(attemptId); return inActiveWorkspace(id=>finishFeedbackAttempt(id,bid,aid)); });
   ipcMain.handle('d09:start', async (event, input) => { senderIsShell(event); return await startRecording(input); });
   ipcMain.handle('d09:pause', (event) => { senderIsShell(event); recordingRuntime.pause('user'); return recordingRuntime.state; });

@@ -194,22 +194,13 @@
 .c-ui .c-lista .c-table{min-width:820px}
 
 /* ============================================================
-   P2：问题详情局部无刷更新、评论淡入与草稿就地内联编辑
+   P2：问题详情局部无刷更新、记录淡入与草稿就地内联编辑
    ============================================================ */
 @keyframes c-comment-fade-in{
   from{opacity:0;transform:translateY(6px)}
   to{opacity:1;transform:translateY(0)}
 }
-.c-ui .c-issues .c-comment-list{display:flex;flex-direction:column;gap:4px;margin-bottom:10px}
-.c-ui .c-issues .c-comment-list>p.c-muted{margin:0;font-size:12px;line-height:1.5}
-.c-ui .c-issues textarea.c-input,.c-ui .c-issues .c-issue-comment-input{display:block;width:100%;height:auto;min-height:76px;padding:9px 12px;line-height:1.55;resize:vertical;box-sizing:border-box}
-.c-ui .c-issues .c-comment-count{
-  display:inline-flex;align-items:center;justify-content:center;
-  min-width:20px;height:18px;padding:0 6px;margin-left:6px;border-radius:999px;
-  border:1px solid var(--line);background:var(--paper-2);color:var(--muted);
-  font-family:var(--mono);font-size:11px;font-weight:600;font-variant-numeric:tabular-nums;
-  vertical-align:middle;line-height:1;
-}
+.c-ui .c-issues textarea.c-input{display:block;width:100%;height:auto;min-height:76px;padding:9px 12px;line-height:1.55;resize:vertical;box-sizing:border-box}
 .c-ui .c-issues .c-comment-enter{animation:c-comment-fade-in 220ms cubic-bezier(.22,1,.36,1) both}
 .c-ui .c-issues .c-comment-hint{
   font-family:var(--mono);font-size:11px;color:var(--faint);
@@ -242,8 +233,7 @@
   padding-top:8px;border-top:1px solid var(--line);
 }
 .c-ui .c-issues .c-issue-edit-field{display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--ink-2)}
-.c-ui .c-issues .c-issue-comment-actions{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:10px;padding:0}
-.c-ui .c-issues .c-issue-comment-actions .c-comment-hint{margin-top:0}
+.c-ui .c-issues .c-issue-blocked-report{border-color:var(--amber-border,rgba(217,119,6,.35));border-left:3px solid var(--clay)}
 .c-ui .c-issues .c-issue-lead-row{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:6px}
 .c-ui .c-issues .c-issue-status-slot{display:inline-flex;align-items:center;gap:6px;flex:none}
 .c-ui .c-issues .c-issue-detail-read{display:flex;flex-direction:column;gap:4px}

@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import vm from 'node:vm';
 import type { Project } from '../src/contracts/index.js';
 import type { ReviewVerificationContext } from '../src/contracts/review-verification.js';
-import { closeComparisonResources, comparisonTarget, comparisonWindowTitle, ComparisonOperationTracker, openCurrentComparisonResource, raceComparisonOperation, restoreComparisonScrollScript } from '../src/desktop/review-comparison.js';
+import { closeComparisonResources, comparisonAnchor, comparisonScroll, comparisonTarget, comparisonWindowTitle, ComparisonOperationTracker, openCurrentComparisonResource, raceComparisonOperation, restoreComparisonScrollScript } from '../src/desktop/review-comparison.js';
 
 const project = {
   scenarios: [{ id: 'scene-a', name: 'A', entryPageId: 'entry' }],
@@ -111,4 +112,221 @@ test('对比目标透传原证据滚动位置且生成窗口与内部容器滚�
   const compareSrc = readFileSync(new URL('../src/desktop/views/compare.js', import.meta.url), 'utf8');
   assert.match(compareSrc, /stage\.append\(header,\s*frame\)/u, '卷帘对比应将版本徽章置于画布外上方');
   assert.match(compareSrc, /applyExactAspectBox/u, '对比画布应按截图真实宽高比贴合以消除标注框偏移');
+});
+
+type FakeEl = {
+  tagName: string;
+  attrs: Record<string, string>;
+  style: { overflowY: string; overflowX: string };
+  clientWidth: number;
+  clientHeight: number;
+  scrollWidth: number;
+  scrollHeight: number;
+  scrollLeft: number;
+  scrollTop: number;
+  innerText: string;
+  textContent: string;
+  parentElement: FakeEl | null;
+  baseTop: number;
+  baseHeight: number;
+  baseWidth: number;
+  getAttribute: (name: string) => string | null;
+  getBoundingClientRect: () => { left: number; top: number; right: number; bottom: number; width: number; height: number };
+  scrollTo: (opts: { left?: number; top?: number } | number, y?: number) => void;
+};
+
+function makeFakeEl(spec: {
+  tagName: string;
+  attrs?: Record<string, string>;
+  overflowY?: string;
+  overflowX?: string;
+  clientWidth?: number;
+  clientHeight?: number;
+  scrollWidth?: number;
+  scrollHeight?: number;
+  innerText?: string;
+  parentElement?: FakeEl | null;
+  baseTop?: number;
+  baseHeight?: number;
+  baseWidth?: number;
+}): FakeEl {
+  const el: FakeEl = {
+    tagName: spec.tagName.toUpperCase(),
+    attrs: spec.attrs ?? {},
+    style: { overflowY: spec.overflowY ?? 'visible', overflowX: spec.overflowX ?? 'visible' },
+    clientWidth: spec.clientWidth ?? 1000,
+    clientHeight: spec.clientHeight ?? 720,
+    scrollWidth: spec.scrollWidth ?? spec.clientWidth ?? 1000,
+    scrollHeight: spec.scrollHeight ?? spec.clientHeight ?? 720,
+    scrollLeft: 0,
+    scrollTop: 0,
+    innerText: spec.innerText ?? '',
+    textContent: spec.innerText ?? '',
+    parentElement: spec.parentElement ?? null,
+    baseTop: spec.baseTop ?? 0,
+    baseHeight: spec.baseHeight ?? 60,
+    baseWidth: spec.baseWidth ?? 400,
+    getAttribute(name: string) { return Object.prototype.hasOwnProperty.call(this.attrs, name) ? this.attrs[name] : null; },
+    getBoundingClientRect() {
+      let offsetY = 0;
+      let cur = this.parentElement;
+      while (cur) {
+        offsetY += cur.scrollTop;
+        cur = cur.parentElement;
+      }
+      const top = this.baseTop - offsetY;
+      return { left: 40, top, right: 40 + this.baseWidth, bottom: top + this.baseHeight, width: this.baseWidth, height: this.baseHeight };
+    },
+    scrollTo(opts: { left?: number; top?: number } | number, y?: number) {
+      const nextX = typeof opts === 'number' ? opts : (opts.left ?? this.scrollLeft);
+      const nextY = typeof opts === 'number' ? (y ?? this.scrollTop) : (opts.top ?? this.scrollTop);
+      const maxX = Math.max(0, this.scrollWidth - this.clientWidth);
+      const maxY = Math.max(0, this.scrollHeight - this.clientHeight);
+      this.scrollLeft = Math.max(0, Math.min(maxX, nextX));
+      this.scrollTop = Math.max(0, Math.min(maxY, nextY));
+    },
+  };
+  return el;
+}
+
+function runScrollScriptInStub(script: string, opts: {
+  innerWidth?: number;
+  innerHeight?: number;
+  docScrollHeight?: number;
+  elements: FakeEl[];
+}) {
+  const innerWidth = opts.innerWidth ?? 1280;
+  const innerHeight = opts.innerHeight ?? 720;
+  const docMaxY = Math.max(0, (opts.docScrollHeight ?? innerHeight) - innerHeight);
+  const docScroller = {
+    scrollWidth: innerWidth,
+    scrollHeight: opts.docScrollHeight ?? innerHeight,
+  };
+  const body = makeFakeEl({ tagName: 'BODY', clientWidth: innerWidth, clientHeight: innerHeight });
+  const win = {
+    innerWidth,
+    innerHeight,
+    scrollX: 0,
+    scrollY: 0,
+    scrollTo(a: { left?: number; top?: number } | number, b?: number) {
+      const nextY = typeof a === 'number' ? (b ?? this.scrollY) : (a.top ?? this.scrollY);
+      const nextX = typeof a === 'number' ? a : (a.left ?? this.scrollX);
+      this.scrollX = Math.max(0, nextX);
+      this.scrollY = Math.max(0, Math.min(docMaxY, nextY));
+    },
+  };
+  const documentStub = {
+    body,
+    documentElement: docScroller,
+    scrollingElement: docScroller,
+    querySelectorAll(selector: string) {
+      if (selector === '[data-stonemark-id]') {
+        return opts.elements.filter(el => el.getAttribute('data-stonemark-id') !== null);
+      }
+      if (selector === '*') return opts.elements;
+      const parts = selector.split(',').map(s => s.trim().toLowerCase());
+      return opts.elements.filter(el => parts.some(p => {
+        if (p === '[role="main"]') return el.getAttribute('role') === 'main';
+        return el.tagName.toLowerCase() === p;
+      }));
+    },
+  };
+  const sandbox = {
+    window: win,
+    document: documentStub,
+    getComputedStyle: (el: FakeEl) => el.style,
+  };
+  const res = vm.runInNewContext(script, sandbox) as { mode: string; x: number; y: number };
+  return { res, win };
+}
+
+test('comparisonAnchor 从原定位提取锚点并准确还原相对视口纵坐标', () => {
+  const ctx = context({
+    sourceDraft: {
+      evidence: {
+        revisionId: 'R26',
+        pageId: 'page-a',
+        path: 'modules/home.html',
+        scenarioId: 'scene-a',
+        viewport: { width: 1280, height: 720, scale: 1 },
+        scroll: { x: 0, y: 600 },
+        target: { kind: 'element', tag: 'section', name: '人工审批决策栏', scope: 'main', rect: { x: 380, y: 1020, width: 700, height: 220 } },
+      },
+    },
+  });
+  assert.deepEqual(comparisonScroll(ctx), { x: 0, y: 600 });
+  assert.deepEqual(comparisonAnchor(ctx), {
+    tag: 'section',
+    name: '人工审批决策栏',
+    scope: 'main',
+    desiredViewportY: 420,
+    desiredViewportX: 380,
+  });
+});
+
+test('外层窗口存在 4px 微小溢出时，恢复脚本不被误判阻断，精准滚动到真正可滚的内层主容器', () => {
+  const outerShell = makeFakeEl({
+    tagName: 'DIV',
+    overflowY: 'auto',
+    clientWidth: 1280,
+    clientHeight: 720,
+    scrollHeight: 724,
+  });
+  const mainContent = makeFakeEl({
+    tagName: 'MAIN',
+    overflowY: 'auto',
+    clientWidth: 1020,
+    clientHeight: 680,
+    scrollHeight: 2200,
+    parentElement: outerShell,
+  });
+  const script = restoreComparisonScrollScript({ x: 0, y: 640 });
+  const { res, win } = runScrollScriptInStub(script, {
+    docScrollHeight: 724,
+    elements: [outerShell, mainContent],
+  });
+  assert.equal(res.mode, 'container');
+  assert.equal(res.y, 640);
+  assert.equal(mainContent.scrollTop, 640);
+  assert.equal(outerShell.scrollTop, 0);
+  assert.equal(win.scrollY, 0);
+});
+
+test('历史问题未记录 scroll (0, 0) 时，通过 anchor 锚点找到目标元素并滚动内层主容器对齐原视口位置', () => {
+  const mainContent = makeFakeEl({
+    tagName: 'MAIN',
+    overflowY: 'auto',
+    clientWidth: 1040,
+    clientHeight: 720,
+    scrollHeight: 2400,
+  });
+  const decisionCard = makeFakeEl({
+    tagName: 'SECTION',
+    innerText: '人工审批决策栏 主审人：周航 审批意见（将同步写入审计流水）',
+    parentElement: mainContent,
+    baseTop: 1120,
+    baseHeight: 220,
+  });
+  const script = restoreComparisonScrollScript(
+    { x: 0, y: 0 },
+    { tag: 'section', name: '人工审批决策栏', scope: 'main', desiredViewportY: 420 },
+  );
+  const { res } = runScrollScriptInStub(script, {
+    docScrollHeight: 720,
+    elements: [mainContent, decisionCard],
+  });
+  assert.equal(res.mode, 'anchor-container');
+  assert.equal(mainContent.scrollTop, 700);
+  assert.equal(decisionCard.getBoundingClientRect().top, 420);
+});
+
+test('普通长网页由 window 主滚动时，正常滚动 window 到目标位置', () => {
+  const script = restoreComparisonScrollScript({ x: 0, y: 850 });
+  const { res, win } = runScrollScriptInStub(script, {
+    docScrollHeight: 2600,
+    elements: [],
+  });
+  assert.equal(res.mode, 'window');
+  assert.equal(res.y, 850);
+  assert.equal(win.scrollY, 850);
 });

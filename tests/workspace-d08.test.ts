@@ -127,3 +127,48 @@ test('D08 archivePassedIssues 仅移出已通过记录、保留留痕与详情�
     clean(d);
   }
 });
+
+test('D08 blocked 问题支持补充评论透传给下一次续领，也支持安全退回待提交重新编辑',()=>{
+  const d=dir();
+  let db:WorkspaceDatabase|undefined;
+  try{
+    db=new WorkspaceDatabase(d,'ws-d08');
+    setup(db);
+    const one=save(db,'clarify-1'),two=save(db,'clarify-2');
+    const batch=db.createFeedbackBatch({
+      requestId:'req-clarify',
+      host:'antigravity',
+      items:[{reviewId:'clarify-1',version:one.version},{reviewId:'clarify-2',version:two.version}],
+    });
+    const attempt=db.claimBatch(batch.batchId,'claim-clarify-1');
+    publish(db,2,'f'.repeat(64),'8'.repeat(64));
+    const req=fixed('clarify-1',attempt,[{path:'订单 模块/detail.html',state:'present',sha256:'f'.repeat(64)}],'sub-clarify-1');
+    req.items.push({reviewId:'clarify-2',result:'blocked',note:'描述仅写了调整一下，请补充具体要求',reason:'缺少明确修改要求'});
+    db.submitFeedbackFix({...req,finishAttempt:false});
+
+    // 活跃 attempt 期间禁止退回未完成项，防止与 AI 并发冲突
+    assert.throws(()=>db!.returnUnfinishedFeedbackIssue('clarify-2','活动期间退回',batch.batchId),{code:'ATTEMPT_ACTIVE'});
+    db.finishAttempt(batch.batchId,attempt.attemptId);
+
+    // readyForReview 禁止走未完成退回接口，必须走正常验收
+    assert.throws(()=>db!.returnUnfinishedFeedbackIssue('clarify-1','跳过验收',batch.batchId),{code:'INVALID_REVIEW_STATE'});
+
+    // 1) 补充说明后，getPublishedReview 历史可查到最新 comment，且再次 claimBatch 仅领取 clarify-2
+    db.addFeedbackComment('clarify-2','请去掉主审人标签，仅保留发布确认按钮');
+    const published=db.getPublishedReview(batch.batchId,'clarify-2');
+    assert.ok(published?.history.some(e=>e.kind==='comment'&&e.message.includes('去掉主审人标签')));
+    const attempt2=db.claimBatch(batch.batchId,'claim-clarify-2');
+    assert.deepEqual(attempt2.itemIds,['clarify-2']);
+    db.finishAttempt(batch.batchId,attempt2.attemptId);
+
+    // 2) 若人工决定退回待提交（重编/删除），continuable 可安全转为 returned 并允许更新草稿
+    const returned=db.returnUnfinishedFeedbackIssue('clarify-2','回到工作台重新描述需求',batch.batchId);
+    assert.equal(returned.status,'returned');
+    const currentDraft=db.getReviewDraft('clarify-2')!;
+    const edited=db.saveReviewDraft({...draft('clarify-2'),evidence:currentDraft.evidence,fields:{...currentDraft.fields,expected:'改为单人确认卡片'}},currentDraft.version);
+    assert.equal(edited.fields.expected,'改为单人确认卡片');
+  }finally{
+    db?.close();
+    clean(d);
+  }
+});

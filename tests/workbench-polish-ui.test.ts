@@ -715,3 +715,101 @@ test('工作台多页面切换器：上下页箭头顺序切页、动态最近�
     env.restore();
   }
 });
+
+test('工作台「本次问题」支持全选/取消全选按钮联动中英文，且删除按钮不因 focus-within 常显', async () => {
+  const wbCss = readFileSync(path.resolve('src/desktop/styles/workbench.css'), 'utf8');
+  assert.match(wbCss, /\.c-ui \.c-row-delete-btn\{[^}]*opacity:0;pointer-events:none;/u, '删除按钮隐藏时应禁止点击穿透');
+  assert.doesNotMatch(wbCss, /\.c-issue-row:focus-within \.c-row-delete-btn/u, '勾选复选框残留焦点不应导致删除按钮常显');
+  assert.doesNotMatch(wbCss, /\.c-annotate-issue:focus-within \.c-row-delete-btn/u, '标注队列行内焦点残留不应导致删除按钮常显');
+  assert.match(
+    wbCss,
+    /\.c-ui \.c-issue-row:hover \.c-row-delete-btn,\.c-ui \.c-annotate-issue:hover \.c-row-delete-btn,\.c-ui \.c-row-delete-btn:focus-visible\{opacity:1;pointer-events:auto\}/u,
+    '删除按钮应仅在悬浮该行或键盘聚焦按钮本身时显示',
+  );
+
+  const env = installEnv();
+  try {
+    const i18nMod = await import(pathToFileURL(path.resolve('src/desktop/ui/i18n.js')).href) as any;
+    i18nMod.setLocale('zh-CN', { persist: false, syncIpc: false });
+
+    const { mountWorkbench } = await import(pathToFileURL(path.resolve('src/desktop/views/workbench.js')).href) as any;
+    const snap = {
+      workspaceId: 'ws-select-all',
+      context: { kind: 'workspace', workspaceId: 'ws-select-all', projectName: '智能体工作台' },
+      preview: { workspaceId: 'ws-select-all', revisionId: 'rev-1', pageId: 'p1', pagePath: 'index.html', pageName: '审核工作台' },
+      index: {
+        updatedAt: '2026-12-30T06:00:00Z',
+        pages: [{ pageId: 'p1', name: '审核工作台', path: 'index.html', status: 'present' }],
+      },
+      history: { revisions: [{ revisionId: 'rev-1' }], events: [] },
+    };
+
+    (globalThis as any).window.stonemarkViewBridge = {
+      snapshot: () => snap,
+      subscribe: () => () => {},
+      bindCanvas: async () => {},
+      unbindCanvas: async () => {},
+    };
+    (globalThis as any).window.stonemarkDesktop = {
+      ...((globalThis as any).window.stonemarkDesktop || {}),
+      listFeedbackIssues: async () => ({
+        items: [
+          { reviewId: 'r-1', status: 'draft', draft: { version: 1, fields: { expected: '问题一' }, evidence: { path: 'index.html' } } },
+          { reviewId: 'r-2', status: 'draft', draft: { version: 1, fields: { expected: '问题二' }, evidence: { path: 'index.html' } } },
+          { reviewId: 'r-3', status: 'returned', draft: { version: 2, fields: { expected: '退回问题三' }, evidence: { path: 'index.html' } } },
+        ],
+        nextOffset: null,
+      }),
+      previewViewport: async () => ({ mode: 'responsive', width: 1200, height: 800, displayScale: 1, isCustomZoom: false }),
+      onPreviewViewport: () => () => {},
+      onPreviewViewportError: () => () => {},
+      onProductPreviewSignal: () => () => {},
+      onCanvasContextAction: () => () => {},
+    };
+
+    const root = new MiniEl('section');
+    env.ui.append(root);
+    const cleanups: Array<() => void> = [];
+    mountWorkbench(root, {}, { isCurrent: () => true, search: new URLSearchParams(), cleanup: (fn: () => void) => cleanups.push(fn) });
+    await tick(8);
+
+    const selectAllBtn = root.querySelector('[data-wb-select-all]')!;
+    assert.ok(selectAllBtn, '存在待提交问题时应渲染全选按钮');
+    assert.equal(selectAllBtn.textContent, '全选');
+    assert.equal(selectAllBtn.getAttribute('aria-pressed'), 'false');
+
+    // 1. 点击全选：全部 3 条勾选、提示更新、按钮变为「取消全选」
+    selectAllBtn.click();
+    const boxes = root.querySelectorAll('.c-issue-row-check input');
+    assert.equal(boxes.length, 3);
+    assert.equal(boxes.every((b) => b.checked), true);
+    assert.equal(selectAllBtn.textContent, '取消全选');
+    assert.equal(selectAllBtn.getAttribute('aria-pressed'), 'true');
+    assert.equal(root.querySelector('.c-wb-selection-note')!.textContent, '已选择 3 条问题');
+    assert.match(root.querySelector('.c-wb-ai-button')!.textContent, /（3）/u);
+
+    // 2. 取消单个勾选：按钮自动回到「全选」
+    boxes[0]!.checked = false;
+    boxes[0]!.dispatchEvent({ type: 'change' });
+    assert.equal(selectAllBtn.textContent, '全选');
+    assert.equal(selectAllBtn.getAttribute('aria-pressed'), 'false');
+    assert.equal(root.querySelector('.c-wb-selection-note')!.textContent, '已选择 2 条问题');
+
+    // 3. 再点全选 -> 英文模式同步显示 Deselect All，再点击取消全选 -> Select All
+    selectAllBtn.click();
+    assert.equal(boxes.every((b) => b.checked), true);
+    i18nMod.setLocale('en-US', { persist: false, syncIpc: false });
+    await tick(8);
+    const selectAllBtnEn = root.querySelector('[data-wb-select-all]')!;
+    assert.equal(selectAllBtnEn.textContent, 'Deselect All');
+    selectAllBtnEn.click();
+    assert.equal(root.querySelectorAll('.c-issue-row-check input').every((b) => !b.checked), true);
+    assert.equal(selectAllBtnEn.textContent, 'Select All');
+    assert.equal(root.querySelector('.c-wb-selection-note')!.textContent, 'No issues selected');
+
+    i18nMod.setLocale('zh-CN', { persist: false, syncIpc: false });
+    for (const fn of cleanups) fn();
+  } finally {
+    env.restore();
+  }
+});

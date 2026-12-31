@@ -801,17 +801,9 @@ test('P2 问题详情页支持局部无刷追加评论（Ctrl+Enter）与草稿�
     assert.equal(getIssueCalls, 1, '内联保存草稿不得递归重挂整个问题详情页');
     assert.match(env.root.querySelector('h1')!.textContent, /按钮间距调整为 12px/u);
 
-    // 2. Ctrl+Enter 快捷发送评论并局部无刷追加
-    const commentBox = env.root.querySelector('textarea[placeholder*="讨论"], textarea[aria-label*="评论"], .c-comments textarea')
-      || env.root.querySelectorAll('textarea').at(-1)!;
-    assert.ok(commentBox, '应存在评论输入框');
-    commentBox.value = '请同时检查移动端断点';
-    commentBox.dispatchEvent({ type: 'keydown', key: 'Enter', ctrlKey: true, metaKey: false });
-    await tick(8);
-
-    assert.deepEqual(addedComments, ['请同时检查移动端断点']);
-    assert.equal(getIssueCalls, 1, '发送评论后不得递归重挂整个页面');
-    assert.match(env.root.querySelector('.c-comment-list')!.textContent, /请同时检查移动端断点/u);
+    // 2. 详情页不再渲染评论与补充说明卡片
+    assert.equal(env.root.querySelector('[data-issue-comment-input]'), null, '详情页不应再渲染评论输入框');
+    assert.equal(env.root.querySelector('.c-comment-list'), null, '详情页不应再渲染评论列表');
 
     for (const fn of cleanups) fn();
   } finally {

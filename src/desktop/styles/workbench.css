@@ -187,6 +187,7 @@
 .c-ui .c-product-workbench .c-wb-left{flex:1.25;min-width:0;min-height:0;border-right:0;border-bottom:1px solid var(--line);padding:14px 16px;overflow:auto;overscroll-behavior:contain;display:flex;flex-direction:column;gap:10px}
 .c-ui .c-wb-left .c-head{flex-wrap:wrap;row-gap:3px}
 .c-ui .c-wb-left .c-head .c-t{white-space:nowrap}
+.c-ui .c-wb-left .c-head .c-wb-select-all-btn{margin-left:auto;height:22px;min-height:22px;padding:0 7px;font-size:11px;font-weight:500;color:var(--accent-ink)}
 .c-ui .c-product-workbench .c-wb-right{flex:0.75;min-width:0;min-height:0;padding:14px 16px;overflow:auto;overscroll-behavior:contain;display:flex;flex-direction:column;gap:8px;background:var(--paper-2)}
 .c-ui .c-qhead{display:flex;gap:10px;align-items:center;margin-bottom:4px}
 .c-ui .c-muted{color:var(--muted);font-size:12px}
@@ -378,10 +379,10 @@
 .c-ui .c-annotate-issue:hover{background:var(--hover-row)}
 .c-ui .c-annotate-issue-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .c-ui .c-btn.c-ghost.c-row-delete-btn,
-.c-ui .c-row-delete-btn{width:22px;height:22px;min-height:22px;padding:0;flex:none;border-radius:6px;border:1px solid var(--line);background:var(--card);box-shadow:none;color:var(--muted);font-size:14px;opacity:0;transition:opacity 120ms ease,color 120ms ease,background 120ms ease,border-color 120ms ease}
+.c-ui .c-row-delete-btn{width:22px;height:22px;min-height:22px;padding:0;flex:none;border-radius:6px;border:1px solid var(--line);background:var(--card);box-shadow:none;color:var(--muted);font-size:14px;opacity:0;pointer-events:none;transition:opacity 120ms ease,color 120ms ease,background 120ms ease,border-color 120ms ease}
 .c-ui[data-theme="dark"] .c-btn.c-ghost.c-row-delete-btn,
 .c-ui[data-theme="dark"] .c-row-delete-btn{background:rgba(255,255,255,.06);border-color:var(--line);color:var(--muted)}
-.c-ui .c-issue-row:hover .c-row-delete-btn,.c-ui .c-issue-row:focus-within .c-row-delete-btn,.c-ui .c-annotate-issue:hover .c-row-delete-btn,.c-ui .c-annotate-issue:focus-within .c-row-delete-btn,.c-ui .c-row-delete-btn:focus-visible{opacity:1}
+.c-ui .c-issue-row:hover .c-row-delete-btn,.c-ui .c-annotate-issue:hover .c-row-delete-btn,.c-ui .c-row-delete-btn:focus-visible{opacity:1;pointer-events:auto}
 .c-ui .c-btn.c-ghost.c-row-delete-btn:hover:not(:disabled),
 .c-ui .c-row-delete-btn:hover:not(:disabled){color:var(--high);background:var(--home-high-soft);border-color:rgba(220,38,38,.36)}
 .c-ui[data-theme="dark"] .c-btn.c-ghost.c-row-delete-btn:hover:not(:disabled),

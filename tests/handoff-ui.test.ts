@@ -355,7 +355,19 @@ function installHandoffDomEnv() {
     clear: () => { storageMap.clear(); },
   };
   const locationObj = { hash: '#/handoff', pathname: '/shell.html', search: '' };
-  const historyObj = { state: {}, length: 1, pushState() {}, replaceState() {}, back() {} };
+  const updateLocationFromUrl = (url?: unknown) => {
+    if (typeof url === 'string') {
+      const hashIdx = url.indexOf('#');
+      if (hashIdx >= 0) locationObj.hash = url.slice(hashIdx);
+    }
+  };
+  const historyObj = {
+    state: {},
+    length: 1,
+    pushState(_state?: unknown, _title?: unknown, url?: unknown) { updateLocationFromUrl(url); },
+    replaceState(_state?: unknown, _title?: unknown, url?: unknown) { updateLocationFromUrl(url); },
+    back() {},
+  };
 
   const doc: any = {
     documentElement: html,
@@ -775,6 +787,188 @@ test('交接页支持全局按项目维度与 AI 工具维度筛选，并自动�
     assert.equal(env.root.querySelectorAll('[data-batch-item]').length, 1);
     assert.ok(env.root.querySelector('[data-batch-item="b-alpha-agy"]'));
     assert.equal(activeWorkspaceId, 'ws-alpha');
+  } finally {
+    for (const fn of cleanups) fn();
+    env.restore();
+  }
+});
+
+test('交接页对 blocked/continuable 问题提供原地补充说明、保存并续接 AI 与退回待提交完整闭环', async () => {
+  const env = installHandoffDomEnv();
+  const cleanups: Array<() => void> = [];
+  const comments: Array<{ reviewId: string; text: string }> = [];
+  const startedRuns: Array<Record<string, unknown>> = [];
+  const returnedCalls: Array<{ reviewId: string; reason: string; batchId?: string }> = [];
+  let blockedStatus = 'continuable';
+
+  try {
+    env.win.stonemarkDesktop = {
+      listFeedbackBatches: async () => ({
+        items: [{ batchId: 'b-clarify', host: 'antigravity', count: 3, remaining: 2, readyForReviewCount: 1, createdAt: '2026-12-30T06:34:00.000Z' }],
+        nextOffset: null,
+      }),
+      getFeedbackBatch: async () => ({
+        batchId: 'b-clarify',
+        host: 'antigravity',
+        createdAt: '2026-12-30T06:34:00.000Z',
+        items: [
+          { reviewId: 'r-ok', status: 'readyForReview', reviewRevisionId: 'R27', title: '去掉冗余筛选框', report: { result: 'fixed', note: '已移除筛选框' } },
+          {
+            reviewId: 'r-blocked',
+            status: blockedStatus,
+            targetRevisionId: 'R26',
+            title: '这个地方调整一下',
+            report: { result: 'blocked', reason: '未说明具体意图', note: '请补充具体修改要求后再处理。' },
+          },
+          {
+            reviewId: 'r-reloc',
+            status: 'needsRelocation',
+            targetRevisionId: 'R26',
+            title: '按钮文案对齐',
+            report: { result: 'needsRelocation', reason: 'missing', note: '原目标元素缺失' },
+          },
+        ],
+      }),
+      handoffBatch: async () => ({ instruction: '请处理批次 b-clarify' }),
+      getAIHostConfiguration: async () => ({
+        configuration: { host: 'antigravity', command: 'agy', args: [], provider: null, model: null },
+        discovery: { available: true },
+      }),
+      listAIHostRuns: async () => ({
+        items: [{
+          runId: 'run-prev-99',
+          batchId: 'b-clarify',
+          host: 'antigravity',
+          status: 'succeeded',
+          sessionId: 'sess-agy-99',
+          finishedAt: '2026-12-30T06:43:00.000Z',
+        }],
+        nextOffset: null,
+      }),
+      commentFeedbackIssue: async (reviewId: string, text: string) => {
+        comments.push({ reviewId, text });
+        return { item: { reviewId }, history: [] };
+      },
+      startAIHostRun: async (input: Record<string, unknown>) => {
+        startedRuns.push(input);
+        return { run: { runId: 'run-resumed-100', status: 'starting' } };
+      },
+      returnUnfinishedIssue: async (reviewId: string, reason: string, batchId?: string) => {
+        returnedCalls.push({ reviewId, reason, batchId });
+        blockedStatus = 'returned';
+        return { reviewId, status: 'returned' };
+      },
+      onAIHostState: () => () => {},
+    };
+
+    const { mountHandoff } = await import(pathToFileURL(path.resolve('src/desktop/views/handoff.js')).href);
+    await mountHandoff(env.root, { batchId: 'b-clarify' }, {
+      isCurrent: () => true,
+      cleanup: (fn: () => void) => cleanups.push(fn),
+    });
+    await waitTicks(10);
+
+    // 1. 进度条细分显示「待验收 1 · 需补充 1 · 需重定位 1」
+    const progressLabel = env.root.querySelector('.c-handoff-progress-label')!.textContent;
+    assert.match(progressLabel, /待验收 1/u);
+    assert.match(progressLabel, /需补充 1/u);
+    assert.match(progressLabel, /需重定位 1/u);
+
+    // 2. blocked 行不再显示笼统的「待处理」，而是「需补充说明」并提供「补充说明」与「查看详情」按钮；needsRelocation 提供「去重新定位」
+    const blockedRow = env.root.querySelector('[data-handoff-item="r-blocked"]')!;
+    assert.match(blockedRow.querySelector('.c-handoff-row-status')!.textContent, /需补充说明/u);
+    const clarifyBtn = blockedRow.querySelector('[data-clarify-issue="r-blocked"]')!;
+    assert.ok(clarifyBtn, '阻塞项应渲染「补充说明」主操作按钮');
+    assert.ok(blockedRow.querySelector('[data-detail-issue="r-blocked"]'), '阻塞项应提供「查看详情」按钮');
+    assert.ok(env.root.querySelector('[data-relocate-issue="r-reloc"]'), '待重定位项应提供「去重新定位」按钮');
+
+    // 3. 点击「补充说明」原地展开回复框，填写后点击「保存并续接 AI」-> 写评论并自动续接上次会话
+    clarifyBtn.click();
+    await waitTicks(4);
+    const input = blockedRow.querySelector('[data-clarify-input="r-blocked"]')!;
+    assert.ok(input, '点击补充说明应原地展开回复输入框');
+    input.value = '去掉主审人标签，仅保留发布确认按钮';
+    input.dispatchEvent({ type: 'input' });
+    blockedRow.querySelector('[data-clarify-save-resume="r-blocked"]')!.click();
+    await waitTicks(10);
+
+    assert.deepEqual(comments, [{ reviewId: 'r-blocked', text: '去掉主审人标签，仅保留发布确认按钮' }]);
+    assert.equal(startedRuns.length, 1);
+    assert.equal(startedRuns[0]?.batchId, 'b-clarify');
+    assert.equal(startedRuns[0]?.previousRunId, 'run-prev-99', '保存并续接应优先复用最近可续接会话');
+    assert.match(blockedRow.querySelector('.c-handoff-row-status')!.textContent, /已补充 · 待续接/u);
+
+    // 4. 再次展开点击「退回待提交（重编/删除）」-> 调用 returnUnfinishedIssue 并切换为「已退回待提交」
+    blockedRow.querySelector('[data-clarify-issue="r-blocked"]')!.click();
+    await waitTicks(4);
+    blockedRow.querySelector('[data-return-unfinished="r-blocked"]')!.click();
+    await waitTicks(10);
+
+    assert.equal(returnedCalls.length, 1);
+    assert.equal(returnedCalls[0]?.reviewId, 'r-blocked');
+    assert.equal(returnedCalls[0]?.batchId, 'b-clarify');
+    assert.match(blockedRow.querySelector('.c-handoff-row-status')!.textContent, /已退回待提交/u);
+  } finally {
+    for (const fn of cleanups) fn();
+    env.restore();
+  }
+});
+
+test('问题详情页在各状态下均不渲染评论与补充说明卡片，但保留 blocked 反馈高亮与退回待提交操作', async () => {
+  const env = installHandoffDomEnv();
+  const cleanups: Array<() => void> = [];
+
+  try {
+    env.win.stonemarkDesktop = {
+      getReviewVerification: async () => ({
+        workspaceId: 'ws-1',
+        reviewId: 'r-blocked-detail',
+        batchId: 'b-clarify-88',
+        targetRevisionId: 'R26',
+        reviewRevisionId: null,
+        item: {
+          reviewId: 'r-blocked-detail',
+          status: 'continuable',
+          batchId: 'b-clarify-88',
+          targetRevisionId: 'R26',
+          report: { result: 'blocked', reason: '描述不清', note: '请补充具体修改要求后再处理。' },
+          draft: {
+            reviewId: 'r-blocked-detail',
+            version: 1,
+            fields: { expected: '这个地方调整一下', actual: '', reproduction: '', severity: 'normal' },
+            evidence: { evidenceId: 'ev-1', revisionId: 'R26', path: 'proposal.html', viewport: { width: 1440, height: 900 } },
+            attachments: [],
+          },
+        },
+        sourceDraft: {
+          reviewId: 'r-blocked-detail',
+          version: 1,
+          fields: { expected: '这个地方调整一下', actual: '', reproduction: '', severity: 'normal' },
+          evidence: { evidenceId: 'ev-1', revisionId: 'R26', path: 'proposal.html', viewport: { width: 1440, height: 900 } },
+          attachments: [],
+        },
+        history: [
+          { sequence: 1, at: '2026-12-30T06:40:00.000Z', kind: 'report-blocked', message: '请补充具体修改要求后再处理。' },
+        ],
+      }),
+      getFeedbackEvidence: async () => null,
+      returnUnfinishedIssue: async () => ({ reviewId: 'r-blocked-detail', status: 'returned' }),
+    };
+
+    const { mountIssue } = await import(pathToFileURL(path.resolve('src/desktop/views/issue.js')).href);
+    await mountIssue(env.root, { id: 'r-blocked-detail' }, {
+      isCurrent: () => true,
+      search: new URLSearchParams(),
+      signal: { aborted: false },
+      cleanup: (fn: () => void) => cleanups.push(fn),
+    });
+    await waitTicks(8);
+
+    assert.equal(env.root.querySelector('[data-issue-comment-input]'), null, '问题详情页不应再渲染评论输入框');
+    assert.equal(env.root.querySelector('[data-issue-comment-submit]'), null, '问题详情页不应再渲染发布评论按钮');
+    assert.doesNotMatch(env.root.textContent, /评论与补充说明/u, '问题详情页不应再包含评论与补充说明卡片');
+    assert.match(env.root.textContent, /AI 反馈（需补充说明）/u, '应保留 blocked 态的 AI 反馈高亮卡片');
+    assert.ok(env.root.querySelector('[data-issue-return-unfinished="r-blocked-detail"]'), '应保留退回待提交操作按钮');
   } finally {
     for (const fn of cleanups) fn();
     env.restore();

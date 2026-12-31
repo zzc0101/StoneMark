@@ -54,21 +54,34 @@ export const reviewCandidateScript = `(() => {
   }
   let effScrollX = Math.max(0, Math.round(scrollX || 0));
   let effScrollY = Math.max(0, Math.round(scrollY || 0));
-  if (effScrollX === 0 && effScrollY === 0) {
-    let bestArea = 0;
-    for (const el of document.querySelectorAll('main, [role="main"], section, div')) {
-      if (el.scrollTop <= 0 && el.scrollLeft <= 0) continue;
-      const st = getComputedStyle(el);
-      const canY = (st.overflowY === 'auto' || st.overflowY === 'scroll' || st.overflowY === 'overlay') && el.scrollHeight > el.clientHeight + 2;
-      const canX = (st.overflowX === 'auto' || st.overflowX === 'scroll' || st.overflowX === 'overlay') && el.scrollWidth > el.clientWidth + 2;
-      if (!canY && !canX) continue;
-      const area = el.clientWidth * el.clientHeight;
-      if (area > bestArea) {
-        bestArea = area;
-        effScrollX = Math.max(0, Math.round(el.scrollLeft));
-        effScrollY = Math.max(0, Math.round(el.scrollTop));
-      }
+  const winDist = effScrollX + effScrollY;
+  let bestInnerDist = 0;
+  let bestInnerArea = 0;
+  let bestInnerX = 0;
+  let bestInnerY = 0;
+  const scrollNodes = [document.body, ...document.querySelectorAll('main, [role="main"], article, section, div, aside')];
+  for (const el of scrollNodes) {
+    if (!el || el === document.documentElement) continue;
+    const stTop = Math.max(0, Math.round(el.scrollTop || 0));
+    const stLeft = Math.max(0, Math.round(el.scrollLeft || 0));
+    if (stTop <= 0 && stLeft <= 0) continue;
+    const st = getComputedStyle(el);
+    const canY = (st.overflowY === 'auto' || st.overflowY === 'scroll' || st.overflowY === 'overlay') && el.scrollHeight > el.clientHeight + 2;
+    const canX = (st.overflowX === 'auto' || st.overflowX === 'scroll' || st.overflowX === 'overlay') && el.scrollWidth > el.clientWidth + 2;
+    if (!canY && !canX) continue;
+    const area = el.clientWidth * el.clientHeight;
+    if (area <= 0) continue;
+    const dist = stTop + stLeft;
+    if (area > bestInnerArea || (area === bestInnerArea && dist > bestInnerDist)) {
+      bestInnerArea = area;
+      bestInnerDist = dist;
+      bestInnerX = stLeft;
+      bestInnerY = stTop;
     }
+  }
+  if (bestInnerDist > 0 && (winDist === 0 || bestInnerDist > winDist + 16)) {
+    effScrollX = bestInnerX;
+    effScrollY = bestInnerY;
   }
   return {width:innerWidth,height:innerHeight,scale:devicePixelRatio,scrollX:effScrollX,scrollY:effScrollY,candidates:out};
 })()`;

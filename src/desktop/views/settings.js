@@ -994,10 +994,10 @@ export async function mountSettings(root, _params = {}, routeCtx = {}) {
       channelFieldLabel.textContent = en ? 'Channel' : '更新通道';
       customFeedLabel.textContent = en ? 'Custom HTTPS Feed URL' : '自定义镜像源地址（仅支持 HTTPS）';
       saveSourceBtn.textContent = en ? 'Save Source Settings' : '保存更新源配置';
-      if (sourceSelect.options[0]) sourceSelect.options[0].textContent = en ? 'GitHub Releases (Default)' : 'GitHub Releases（默认）';
-      if (sourceSelect.options[1]) sourceSelect.options[1].textContent = en ? 'Custom HTTPS Mirror' : '自定义 HTTPS 镜像源';
-      if (channelSelect.options[0]) channelSelect.options[0].textContent = en ? 'Stable' : '正式版（Stable）';
-      if (channelSelect.options[1]) channelSelect.options[1].textContent = en ? 'Beta' : '测试版（Beta）';
+      if (sourceSelect.options?.[0]) sourceSelect.options[0].textContent = en ? 'GitHub Releases (Default)' : 'GitHub Releases（默认）';
+      if (sourceSelect.options?.[1]) sourceSelect.options[1].textContent = en ? 'Custom HTTPS Mirror' : '自定义 HTTPS 镜像源';
+      if (channelSelect.options?.[0]) channelSelect.options[0].textContent = en ? 'Stable' : '正式版（Stable）';
+      if (channelSelect.options?.[1]) channelSelect.options[1].textContent = en ? 'Beta' : '测试版（Beta）';
 
       if (snap) {
         autoCheckCheckbox.checked = snap.autoCheckOnStartup !== false;

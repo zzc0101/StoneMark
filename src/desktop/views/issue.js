@@ -333,9 +333,13 @@ export async function mountIssue(root, params, ctx) {
     main.append(detail);
 
     // 2. 修改说明卡
-    const report = h('section', { class: 'c-card c-pad' });
+    const isBlockedClarification = currentStatus === 'continuable' && issue?.report?.result === 'blocked';
+    const report = h('section', { class: `c-card c-pad${isBlockedClarification ? ' c-issue-blocked-report' : ''}` });
     const reportNoteEl = h('p', { text: issue?.report?.note || '暂无处理说明。' });
-    report.append(h('h2', { text: '修改说明' }), reportNoteEl);
+    report.append(
+      h('h2', { text: isBlockedClarification ? 'AI 反馈（需补充说明）' : '修改说明' }),
+      reportNoteEl,
+    );
     main.append(report);
 
     // 右侧处理过程卡（提前构建引用，便于局部无刷追加历史记录）
@@ -361,102 +365,6 @@ export async function mountIssue(root, params, ctx) {
         h('span', { text }),
       ]));
     };
-
-    // 3. 评论与补充说明卡（局部无刷追加 + Cmd/Ctrl+Enter 快捷发送）
-    const commentCard = h('section', { class: 'c-card c-pad' });
-    const initialComments = (context.history || []).filter((entry) => entry.kind === 'comment');
-    let commentCount = initialComments.length;
-    const commentCountEl = h('span', {
-      class: 'c-comment-count',
-      dataset: { issueCommentCount: '' },
-      text: `${commentCount} 条`,
-    });
-    const commentListEl = h('div', { class: 'c-comment-list', dataset: { issueCommentList: '' } });
-    let commentEmptyEl = null;
-
-    if (initialComments.length) {
-      for (const entry of initialComments) {
-        commentListEl.append(h('div', { class: 'c-rstep' }, [
-          h('span', { class: 'c-muted', text: safeDate(entry.at) }),
-          h('span', { text: entry.message || '补充说明' }),
-        ]));
-      }
-    } else {
-      commentEmptyEl = h('p', { class: 'c-muted', text: '暂无评论，可补充复验上下文或说明。' });
-      commentListEl.append(commentEmptyEl);
-    }
-
-    const shortcutLabel = isMacPlatform() ? '⌘ + Enter 发送' : 'Ctrl + Enter 发送';
-    const commentInput = h('textarea', {
-      class: 'c-input c-issue-comment-input',
-      rows: 3,
-      placeholder: '添加评论或补充说明…',
-      'aria-label': '添加评论',
-      dataset: { issueCommentInput: '' },
-    });
-
-    const submitComment = async () => {
-      const text = commentInput.value.trim();
-      if (!text) {
-        commentInput.focus();
-        return;
-      }
-      if (commentSubmit.disabled) return;
-      commentSubmit.disabled = true;
-      try {
-        await window.stonemarkDesktop.commentFeedbackIssue(reviewId, text);
-        if (!ctx.isCurrent()) return;
-        if (commentEmptyEl) {
-          commentEmptyEl.remove();
-          commentEmptyEl = null;
-        }
-        commentListEl.append(h('div', { class: 'c-rstep c-comment-enter', dataset: { issueCommentItem: '' } }, [
-          h('span', { class: 'c-muted', text: safeDate(new Date().toISOString()) }),
-          h('span', { text }),
-        ]));
-        commentCount += 1;
-        commentCountEl.textContent = `${commentCount} 条`;
-        appendHistoryRow('comment', text);
-        commentInput.value = '';
-        commentSubmit.disabled = false;
-        clearError();
-        toast('评论已发布');
-      } catch (err) {
-        commentSubmit.disabled = false;
-        const msg = String(err?.message || err || '');
-        const isUnpublishedDraft = currentStatus === 'draft' || /REVIEW_ISSUE_NOT_FOUND|not found/i.test(msg);
-        const friendly = isUnpublishedDraft
-          ? '草稿提交至 AI 交接批次后即可保存评论。'
-          : '评论保存失败，请重试。';
-        showError(friendly);
-        toast(friendly, { tone: 'error' });
-      }
-    };
-
-    commentInput.addEventListener('keydown', (event) => {
-      if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
-        event.preventDefault();
-        void submitComment();
-      }
-    });
-
-    const commentSubmit = h('button', {
-      class: 'c-btn c-sm',
-      type: 'button',
-      dataset: { issueCommentSubmit: '' },
-      onclick: () => void submitComment(),
-    }, [iconEl('plus'), h('span', { text: '发布评论' })]);
-
-    commentCard.append(
-      h('div', { class: 'c-section-title' }, [h('h2', { text: '评论与补充说明' }), commentCountEl]),
-      commentListEl,
-      commentInput,
-      h('div', { class: 'c-actions c-issue-comment-actions' }, [
-        h('span', { class: 'c-comment-hint', text: shortcutLabel }),
-        commentSubmit,
-      ]),
-    );
-    main.append(commentCard);
 
     // 底部操作栏（提前定义便于关联修订后局部追加对比按钮）
     const actions = h('div', { class: 'c-actions' });
@@ -627,6 +535,35 @@ export async function mountIssue(root, params, ctx) {
           }
         },
       }, [iconEl('locate'), h('span', { text: '重新定位' })]));
+    }
+
+    if (
+      ['continuable', 'needsRelocation', 'waitingRevision'].includes(currentStatus)
+      && typeof window.stonemarkDesktop?.returnUnfinishedIssue === 'function'
+    ) {
+      const returnUnfinishedBtn = h('button', {
+        class: 'c-btn c-ghost',
+        type: 'button',
+        dataset: { issueReturnUnfinished: reviewId },
+        onclick: async () => {
+          returnUnfinishedBtn.disabled = true;
+          try {
+            await window.stonemarkDesktop.returnUnfinishedIssue(
+              reviewId,
+              '人工将未完成问题退回待提交池，以便重新编辑或取消。',
+              expectedBatchId,
+            );
+            if (!ctx.isCurrent()) return;
+            window.dispatchEvent(new Event('stonemark:issues-updated'));
+            toast('已退回待提交，可在工作台或详情页重新编辑草稿。');
+            await mountIssue(host, params, ctx);
+          } catch {
+            returnUnfinishedBtn.disabled = false;
+            showError('退回待提交失败，请确认当前批次无运行中任务后重试。');
+          }
+        },
+      }, [iconEl('refresh'), h('span', { text: '退回待提交' })]);
+      actions.append(returnUnfinishedBtn);
     }
 
     if (currentStatus === 'draft') {

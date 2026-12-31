@@ -67,8 +67,8 @@ function batchState(batch, batchRuns = []) {
   if (batch?.attempt?.status === 'active') return batch.attempt?.approval ? 'waiting-approval' : 'running';
   if (items.some((item) => ['processing', 'running', 'inProgress'].includes(item.status))) return 'running';
   if (items.some((item) => ['readyForReview', 'review', 'waitingApproval'].includes(item.status))) return 'review';
-  if (batch?.completedAt || (items.length && items.every((item) => ['passed', 'done'].includes(item.status)))) return 'done';
-  if (batch?.interrupted || items.some((item) => ['blocked', 'interrupted', 'continuable'].includes(item.status))) return 'interrupted';
+  if (batch?.completedAt || (items.length && items.every((item) => ['passed', 'done', 'returned'].includes(item.status)))) return 'done';
+  if (batch?.interrupted || items.some((item) => ['blocked', 'interrupted', 'continuable', 'needsRelocation', 'waitingRevision'].includes(item.status))) return 'interrupted';
   // 左侧批次列表摘要（listFeedbackBatches 不包含 items / attempt 对象）
   if (!items.length && typeof batch?.count === 'number') {
     if (batch.attemptId) return 'running';
@@ -95,17 +95,45 @@ function isReadyForReviewItem(item) {
   return READY_FOR_REVIEW_STATUSES.has(rawItemStatus(item));
 }
 
+function isBlockedClarificationItem(item) {
+  const raw = rawItemStatus(item);
+  return raw === 'blocked' || (raw === 'continuable' && item?.report?.result === 'blocked');
+}
+
+function isClarifiableItem(item) {
+  const raw = rawItemStatus(item);
+  return isBlockedClarificationItem(item) || raw === 'continuable';
+}
+
+function isNeedsRelocationItem(item) {
+  return rawItemStatus(item) === 'needsRelocation';
+}
+
+function isWaitingRevisionItem(item) {
+  return rawItemStatus(item) === 'waitingRevision';
+}
+
 function computeProgress(items, summary, state) {
   const total = items.length || Number(summary?.count) || 0;
   let passedCount = 0;
   let reviewCount = 0;
   let processingCount = 0;
+  let blockedCount = 0;
+  let relocationCount = 0;
+  let waitingRevCount = 0;
+  let continuableCount = 0;
+  let returnedCount = 0;
   if (items.length) {
     for (const item of items) {
       const raw = rawItemStatus(item);
       if (PASSED_STATUSES.has(raw)) passedCount += 1;
       else if (READY_FOR_REVIEW_STATUSES.has(raw)) reviewCount += 1;
       else if (PROCESSING_STATUSES.has(raw)) processingCount += 1;
+      else if (isBlockedClarificationItem(item)) blockedCount += 1;
+      else if (raw === 'needsRelocation') relocationCount += 1;
+      else if (raw === 'waitingRevision') waitingRevCount += 1;
+      else if (raw === 'continuable') continuableCount += 1;
+      else if (raw === 'returned') returnedCount += 1;
     }
   } else if (total > 0) {
     reviewCount = Math.max(0, Number(summary?.readyForReviewCount) || 0);
@@ -125,12 +153,17 @@ function computeProgress(items, summary, state) {
       if (reviewCount > 0) parts.push(`待验收 ${reviewCount}`);
       if (passedCount > 0) parts.push(`已通过 ${passedCount}`);
       if (processingCount > 0) parts.push(`处理中 ${processingCount}`);
+      if (blockedCount > 0) parts.push(`需补充 ${blockedCount}`);
+      if (relocationCount > 0) parts.push(`需重定位 ${relocationCount}`);
+      if (waitingRevCount > 0) parts.push(`待关联修订 ${waitingRevCount}`);
+      if (continuableCount > 0) parts.push(`待继续 ${continuableCount}`);
+      if (returnedCount > 0) parts.push(`已退回 ${returnedCount}`);
       label = parts.length
         ? `已回报 ${deliveredCount} / ${total} 条 · ${parts.join(' · ')}`
         : `已回报 ${deliveredCount} / ${total} 条`;
     }
   }
-  return { total, passedCount, reviewCount, processingCount, deliveredCount, percent, label };
+  return { total, passedCount, reviewCount, processingCount, blockedCount, relocationCount, waitingRevCount, continuableCount, returnedCount, deliveredCount, percent, label };
 }
 
 function makeTimelineEventNode(event) {
@@ -185,6 +218,10 @@ export async function mountHandoff(root, params = {}, ctx = {}) {
   let refreshSerial = 0;
   let pollTimer = null;
   let viewState = null;
+  const expandedClarifyIds = new Set();
+  const clarifyDrafts = new Map();
+  const clarifiedNotes = new Map();
+  const clarifyingSubmitting = new Set();
   const setMessage = (text, error = false) => { message.textContent = text; message.className = `c-handoff-message${error ? ' c-error' : ''}`; };
   const message = h('p', { class: 'c-handoff-message', role: 'status' });
   let workspaceId = currentWorkspace();
@@ -361,6 +398,7 @@ export async function mountHandoff(root, params = {}, ctx = {}) {
     const serial = ++refreshSerial;
     const batchChanged = selected?.batchId !== batchId;
     selected = batches.find((item) => item.batchId === batchId) || { batchId };
+    if (batchChanged) { expandedClarifyIds.clear(); }
     if (!silent || batchChanged) { batchInstruction = ''; hostDiscovery = null; }
     if (selected?.workspaceId) {
       try {
@@ -375,6 +413,33 @@ export async function mountHandoff(root, params = {}, ctx = {}) {
       const nextDetails = await window.stonemarkDesktop.getFeedbackBatch(batchId);
       if (serial !== refreshSerial || !ctx.isCurrent?.()) return;
       details = nextDetails;
+      // 同步在问题详情页发布过的最新人工补充评论，确保两个页面状态双向一致
+      if (typeof window.stonemarkDesktop?.getFeedbackIssue === 'function' && Array.isArray(nextDetails?.items)) {
+        const clarifiableItems = nextDetails.items.filter((item) => isClarifiableItem(item) && (item.reviewId || item.id));
+        if (clarifiableItems.length > 0) {
+          await Promise.all(clarifiableItems.map(async (item) => {
+            const issueId = item.reviewId || item.id;
+            try {
+              const detail = await window.stonemarkDesktop.getFeedbackIssue(issueId);
+              const history = Array.isArray(detail?.history) ? detail.history : [];
+              let lastBlockedSeq = -1;
+              for (const ev of history) {
+                if (['blocked', 'report-blocked', 'attempt-finished'].includes(ev?.kind) && typeof ev.sequence === 'number') {
+                  lastBlockedSeq = Math.max(lastBlockedSeq, ev.sequence);
+                }
+              }
+              const latestComment = [...history].reverse().find((ev) => (
+                ev?.kind === 'comment'
+                && typeof ev.message === 'string'
+                && ev.message.trim()
+                && (lastBlockedSeq < 0 || typeof ev.sequence !== 'number' || ev.sequence > lastBlockedSeq)
+              ));
+              if (latestComment) clarifiedNotes.set(issueId, latestComment.message.trim());
+            } catch { /* 单条探测失败不阻塞批次加载 */ }
+          }));
+          if (serial !== refreshSerial || !ctx.isCurrent?.()) return;
+        }
+      }
     } catch {
       if (serial !== refreshSerial || !ctx.isCurrent?.()) return;
       details = selected;
@@ -417,9 +482,19 @@ export async function mountHandoff(root, params = {}, ctx = {}) {
 
   function itemStatus(item) {
     const raw = rawItemStatus(item);
+    const issueId = item?.reviewId || item?.id || '';
     if (raw === 'unclaimed') return ['待领取', 'draft'];
     if (raw === 'fixed' || raw === 'noChange') return ['待验收', 'review'];
-    if (raw === 'blocked') return ['待继续', 'draft'];
+    if (raw === 'passed' || raw === 'done') return ['已通过', 'done'];
+    if (raw === 'returned') return ['已退回待提交', 'draft'];
+    if (raw === 'needsRelocation') return ['需重新定位', 'review'];
+    if (raw === 'waitingRevision') return ['待关联修订', 'review'];
+    if (isBlockedClarificationItem(item)) {
+      return clarifiedNotes.has(issueId) ? ['已补充 · 待续接', 'ai'] : ['需补充说明', 'review'];
+    }
+    if (raw === 'continuable') {
+      return clarifiedNotes.has(issueId) ? ['已补充 · 待续接', 'ai'] : ['待继续', 'review'];
+    }
     return labelState(raw);
   }
   function openAI() {
@@ -574,6 +649,107 @@ export async function mountHandoff(root, params = {}, ctx = {}) {
     const rev = item.reviewRevisionId || item.targetRevisionId || item.report?.revisionId || '';
     if (rev) query.set('revision', rev);
     navigate(`/compare?${query.toString()}`);
+  }
+  function openIssueDetail(item) {
+    const issueId = item?.reviewId || item?.id;
+    if (!issueId) return;
+    navigate(`/issues/${encodeURIComponent(issueId)}`);
+  }
+  async function openRelocateForItem(item) {
+    const issueId = item?.reviewId || item?.id;
+    if (!issueId) return;
+    try {
+      if (typeof window.stonemarkDesktop?.openVerificationRevision === 'function' && item?.targetRevisionId) {
+        await window.stonemarkDesktop.openVerificationRevision({
+          reviewId: issueId,
+          batchId: selected?.batchId || details?.batchId || undefined,
+          revisionId: item.targetRevisionId,
+        });
+      }
+      if (ctx.isCurrent?.()) navigate(`/workbench/annotate?relocate=${encodeURIComponent(issueId)}`);
+    } catch (error) {
+      const detail = cleanIpcError(error);
+      setMessage(detail ? `无法打开重新定位工作台：${detail}` : '无法打开重新定位工作台，请稍后重试。', true);
+    }
+  }
+  async function submitClarification(item, { resumeAfter = false } = {}) {
+    const issueId = item?.reviewId || item?.id;
+    if (!issueId || clarifyingSubmitting.has(issueId)) return;
+    const text = String(clarifyDrafts.get(issueId) || '').trim();
+    if (!text) {
+      setMessage('请先填写具体修改要求或补充说明。', true);
+      const entry = viewState?.itemRows?.get(issueId);
+      entry?.clarifyInput?.focus?.();
+      return;
+    }
+    if (typeof window.stonemarkDesktop?.commentFeedbackIssue !== 'function') {
+      setMessage('当前环境暂不支持写入补充说明。', true);
+      return;
+    }
+    clarifyingSubmitting.add(issueId);
+    render();
+    try {
+      await window.stonemarkDesktop.commentFeedbackIssue(issueId, text);
+      if (!ctx.isCurrent?.()) return;
+      clarifiedNotes.set(issueId, text);
+      clarifyDrafts.delete(issueId);
+      expandedClarifyIds.delete(issueId);
+      window.dispatchEvent(new Event('stonemark:issues-updated'));
+      if (resumeAfter) {
+        const currentBatchId = selected?.batchId || details?.batchId || null;
+        const currentHost = details?.host || selected?.host || host;
+        const activeRun = runs.find((run) => ['starting', 'running', 'waitingApproval', 'stopping'].includes(run.status));
+        const resumableRun = !activeRun ? findLatestResumableRun(currentBatchId, currentHost) : null;
+        const startFn = apiMethod(['startAIHostRun', 'startAIHost']);
+        if (!activeRun && startFn && currentBatchId) {
+          toast('补充说明已保存，正在续接 AI 处理剩余问题…');
+          clarifyingSubmitting.delete(issueId);
+          await startHost(resumableRun ? resumableRun.runId : null);
+          return;
+        }
+        toast('补充说明已保存，请刷新或使用上方交接指令让 AI 续接处理。');
+      } else {
+        toast('补充说明已保存，可继续补充其他条目或点击上方「续接上次会话 / 启动 AI 宿主」。');
+        setMessage('补充说明已保存。AI 下次领取当前批次时，将仅处理剩余待处理问题并读取最新补充说明。');
+      }
+      await selectBatch(selected.batchId, { silent: true });
+    } catch (error) {
+      const detail = cleanIpcError(error);
+      setMessage(detail ? `保存补充说明失败：${detail}` : '保存补充说明失败，请重试。', true);
+    } finally {
+      clarifyingSubmitting.delete(issueId);
+      if (ctx.isCurrent?.()) render();
+    }
+  }
+  async function returnBlockedItemToDraft(item) {
+    const issueId = item?.reviewId || item?.id;
+    if (!issueId || clarifyingSubmitting.has(issueId)) return;
+    if (typeof window.stonemarkDesktop?.returnUnfinishedIssue !== 'function') {
+      openIssueDetail(item);
+      return;
+    }
+    const batchId = selected?.batchId || details?.batchId || undefined;
+    const draftNote = String(clarifyDrafts.get(issueId) || '').trim();
+    const reason = draftNote || '人工将待补充/未完成问题退回待提交池，以便重新编辑或取消。';
+    clarifyingSubmitting.add(issueId);
+    render();
+    try {
+      await window.stonemarkDesktop.returnUnfinishedIssue(issueId, reason, batchId);
+      if (!ctx.isCurrent?.()) return;
+      expandedClarifyIds.delete(issueId);
+      clarifyDrafts.delete(issueId);
+      clarifiedNotes.delete(issueId);
+      window.dispatchEvent(new Event('stonemark:issues-updated'));
+      toast('已退回待提交，可在工作台「本次问题」或问题看板中重新编辑或删除。');
+      batches = await fetchBatchesList().catch(() => batches);
+      await selectBatch(selected.batchId, { silent: true });
+    } catch (error) {
+      const detail = cleanIpcError(error);
+      setMessage(detail ? `退回待提交失败：${detail}` : '退回待提交失败，请稍后重试。', true);
+    } finally {
+      clarifyingSubmitting.delete(issueId);
+      if (ctx.isCurrent?.()) render();
+    }
   }
 
   function buildRunBannerInfo(state, activeRun, latestRun) {
@@ -846,6 +1022,160 @@ export async function mountHandoff(root, params = {}, ctx = {}) {
     vs.approvalSlot.replaceChildren(card(approvalBox, { class: 'c-handoff-card c-handoff-approval-card' }));
   }
 
+  function buildRowActionButtons(item, issueId, activeRun) {
+    const nodes = [];
+    if (!issueId) return nodes;
+    if (isReadyForReviewItem(item)) {
+      nodes.push(button([iconEl('compare'), h('span', { text: '去对比验收' })], {
+        size: 'sm',
+        class: 'c-handoff-compare-btn',
+        title: '打开卷帘对比验收',
+        dataset: { compareIssue: issueId },
+        onClick: () => openCompareForItem(item),
+      }));
+      return nodes;
+    }
+    if (isClarifiableItem(item)) {
+      const expanded = expandedClarifyIds.has(issueId);
+      const hasClarified = clarifiedNotes.has(issueId);
+      const btnText = expanded ? '收起' : (hasClarified ? '继续补充' : '补充说明');
+      nodes.push(button([iconEl('edit'), h('span', { text: btnText })], {
+        size: 'sm',
+        class: 'c-handoff-clarify-btn',
+        disabled: Boolean(activeRun),
+        title: activeRun ? 'AI 宿主正在运行，请等待结束后再补充' : '原地补充具体修改要求并续接 AI 处理',
+        dataset: { clarifyIssue: issueId },
+        onClick: () => {
+          if (expandedClarifyIds.has(issueId)) expandedClarifyIds.delete(issueId);
+          else expandedClarifyIds.add(issueId);
+          render();
+          if (expandedClarifyIds.has(issueId)) {
+            viewState?.itemRows?.get(issueId)?.clarifyInput?.focus?.();
+          }
+        },
+      }));
+      nodes.push(button(h('span', { text: '查看详情' }), {
+        size: 'sm',
+        class: 'c-ghost c-handoff-detail-btn',
+        dataset: { detailIssue: issueId },
+        onClick: () => openIssueDetail(item),
+      }));
+      return nodes;
+    }
+    if (isNeedsRelocationItem(item)) {
+      nodes.push(button([iconEl('locate'), h('span', { text: '去重新定位' })], {
+        size: 'sm',
+        class: 'c-handoff-clarify-btn',
+        title: '在画布中重新确认目标元素位置',
+        dataset: { relocateIssue: issueId },
+        onClick: () => void openRelocateForItem(item),
+      }));
+      nodes.push(button(h('span', { text: '查看详情' }), {
+        size: 'sm',
+        class: 'c-ghost c-handoff-detail-btn',
+        dataset: { detailIssue: issueId },
+        onClick: () => openIssueDetail(item),
+      }));
+      return nodes;
+    }
+    if (isWaitingRevisionItem(item)) {
+      nodes.push(button([iconEl('clock'), h('span', { text: '去关联修订' })], {
+        size: 'sm',
+        class: 'c-handoff-clarify-btn',
+        title: '前往问题详情人工关联修订版本',
+        dataset: { linkRevisionIssue: issueId },
+        onClick: () => openIssueDetail(item),
+      }));
+      return nodes;
+    }
+    nodes.push(button(h('span', { text: '查看详情' }), {
+      size: 'sm',
+      class: 'c-ghost c-handoff-detail-btn',
+      dataset: { detailIssue: issueId },
+      onClick: () => openIssueDetail(item),
+    }));
+    return nodes;
+  }
+
+  function syncClarifyPanelInto(entry, item, issueId, activeRun) {
+    const canClarify = Boolean(issueId && isClarifiableItem(item));
+    const expanded = canClarify && expandedClarifyIds.has(issueId);
+    const clarifiedText = issueId ? (clarifiedNotes.get(issueId) || '') : '';
+    const isSubmitting = issueId ? clarifyingSubmitting.has(issueId) : false;
+
+    if (clarifiedText && !expanded) {
+      entry.clarifiedBannerEl.hidden = false;
+      entry.clarifiedBannerEl.textContent = `已补充说明：${clarifiedText}`;
+    } else {
+      entry.clarifiedBannerEl.hidden = true;
+      entry.clarifiedBannerEl.textContent = '';
+    }
+
+    if (!expanded) {
+      entry.clarifySlot.hidden = true;
+      entry.clarifyPanelOpen = false;
+      return;
+    }
+
+    entry.clarifySlot.hidden = false;
+    if (!entry.clarifyPanelOpen) {
+      entry.clarifyPanelOpen = true;
+      const input = h('textarea', {
+        class: 'c-input c-handoff-clarify-input',
+        rows: 3,
+        placeholder: '请补充具体修改要求（例如需要增删的字段、目标样式或交互预期），AI 续接时将按此说明处理…',
+        'aria-label': '补充修改说明',
+        dataset: { clarifyInput: issueId },
+        value: clarifyDrafts.get(issueId) || '',
+        oninput: (event) => {
+          clarifyDrafts.set(issueId, event.target.value);
+        },
+        onkeydown: (event) => {
+          if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+            event.preventDefault();
+            void submitClarification(item, { resumeAfter: true });
+          }
+        },
+      });
+      const saveResumeBtn = button([iconEl('play'), h('span', { text: '保存并续接 AI' })], {
+        tone: 'primary',
+        size: 'sm',
+        dataset: { clarifySaveResume: issueId },
+        onClick: () => void submitClarification(item, { resumeAfter: true }),
+      });
+      const saveOnlyBtn = button(h('span', { text: '仅保存说明' }), {
+        size: 'sm',
+        dataset: { clarifySaveOnly: issueId },
+        onClick: () => void submitClarification(item, { resumeAfter: false }),
+      });
+      const returnBtn = button(h('span', { text: '退回待提交（重编/删除）' }), {
+        size: 'sm',
+        class: 'c-ghost c-handoff-return-btn',
+        title: '不再在当前批次续跑，将该问题退回工作台待提交清单，可重新编辑描述或删除',
+        dataset: { returnUnfinished: issueId },
+        onClick: () => void returnBlockedItemToDraft(item),
+      });
+      const panel = h('div', { class: 'c-handoff-clarify-panel', dataset: { clarifyPanel: issueId } }, [
+        clarifiedText
+          ? h('p', { class: 'c-handoff-clarified-note', text: `上次已补充：${clarifiedText}` })
+          : null,
+        input,
+        h('div', { class: 'c-handoff-clarify-actions' }, [
+          saveResumeBtn,
+          saveOnlyBtn,
+          returnBtn,
+        ]),
+      ].filter(Boolean));
+      entry.clarifyInput = input;
+      entry.clarifyButtons = [saveResumeBtn, saveOnlyBtn, returnBtn];
+      entry.clarifySlot.replaceChildren(panel);
+    }
+
+    const disabled = Boolean(isSubmitting || busy || activeRun);
+    if (entry.clarifyInput) entry.clarifyInput.disabled = disabled;
+    for (const btn of entry.clarifyButtons || []) btn.disabled = disabled;
+  }
+
   function renderItemsInto(vs, items, activeRun) {
     const countText = `${items.length} 条问题`;
     if (vs.itemsCountEl.textContent !== countText) vs.itemsCountEl.textContent = countText;
@@ -865,42 +1195,46 @@ export async function mountHandoff(root, params = {}, ctx = {}) {
       vs.itemsListEl.replaceChildren();
       items.forEach((item, index) => {
         const key = nextKeys[index];
+        const issueId = item.reviewId || item.id || '';
         const [label, tone] = itemStatus(item);
         const noteText = item.report?.note || (activeRun ? 'AI 宿主已启动，等待领取并处理' : '等待 AI 领取并回报');
         const titleEl = h('strong', { text: item.title || item.draft?.fields?.expected || '问题' });
         const noteEl = h('p', { class: 'c-muted', text: noteText });
+        const clarifiedBannerEl = h('p', { class: 'c-handoff-clarified-note', hidden: true });
         const statusSlot = h('span', { class: 'c-handoff-row-status' }, status(label, tone));
         const revId = item.reviewRevisionId || item.targetRevisionId || item.report?.revisionId || '';
         const revSlot = h('span', { class: 'c-handoff-rev-chip', hidden: !revId }, revId ? [iconEl('clock', { size: 12 }), h('span', { text: formatRevisionLabel(revId) })] : []);
-        const compareSlot = h('span', { class: 'c-handoff-row-action' });
-        const issueId = item.reviewId || item.id || '';
-        const showCompare = Boolean(issueId && isReadyForReviewItem(item));
-        if (showCompare) {
-          compareSlot.append(button([iconEl('compare'), h('span', { text: '去对比验收' })], {
-            size: 'sm',
-            class: 'c-handoff-compare-btn',
-            title: '打开卷帘对比验收',
-            dataset: { compareIssue: issueId },
-            onClick: () => openCompareForItem(item),
-          }));
-        }
+        const compareSlot = h('span', { class: 'c-handoff-row-action' }, buildRowActionButtons(item, issueId, activeRun));
         const rowEnd = h('div', { class: 'c-handoff-row-end' }, [revSlot, statusSlot, compareSlot]);
-        const rowEl = h('article', { class: 'c-handoff-row', dataset: { handoffItem: key } }, [
+        const rowMain = h('div', { class: 'c-handoff-row-main' }, [
           h('span', { class: 'c-step-no', text: String(index + 1) }),
-          h('div', { class: 'c-grow' }, [titleEl, noteEl]),
+          h('div', { class: 'c-grow' }, [titleEl, noteEl, clarifiedBannerEl]),
           rowEnd,
         ]);
-        vs.itemRows.set(key, {
+        const clarifySlot = h('div', { class: 'c-handoff-clarify-slot', hidden: true });
+        const rowEl = h('article', {
+          class: `c-handoff-row${isBlockedClarificationItem(item) && !clarifiedNotes.has(issueId) ? ' c-is-blocked' : ''}`,
+          dataset: { handoffItem: key },
+        }, [rowMain, clarifySlot]);
+        const actionKey = `${rawItemStatus(item)}|${item?.report?.result || ''}|${issueId}|${revId}|${expandedClarifyIds.has(issueId) ? 1 : 0}|${clarifiedNotes.has(issueId) ? 1 : 0}|${activeRun ? 1 : 0}`;
+        const entry = {
           rowEl,
           titleEl,
           noteEl,
+          clarifiedBannerEl,
           revSlot,
           revKey: revId,
           statusSlot,
           statusKey: `${label}|${tone}`,
           compareSlot,
-          compareKey: showCompare ? `${issueId}|${revId}` : '',
-        });
+          compareKey: actionKey,
+          clarifySlot,
+          clarifyPanelOpen: false,
+          clarifyInput: null,
+          clarifyButtons: [],
+        };
+        syncClarifyPanelInto(entry, item, issueId, activeRun);
+        vs.itemRows.set(key, entry);
         vs.itemsListEl.append(rowEl);
       });
       return;
@@ -909,6 +1243,8 @@ export async function mountHandoff(root, params = {}, ctx = {}) {
       const key = nextKeys[index];
       const entry = vs.itemRows.get(key);
       if (!entry) return;
+      const issueId = item.reviewId || item.id || '';
+      entry.rowEl.classList.toggle('c-is-blocked', Boolean(isBlockedClarificationItem(item) && !clarifiedNotes.has(issueId)));
       const nextTitle = item.title || item.draft?.fields?.expected || '问题';
       if (entry.titleEl.textContent !== nextTitle) entry.titleEl.textContent = nextTitle;
       const nextNote = item.report?.note || (activeRun ? 'AI 宿主已启动，等待领取并处理' : '等待 AI 领取并回报');
@@ -925,22 +1261,12 @@ export async function mountHandoff(root, params = {}, ctx = {}) {
         entry.revSlot.hidden = !revId;
         entry.revSlot.replaceChildren(...(revId ? [iconEl('clock', { size: 12 }), h('span', { text: formatRevisionLabel(revId) })] : []));
       }
-      const issueId = item.reviewId || item.id || '';
-      const showCompare = Boolean(issueId && isReadyForReviewItem(item));
-      const nextCompareKey = showCompare ? `${issueId}|${revId}` : '';
-      if (entry.compareKey !== nextCompareKey) {
-        entry.compareKey = nextCompareKey;
-        if (showCompare) {
-          entry.compareSlot.replaceChildren(button([iconEl('compare'), h('span', { text: '去对比验收' })], {
-            size: 'sm',
-            class: 'c-handoff-compare-btn',
-            dataset: { compareIssue: issueId },
-            onClick: () => openCompareForItem(item),
-          }));
-        } else {
-          entry.compareSlot.replaceChildren();
-        }
+      const nextActionKey = `${rawItemStatus(item)}|${item?.report?.result || ''}|${issueId}|${revId}|${expandedClarifyIds.has(issueId) ? 1 : 0}|${clarifiedNotes.has(issueId) ? 1 : 0}|${activeRun ? 1 : 0}`;
+      if (entry.compareKey !== nextActionKey) {
+        entry.compareKey = nextActionKey;
+        entry.compareSlot.replaceChildren(...buildRowActionButtons(item, issueId, activeRun));
       }
+      syncClarifyPanelInto(entry, item, issueId, activeRun);
     });
   }
 

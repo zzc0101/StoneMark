@@ -973,8 +973,8 @@ test('board 常驻勾选框、无批量开关、列表全选自动弹出批量�
   assert.doesNotMatch(issuesCss, /\.c-ui \.c-issues\.c-batch \.c-icard \.c-t\{padding-right:/u, '卡片标题不得因切换模式动态改宽引起折行跳动');
   assert.match(issuesCss, /\.c-ui \.c-issues \.c-viewseg button\{[^}]*width:auto;[^}]*padding:0 11px/u, '对比页等文字分段按钮应自适应宽度不重叠');
   assert.match(issuesCss, /\.c-ui \.c-issues \.c-board-tools \.c-viewseg button\{width:28px;padding:0/u, '仅看板纯图标分段按钮使用 28px 固定宽');
-  assert.match(issuesCss, /\.c-ui \.c-issues textarea\.c-input,\.c-ui \.c-issues \.c-issue-comment-input\{[^}]*height:auto;min-height:76px;padding:9px 12px/u, '评论多行输入框不得被单行 c-input 高度压扁');
-  assert.match(issuesCss, /\.c-ui \.c-issues \.c-issue-comment-actions\{[^}]*padding:0\}/u, '评论底部动作栏应取消 c-actions 左右 26px 缩进');
+  assert.match(issuesCss, /\.c-ui \.c-issues textarea\.c-input\{[^}]*height:auto;min-height:76px;padding:9px 12px/u, '多行输入框不得被单行 c-input 高度压扁');
+  assert.doesNotMatch(issuesCss, /\.c-issue-comment-/u, '详情页评论卡片样式应随评论卡片一并移除');
   assert.match(issuesCss, /\.c-ui \.c-card-details \.c-evidence-count\{[^}]*height:20px;[^}]*white-space:nowrap/u, '看板卡片截图计数应保持 20px 胶囊对齐且不折行');
 
   const handoffCss = readFileSync(new URL('../src/desktop/styles/handoff.css', import.meta.url), 'utf8');

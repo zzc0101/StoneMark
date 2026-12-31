@@ -979,8 +979,23 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
     return chosen.size ? `已选择 ${chosen.size} 条问题` : '尚未选择问题';
   };
 
+  let currentIssueIds = [];
+  let selectAllButton = null;
+
+  const isAllIssuesSelected = () => currentIssueIds.length > 0 && currentIssueIds.every((id) => chosen.has(id));
+
+  const formatSelectAllButtonText = () => {
+    const allSelected = isAllIssuesSelected();
+    if (isEnglish()) return allSelected ? 'Deselect All' : 'Select All';
+    return allSelected ? '取消全选' : '全选';
+  };
+
   const updateSelection = () => {
     if (sendButton) { sendButton.textContent = formatSendButtonText(); sendButton.disabled = chosen.size === 0; }
+    if (selectAllButton) {
+      selectAllButton.textContent = formatSelectAllButtonText();
+      selectAllButton.setAttribute('aria-pressed', String(isAllIssuesSelected()));
+    }
     const note = left.querySelector('.c-wb-selection-note');
     if (note) note.textContent = formatSelectionNoteText();
   };
@@ -2024,7 +2039,10 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
 
   const renderItems = async () => {
     const serial = ++renderSerial;
-    left.replaceChildren(h('div', { class: 'c-head' }, [h('strong', { class: 'c-t', text: '本次问题' }), h('span', { class: 'c-muted', text: '勾选已保存的问题后交给 AI' })]));
+    currentIssueIds = [];
+    selectAllButton = null;
+    const head = h('div', { class: 'c-head' }, [h('strong', { class: 'c-t', text: '本次问题' }), h('span', { class: 'c-muted', text: '勾选已保存的问题后交给 AI' })]);
+    left.replaceChildren(head);
     renderRecent();
     if (!syncWorkspacePresence()) {
       return;
@@ -2057,7 +2075,28 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
         }).catch(() => undefined);
       }
       const items = [...found.values()];
+      currentIssueIds = items.map((item) => item.reviewId);
       for (const id of [...chosen]) if (!found.has(id)) chosen.delete(id);
+      const rowCheckboxes = new Map();
+      if (items.length > 0) {
+        selectAllButton = button(formatSelectAllButtonText(), {
+          class: 'c-ghost c-wb-select-all-btn',
+          size: 'sm',
+          'aria-pressed': String(isAllIssuesSelected()),
+          dataset: { wbSelectAll: '' },
+          onClick: () => {
+            const shouldSelectAll = !isAllIssuesSelected();
+            for (const id of currentIssueIds) {
+              if (shouldSelectAll) chosen.add(id);
+              else chosen.delete(id);
+              const box = rowCheckboxes.get(id);
+              if (box) box.checked = shouldSelectAll;
+            }
+            updateSelection();
+          },
+        });
+        head.append(selectAllButton);
+      }
       updateSelection();
       if (!items.length) left.append(h('div', { class: 'c-empty' }, [h('b', { text: '还没有待提交的问题' }), h('span', { text: '切换到标注模式记录一条问题。' }), button('开始标注', { tone: 'primary', onClick: () => void enterAnnotate('/workbench/annotate') })]));
       const list = h('div', { class: 'c-wb-issue-list' });
@@ -2075,6 +2114,7 @@ export function mountWorkbench(root, params = {}, ctx = {}) {
             updateSelection();
           },
         });
+        rowCheckboxes.set(item.reviewId, checkbox);
         const checkWrap = h('label', { class: 'c-issue-row-check' }, [checkbox]);
         const rowBody = h('button', {
           type: 'button',
