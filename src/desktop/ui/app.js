@@ -27,6 +27,7 @@ import { h } from './dom.js';
 import { iconEl, svgIcon } from './icons.js';
 import { brandLogo, closeAllDropdowns, enhanceSelect, toast } from './components.js';
 import { createBootSplashController } from './boot-splash.js';
+import { createOnboardingController } from './onboarding.js';
 import { mountUpdateBanner } from './update-banner.js';
 import { formatProjectDisplayName, moduleLabel, pageLabel, scenarioLabel, scenarioValue } from './labels.js';
 
@@ -831,10 +832,24 @@ function mountShell() {
       history.replaceState({}, '', `${location.pathname}${location.search}${nextHash}`);
     }
   };
-  const launchInitialRoute = () => Promise.resolve(startRouter())
+  const onboarding = createOnboardingController({
+    overlayHost: host,
+    onOpenImport: () => navigate('/import'),
+  });
+  window.stonemarkOnboarding = onboarding;
+  let onboardingChecked = false;
+  const triggerFirstRunOnboarding = (prefs) => {
+    if (onboardingChecked) return;
+    onboardingChecked = true;
+    onboarding.maybeAutoOpen(prefs);
+  };
+  const launchInitialRoute = (prefs = null) => Promise.resolve(startRouter())
     .catch(() => undefined)
     .finally(() => {
       bootSplash.completeGate('content');
+      if (prefs !== null || typeof window.stonemarkDesktop?.getAppPreferences !== 'function') {
+        triggerFirstRunOnboarding(prefs);
+      }
     });
 
   if (!hasExplicitHash && typeof window.stonemarkDesktop?.getAppPreferences === 'function') {
@@ -854,17 +869,17 @@ function mountShell() {
         const target = result.startupPage === 'projects' ? 'projects' : 'home';
         try { localStorage.setItem('stonemark.startupPage', target); } catch { /* ignore */ }
         if (target === 'projects') applyStartupHash('projects');
-        return launchInitialRoute();
+        return launchInitialRoute(result);
       }
       if (result !== PREFS_RACE_TIMEOUT) {
         // 偏好读取失败时回退本地缓存，不覆盖已缓存偏好
         if (cachedStartup === 'projects') applyStartupHash('projects');
-        return launchInitialRoute();
+        return launchInitialRoute(null);
       }
       // 偏好读取超时时先按本地缓存启动，避免阻塞首屏加载
       if (cachedStartup === 'projects') applyStartupHash('projects');
       const initialHashSnapshot = location.hash;
-      const routePromise = launchInitialRoute();
+      const routePromise = launchInitialRoute(null);
       void prefsPromise.then((prefs) => {
         if (!prefs) return;
         const target = prefs?.startupPage === 'projects' ? 'projects' : 'home';
@@ -872,12 +887,18 @@ function mountShell() {
         if (target === 'projects' && location.hash === initialHashSnapshot && (!location.hash || ['#', '#/', '#product'].includes(location.hash))) {
           navigate('/projects', { replace: true });
         }
+        triggerFirstRunOnboarding(prefs);
       });
       return routePromise;
     });
   } else {
     if (!hasExplicitHash && cachedStartup === 'projects') applyStartupHash('projects');
-    void launchInitialRoute();
+    void launchInitialRoute(null);
+    if (typeof window.stonemarkDesktop?.getAppPreferences === 'function') {
+      void Promise.resolve(window.stonemarkDesktop.getAppPreferences())
+        .then((prefs) => triggerFirstRunOnboarding(prefs))
+        .catch(() => undefined);
+    }
   }
   if (typeof window.stonemarkDesktop?.context !== 'function') {
     bootSplash.completeGate('service', { ok: true });
@@ -948,7 +969,7 @@ function routePage(page, ctx) {
   if (page.key === 'handoff') return mountHandoff(section, { ...page.params, batchId: ctx.search?.get('batchId') || ctx.search?.get('batch'), workspaceId: ctx.search?.get('workspace') || ctx.search?.get('workspaceId') || '', host: ctx.search?.get('host') || '' }, ctx);
   if (page.key === 'delivery') return mountExport(section, { ...page.params, tab: ctx.search?.get('tab') || ctx.search?.get('view') }, ctx);
   if (page.key === 'share') return mountViewer(section, { ...page.params, token: ctx.search?.get('token') }, ctx);
-  if (page.key === 'settings') return mountSettings(section, page.params, ctx);
+  if (page.key === 'settings') return mountSettings(section, { ...page.params, tab: ctx.search?.get('tab') || '' }, ctx);
   const title = document.createElement('h1');
   title.textContent = page.title;
   section.append(title);

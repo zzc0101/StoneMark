@@ -76,3 +76,7 @@
 .c-ui .c-handoff-row-status .c-status{height:22px;min-height:22px;padding:0 8px;line-height:1}
 .c-ui .c-handoff-rev-chip{display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 8px;border-radius:999px;border:1px solid var(--line);background:var(--paper-2);color:var(--ink-2);font-family:var(--mono);font-size:11px;font-weight:500;font-variant-numeric:tabular-nums;line-height:1;white-space:nowrap;flex:none}
 .c-ui .c-handoff-rev-chip .c-svg-icon{width:12px;height:12px;flex:none;color:var(--muted)}
+.c-ui .c-handoff-agent-alert{margin-top:10px;padding:12px 14px;border-radius:11px;border:1px solid var(--amber-border,rgba(217,119,6,.38));background:var(--amber-bg,rgba(245,158,11,.10));display:flex;flex-direction:column;gap:8px}
+.c-ui .c-handoff-agent-alert strong{font-size:12.5px;color:var(--ink)}
+.c-ui .c-handoff-agent-alert p{margin:0;font-size:12px;line-height:1.55;color:var(--ink-2)}
+.c-ui .c-handoff-agent-alert-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}

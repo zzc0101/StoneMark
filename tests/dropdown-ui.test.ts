@@ -613,7 +613,7 @@ test('hostSelectControl 升级为统一下拉控件且支持双语实时切换�
     assert.equal(hostCtrl.select.tagName, 'SELECT');
     assert.equal(hostCtrl.getAttribute('title'), null);
     assert.equal(hostCtrl.trigger.getAttribute('title'), null);
-    assert.equal(hostCtrl.trigger.getAttribute('data-tooltip'), '选择 AI 宿主');
+    assert.equal(hostCtrl.trigger.getAttribute('data-tooltip'), '选择 Agent');
 
     hostCtrl.trigger.click();
     const menu = env.ui.querySelector('[data-dropdown-menu]')!;

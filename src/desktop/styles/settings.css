@@ -480,3 +480,85 @@
   .c-ui .c-update-advanced-grid{grid-template-columns:1fr}
   .c-ui .c-update-banner{left:12px;right:12px;bottom:12px;flex-wrap:wrap}
 }
+
+/* 本机 Agent 绑定卡片（紧凑清爽列表风） */
+.c-ui .c-agent-binding-card-head{align-items:center}
+.c-ui .c-agent-binding-title-copy{min-width:0;flex:1}
+.c-ui .c-agent-sync-actions{display:flex;align-items:center;gap:8px;flex-wrap:nowrap;flex:none}
+.c-ui .c-agent-skill-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:7px 12px;margin-bottom:12px;border-radius:9px;border:1px solid var(--line);background:var(--paper-2);font-size:11.5px;color:var(--muted)}
+.c-ui .c-agent-skill-label{flex:none;font-weight:500;color:var(--ink-2)}
+.c-ui .c-agent-skill-bar code{font-family:var(--mono);font-size:11px;color:var(--muted);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.c-ui .c-agent-binding-list{display:flex;flex-direction:column;border:1px solid var(--line);border-radius:11px;background:var(--paper-2);overflow:hidden}
+.c-ui .c-agent-binding-list:empty{display:none}
+.c-ui .c-agent-binding-row{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:11px 14px;border-top:1px solid var(--line)}
+.c-ui .c-agent-binding-row:first-child{border-top:0}
+.c-ui .c-agent-binding-main{display:flex;flex-direction:column;gap:4px;min-width:0;flex:1}
+.c-ui .c-agent-binding-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.c-ui .c-agent-binding-head strong{font-size:13px;font-weight:600;color:var(--ink);min-width:86px}
+.c-ui .c-agent-binding-chips{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;margin-left:4px}
+.c-ui .c-agent-chip{display:inline-flex;align-items:center;gap:5px;height:21px;padding:0 8px;border-radius:999px;font-size:11px;border:1px solid var(--line);background:var(--card);color:var(--muted);line-height:1;white-space:nowrap}
+.c-ui .c-agent-chip.is-ok{border-color:var(--sage-border,rgba(22,163,74,.30));background:var(--sage-soft,rgba(22,163,74,.09));color:var(--sage-ink,#15803d)}
+.c-ui .c-agent-chip.is-warn{border-color:var(--amber-border,rgba(217,119,6,.34));background:var(--amber-bg,rgba(245,158,11,.10));color:var(--amber-ink,#92400e)}
+.c-ui .c-agent-chip.is-err{border-color:var(--clay-border,rgba(220,38,38,.35));background:var(--clay-soft,rgba(220,38,38,.10));color:var(--clay-deep,#b91c1c)}
+.c-ui[data-theme="dark"] .c-agent-chip.is-ok{color:#86EFAC}
+.c-ui[data-theme="dark"] .c-agent-chip.is-warn{color:#FCD34D}
+.c-ui .c-agent-part-chip{height:20px;padding:0 7px;background:transparent;border-color:transparent;color:var(--muted)}
+.c-ui .c-agent-part-chip.is-ok{background:transparent;border-color:transparent;color:var(--ink-2)}
+.c-ui .c-agent-part-dot{width:6px;height:6px;border-radius:50%;background:var(--line-2);flex:none}
+.c-ui .c-agent-part-chip.is-ok .c-agent-part-dot{background:#16A34A}
+.c-ui .c-agent-part-chip.is-warn .c-agent-part-dot{background:#D97706}
+.c-ui .c-agent-part-chip.is-err .c-agent-part-dot{background:#DC2626}
+.c-ui .c-agent-binding-desc{margin:0;font-size:11.5px;line-height:1.45;color:var(--muted)}
+.c-ui .c-agent-binding-desc.is-err{color:var(--clay-deep,#b91c1c)}
+.c-ui .c-agent-binding-controls{display:flex;align-items:center;gap:6px;flex:none}
+.c-ui .c-agent-binding-empty{padding:11px 14px;border-radius:10px;border:1px dashed var(--line-2);background:var(--paper-2);font-size:12px;color:var(--muted);margin-bottom:10px}
+@media(max-width:640px){
+  .c-ui .c-agent-binding-card-head{flex-wrap:wrap}
+  .c-ui .c-agent-binding-row{flex-wrap:wrap}
+}
+
+/* 精简折叠式高级启动参数卡片（显式高于 quality.css 优先级） */
+.c-ui .c-settings details.c-settings-card.c-agent-launch-card{padding:0;overflow:hidden}
+.c-ui .c-settings details.c-agent-launch-card>.c-agent-launch-summary{
+  list-style:none;display:flex;align-items:center;justify-content:space-between;gap:14px;
+  padding:15px 20px;cursor:pointer;user-select:none;
+  transition:background var(--dur) var(--ease);
+}
+.c-ui .c-settings details.c-agent-launch-card>.c-agent-launch-summary:hover{background:var(--paper-2)}
+.c-ui .c-settings details.c-agent-launch-card>.c-agent-launch-summary::-webkit-details-marker{display:none}
+.c-ui .c-settings details.c-agent-launch-card .c-agent-launch-title-wrap{
+  display:flex;flex-direction:column;gap:3px;min-width:0;flex:1;
+}
+.c-ui .c-settings details.c-agent-launch-card .c-agent-launch-title-wrap>h2{
+  margin:0;font-size:14px;font-weight:600;line-height:1.35;color:var(--ink);
+}
+.c-ui .c-settings details.c-agent-launch-card .c-agent-launch-hint{
+  font-size:12px;line-height:1.45;color:var(--muted);
+}
+.c-ui .c-settings details.c-agent-launch-card .c-agent-launch-right{
+  display:inline-flex;align-items:center;gap:10px;flex:none;
+}
+.c-ui .c-settings details.c-agent-launch-card .c-agent-launch-caret{
+  display:inline-grid;place-items:center;width:24px;height:24px;border-radius:7px;flex:none;
+  color:var(--muted);transition:transform var(--dur) var(--ease),color var(--dur) var(--ease),background var(--dur) var(--ease);
+}
+.c-ui .c-settings details.c-agent-launch-card>.c-agent-launch-summary:hover .c-agent-launch-caret{
+  color:var(--ink);background:var(--sidebar-fill);
+}
+.c-ui .c-settings details.c-agent-launch-card[open] .c-agent-launch-caret{transform:rotate(90deg);color:var(--ink)}
+.c-ui .c-settings details.c-agent-launch-card .c-agent-launch-body{
+  display:flex;flex-direction:column;gap:12px;
+  padding:16px 20px 18px;border-top:1px solid var(--line);
+}
+.c-ui .c-agent-launch-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;align-items:start}
+.c-ui .c-agent-launch-grid.c-two-col{grid-template-columns:repeat(2,minmax(0,1fr))}
+.c-ui .c-agent-launch-body .c-settings-field{display:flex;flex-direction:column;gap:6px;margin:0;min-width:0}
+.c-ui .c-agent-launch-body .c-settings-field>label{font-size:12px;font-weight:600;line-height:1.3;color:var(--ink-2)}
+.c-ui .c-agent-launch-body .c-settings-field>input{height:34px;min-height:34px;padding:0 10px;box-sizing:border-box}
+.c-ui .c-agent-launch-body .c-settings-field>textarea.c-agent-args-compact{
+  min-height:58px;height:58px;padding:8px 10px;line-height:1.45;resize:vertical;box-sizing:border-box;
+}
+@media(max-width:680px){
+  .c-ui .c-agent-launch-grid,
+  .c-ui .c-agent-launch-grid.c-two-col{grid-template-columns:1fr}
+}

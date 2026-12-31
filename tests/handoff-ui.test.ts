@@ -627,8 +627,8 @@ test('交接页存在非 owned 的 unknown 运行时提供「确认外部宿主�
     await waitTicks(8);
 
     const confirmBtn = env.root.querySelector('[data-handoff-confirm-exit]')!;
-    assert.ok(confirmBtn, '非 owned 的 unknown 状态应渲染「确认外部宿主已结束」按钮');
-    assert.match(confirmBtn.textContent, /确认外部宿主已结束/u);
+    assert.ok(confirmBtn, '非 owned 的 unknown 状态应渲染「确认外部 Agent 已结束」按钮');
+    assert.match(confirmBtn.textContent, /确认外部 Agent 已结束/u);
     assert.equal(confirmBtn.dataset.handoffConfirmExit, 'run-orphan');
 
     const prevListBatchCalls = listBatchCalls;
@@ -710,8 +710,132 @@ test('交接页点击「继续剩余问题」后刷新批次列表与详情，�
     assert.ok(listBatchCalls > beforeListCalls, '继续剩余问题后应刷新批次列表');
     const msg = env.root.querySelector('.c-handoff-message')!.textContent;
     assert.match(msg, /已准备继续剩余问题/u);
-    assert.match(msg, /启动 AI 宿主/u);
+    assert.match(msg, /启动 Agent/u);
     assert.match(msg, /续接上次会话/u);
+  } finally {
+    for (const fn of cleanups) fn();
+    env.restore();
+  }
+});
+
+test('交接页启动 Agent 前未检测到任何本机 Agent 时拦截执行并提醒前往设置手动同步', async () => {
+  const env = installHandoffDomEnv();
+  const cleanups: Array<() => void> = [];
+  try {
+    let startCalled = 0;
+    env.win.stonemarkFlowContext = () => ({ workspaceId: 'ws-1' });
+    env.win.stonemarkViewBridge = { snapshot: () => ({ workspaceId: 'ws-1' }) };
+    env.win.stonemarkDesktop = {
+      listFeedbackBatches: async () => ({
+        items: [{ batchId: 'batch-no-agent', host: 'codex', count: 1, remaining: 1, createdAt: '2026-12-20T08:00:00.000Z' }],
+      }),
+      getFeedbackBatch: async () => ({
+        batchId: 'batch-no-agent',
+        host: 'codex',
+        items: [{ reviewId: 'r-1', title: '按钮间距调整', status: 'unclaimed' }],
+      }),
+      listAIHostRuns: async () => ({ items: [] }),
+      handoffBatch: async () => ({ instruction: '请处理 batch-no-agent' }),
+      getAIHostConfiguration: async () => ({
+        configuration: { host: 'codex', command: null, args: [], provider: null, model: null, version: 1 },
+        discovery: { available: false, command: null, args: [], message: '未找到 codex' },
+      }),
+      checkAgentLaunchReadiness: async () => ({
+        anyInstalled: false,
+        anyExecutable: false,
+        anyBound: false,
+        targetAgent: null,
+        needsReminder: 'no_agent_found',
+        reminderTitle: '未检测到本机可用的 Agent',
+        reminderMessage: '当前电脑上尚未检测到受支持的 Agent，请前往「设置 → Agent 接入」手动同步。',
+      }),
+      startAIHostRun: async () => { startCalled += 1; return { run: { runId: 'run-x', status: 'running' } }; },
+    };
+
+    const { mountHandoff } = await import(pathToFileURL(path.resolve('src/desktop/views/handoff.js')).href);
+    await mountHandoff(env.root, { batchId: 'batch-no-agent' }, {
+      isCurrent: () => true,
+      cleanup: (fn: () => void) => cleanups.push(fn),
+    });
+    await waitTicks(8);
+
+    const startBtn = env.root.querySelector('[data-handoff-start-host]');
+    assert.ok(startBtn, '应渲染启动 Agent 按钮');
+    startBtn.click();
+    await waitTicks(8);
+
+    assert.equal(startCalled, 0, '未检测到本机任何 Agent 时不得直接启动执行');
+    const alertBox = env.root.querySelector('[data-handoff-agent-alert="no_agent_found"]');
+    assert.ok(alertBox, '应渲染未检测到本机 Agent 的提醒卡片');
+    assert.match(alertBox.textContent, /未检测到本机可用的 Agent/u);
+
+    const goSettingsBtn = env.root.querySelector('[data-handoff-open-agent-settings]');
+    assert.ok(goSettingsBtn, '应提供前往设置手动同步的按钮');
+    goSettingsBtn.click();
+    await waitTicks(4);
+    assert.equal(env.win.location.hash, '#/settings?tab=ai');
+  } finally {
+    for (const fn of cleanups) fn();
+    env.restore();
+  }
+});
+
+test('交接页启动 Agent 前发现目标 Agent 未绑定时支持一键同步并继续启动', async () => {
+  const env = installHandoffDomEnv();
+  const cleanups: Array<() => void> = [];
+  try {
+    const bindCalls: string[] = [];
+    let startCalled = 0;
+    env.win.stonemarkFlowContext = () => ({ workspaceId: 'ws-1' });
+    env.win.stonemarkViewBridge = { snapshot: () => ({ workspaceId: 'ws-1' }) };
+    env.win.stonemarkDesktop = {
+      listFeedbackBatches: async () => ({
+        items: [{ batchId: 'batch-unbound-agent', host: 'claude-code', count: 1, remaining: 1, createdAt: '2026-12-20T08:00:00.000Z' }],
+      }),
+      getFeedbackBatch: async () => ({
+        batchId: 'batch-unbound-agent',
+        host: 'claude-code',
+        items: [{ reviewId: 'r-2', title: '导航栏高度调整', status: 'unclaimed' }],
+      }),
+      listAIHostRuns: async () => ({ items: [] }),
+      handoffBatch: async () => ({ instruction: '请处理 batch-unbound-agent' }),
+      getAIHostConfiguration: async () => ({
+        configuration: { host: 'claude-code', command: null, args: [], provider: null, model: null, version: 1 },
+        discovery: { available: true, command: '/usr/local/bin/claude', args: [], message: '已找到' },
+      }),
+      checkAgentLaunchReadiness: async () => ({
+        anyInstalled: true,
+        anyExecutable: true,
+        anyBound: false,
+        targetAgent: { agent: 'claude-code', label: 'Claude Code', status: 'unbound' },
+        needsReminder: 'target_not_bound',
+        reminderTitle: 'Claude Code 尚未绑定 StoneMark',
+        reminderMessage: '可点击下方「同步并继续启动」，或前往设置手动同步。',
+      }),
+      bindAgent: async (agent: string) => {
+        bindCalls.push(agent);
+        return { agent, ok: true, changed: true };
+      },
+      startAIHostRun: async () => { startCalled += 1; return { run: { runId: 'run-bound-1', status: 'running' } }; },
+    };
+
+    const { mountHandoff } = await import(pathToFileURL(path.resolve('src/desktop/views/handoff.js')).href);
+    await mountHandoff(env.root, { batchId: 'batch-unbound-agent' }, {
+      isCurrent: () => true,
+      cleanup: (fn: () => void) => cleanups.push(fn),
+    });
+    await waitTicks(8);
+
+    env.root.querySelector('[data-handoff-start-host]')!.click();
+    await waitTicks(8);
+    assert.equal(startCalled, 0, '未绑定时应先弹出提醒');
+    const syncAndStartBtn = env.root.querySelector('[data-handoff-sync-and-start]');
+    assert.ok(syncAndStartBtn, '应提供同步并继续启动按钮');
+    syncAndStartBtn.click();
+    await waitTicks(10);
+
+    assert.deepEqual(bindCalls, ['claude-code']);
+    assert.equal(startCalled, 1, '同步完成后应继续启动 Agent 执行');
   } finally {
     for (const fn of cleanups) fn();
     env.restore();

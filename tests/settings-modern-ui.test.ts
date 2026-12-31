@@ -590,8 +590,9 @@ test('设置页 AI 接入、快捷键与诊断与数据 Tab：胶囊同步、键
     let openLogCalls = 0;
     let restartCalls = 0;
     let revokedTokens: string[] = [];
+    const futureExpiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
     let activeShares = [
-      { token: 'tok-1', projectName: '订单验收样例 R17', title: '订单验收样例 R17', createdAt: '2026-12-23T08:00:00.000Z', expiresAt: '2026-12-30T08:00:00.000Z' },
+      { token: 'tok-1', projectName: '订单验收样例 R17', title: '订单验收样例 R17', createdAt: '2026-12-23T08:00:00.000Z', expiresAt: futureExpiresAt },
     ];
 
     env.win.stonemarkDesktop = {
@@ -811,4 +812,174 @@ test('人话标签转换与防碰撞样式守卫：彻底消除 R08/R17 与内�
   assert.match(appCss, /\.c-ui\.c-settings-dirty-active \.c-toast-stack\{bottom:78px\}/u);
   assert.match(settingsCss, /\.c-ui \.c-settings>\.c-page-head\{padding:14px 26px 12px\}/u);
   assert.match(qualityCss, /\.c-ui \.c-settings-field select\s*\{[^}]*appearance:none;\s*-webkit-appearance:none;/u);
+});
+
+test('首次运行产品使用引导：首次自动展示 3 步导览，完成后持久化且下次不再自动弹出，并支持随时手动重开', async () => {
+  const env = installDomEnv('#/', 'darwin');
+  try {
+    const savedPrefs: unknown[] = [];
+    env.win.stonemarkDesktop = {
+      getAppVersion: async () => '0.1.0',
+      setAppPreferences: async (payload: unknown) => {
+        savedPrefs.push(payload);
+        return payload;
+      },
+    };
+
+    const { createOnboardingController } = await import(pathToFileURL(path.resolve('src/desktop/ui/onboarding.js')).href);
+    const controller = createOnboardingController({ overlayHost: env.root });
+
+    const opened = controller.maybeAutoOpen({ onboarding: { completed: false } });
+    assert.equal(opened, true);
+    assert.equal(controller.isOpen(), true);
+    assert.ok(env.root.querySelector('[data-onboarding-step="1"]'), '应展示第 1 步引导');
+    assert.match(env.root.textContent, /打开本地 HTML 原型/u);
+
+    env.root.querySelector('[data-onboard-next]')!.click();
+    assert.ok(env.root.querySelector('[data-onboarding-step="2"]'), '应推进到第 2 步');
+    assert.match(env.root.textContent, /精准圈注取证/u);
+
+    env.root.querySelector('[data-onboard-next]')!.click();
+    assert.ok(env.root.querySelector('[data-onboarding-step="3"]'), '应推进到第 3 步');
+    assert.match(env.root.textContent, /本机 Agent/u);
+    assert.match(env.root.textContent, /Logo、产品布局与配色方案/u);
+
+    env.root.querySelector('[data-onboard-next]')!.click();
+    await tick(6);
+    assert.equal(controller.isOpen(), false);
+    assert.equal(savedPrefs.length, 1);
+    assert.equal((savedPrefs[0] as { onboarding?: { completed?: boolean } }).onboarding?.completed, true);
+
+    assert.equal(controller.maybeAutoOpen({ onboarding: { completed: true } }), false);
+    assert.equal(controller.isOpen(), false);
+
+    controller.open({ startStep: 0 });
+    assert.equal(controller.isOpen(), true);
+    env.root.querySelector('[data-onboard-skip]')!.click();
+    assert.equal(controller.isOpen(), false);
+  } finally {
+    env.restore();
+  }
+});
+
+test('设置页 Agent 接入支持手动扫描、一键同步全部、单个绑定与解绑，并在常规页提供重开使用引导入口', async () => {
+  const env = installDomEnv('#/settings?tab=ai', 'darwin');
+  try {
+    let onboardingReopened = 0;
+    const syncCalls: string[] = [];
+    let currentAgents = [
+      {
+        agent: 'codex',
+        label: 'Codex',
+        installed: true,
+        executableAvailable: true,
+        command: '/usr/local/bin/codex',
+        discoveryMessage: '已找到',
+        status: 'unbound',
+        mcpState: 'unbound',
+        skillState: 'unbound',
+        anchorState: 'unbound',
+        mcpPath: '/Users/demo/.codex/config.toml',
+        skillLinkPath: '/Users/demo/.codex/skills/stonemark-ui-workflow',
+        canonicalSkillPath: '/Users/demo/.agents/skills/stonemark-ui-workflow/SKILL.md',
+        anchorPath: '/Users/demo/.codex/AGENTS.md',
+        userUnbound: false,
+        lastSyncedAt: null,
+        message: '已检测到本机 Agent，尚未绑定 StoneMark',
+      },
+      {
+        agent: 'antigravity',
+        label: 'Antigravity',
+        installed: true,
+        executableAvailable: true,
+        command: '/usr/local/bin/agy',
+        discoveryMessage: '已找到',
+        status: 'bound',
+        mcpState: 'bound',
+        skillState: 'bound',
+        anchorState: 'bound',
+        mcpPath: '/Users/demo/.gemini/config/mcp_config.json',
+        skillLinkPath: null,
+        canonicalSkillPath: '/Users/demo/.agents/skills/stonemark-ui-workflow/SKILL.md',
+        anchorPath: '/Users/demo/.gemini/GEMINI.md',
+        userUnbound: false,
+        lastSyncedAt: '2026-12-31T00:00:00.000Z',
+        message: '已完成绑定（MCP、全局 Skill 与指令入口均已同步）',
+      },
+    ];
+    const makeOverview = () => ({
+      agents: currentAgents,
+      summary: {
+        total: currentAgents.length,
+        installedCount: currentAgents.filter((a) => a.installed).length,
+        executableCount: currentAgents.filter((a) => a.executableAvailable).length,
+        boundCount: currentAgents.filter((a) => a.status === 'bound').length,
+        outdatedCount: 0,
+        anyInstalled: true,
+        anyExecutable: true,
+        anyBound: currentAgents.some((a) => a.status === 'bound'),
+        canonicalSkillDir: '/Users/demo/.agents/skills/stonemark-ui-workflow',
+        canonicalSkillPath: '/Users/demo/.agents/skills/stonemark-ui-workflow/SKILL.md',
+        bundleVersion: 1,
+      },
+    });
+
+    env.win.stonemarkOnboarding = { open: () => { onboardingReopened += 1; } };
+    env.win.stonemarkDesktop = {
+      platform: 'darwin',
+      getThemePreference: async () => 'light',
+      getAppPreferences: async () => ({ defaultViewport: { mode: 'responsive', zoom: 'fit' }, defaultAIHost: 'codex', startupPage: 'home', defaultExportDir: null }),
+      listAgentBindings: async () => makeOverview(),
+      syncAllAgentBindings: async () => {
+        syncCalls.push('all');
+        currentAgents = currentAgents.map((a) => ({ ...a, status: 'bound', mcpState: 'bound', skillState: 'bound', anchorState: 'bound' }));
+        return { overview: makeOverview(), results: [] };
+      },
+      bindAgent: async (agent: string) => {
+        syncCalls.push(`bind:${agent}`);
+        currentAgents = currentAgents.map((a) => (a.agent === agent ? { ...a, status: 'bound', mcpState: 'bound', skillState: 'bound', anchorState: 'bound' } : a));
+        return { agent, ok: true, changed: true, overview: makeOverview() };
+      },
+      unbindAgent: async (agent: string) => {
+        syncCalls.push(`unbind:${agent}`);
+        currentAgents = currentAgents.map((a) => (a.agent === agent ? { ...a, status: 'unbound', mcpState: 'unbound', skillState: 'unbound', anchorState: 'unbound', userUnbound: true } : a));
+        return { agent, ok: true, changed: true, overview: makeOverview() };
+      },
+      onAgentBindingsChanged: () => () => {},
+    };
+
+    const { mountSettings } = await import(pathToFileURL(path.resolve('src/desktop/views/settings.js')).href);
+    const cleanups: Array<() => void> = [];
+    await mountSettings(env.root, { tab: 'ai' }, {
+      isCurrent: () => true,
+      search: new URLSearchParams('tab=ai'),
+      cleanup: (fn: () => void) => cleanups.push(fn),
+    });
+    await tick(8);
+
+    assert.ok(env.root.querySelector('[data-settings-agent-bindings="true"]'));
+    assert.match(env.root.textContent, /\/Users\/demo\/\.agents\/skills\/stonemark-ui-workflow\/SKILL\.md/u);
+    assert.ok(env.root.querySelector('[data-agent-binding-row="codex"]'));
+    assert.ok(env.root.querySelector('[data-agent-binding-row="antigravity"]'));
+
+    env.root.querySelector('[data-agent-bind-btn="codex"]')!.click();
+    await tick(6);
+    env.root.querySelector('[data-agent-unbind-btn="antigravity"]')!.click();
+    await tick(6);
+    env.root.querySelector('[data-settings-sync-all-agents]')!.click();
+    await tick(6);
+
+    assert.deepEqual(syncCalls, ['bind:codex', 'unbind:antigravity', 'all']);
+
+    env.root.querySelector('[data-tab="general"]')!.click();
+    await tick(6);
+    const reopenBtn = env.root.querySelector('[data-settings-open-onboarding]');
+    assert.ok(reopenBtn, '设置常规页应提供重新打开产品使用引导的入口');
+    reopenBtn.click();
+    assert.equal(onboardingReopened, 1);
+
+    cleanups.forEach((fn) => fn());
+  } finally {
+    env.restore();
+  }
 });

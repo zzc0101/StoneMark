@@ -17,12 +17,14 @@
   - 支持元素拾取、区域框选、整页标注、圈注/箭头/高亮/文字/笔迹/隐私遮盖以及悬停态快捷取证（`Ctrl/⌘ + Shift + K`），完整保存截图、目标定位信息、视口与修订上下文。
 - **可信流程录制与独立回放**
   - 支持从入口页或当前现场录制真实用户交互流程，暂停/恢复/编辑检查点，并在独立隔离会话中回放验证目标可达性与断言结果。
-- **AI 交接（MCP）与人工复验闭环**
+- **Agent 统一绑定与 AI 交接（MCP）闭环**
   - 内置本地 stdio MCP 服务（9 个标准契约工具：`project_get_contract`、`project_get_context`、`review_list`、`review_claim_batch`、`review_get`、`evidence_get`、`flow_get`、`review_submit_fix`、`review_finish_attempt`）。
-  - 支持 **Codex、Claude Code、DSH、Antigravity** 宿主配置生成、连接诊断与批次交接；AI 按最终文件 SHA-256 提交修复回报后，在石标内完成修订对比与人工通过/退回。
+  - 支持 **Codex、Claude Code、DSH、Antigravity** 四个本机 Agent 自动检测与幂等绑定：全局唯一 Skill（`~/.agents/skills/stonemark-ui-workflow/SKILL.md`）+ 软链挂载 + 全局指令锚点入口 + MCP 配置去重写入；AI 按最终文件 SHA-256 提交修复回报后，在石标内完成修订对比与人工通过/退回。
+  - 若本机尚未检测到任何 Agent，启动 Agent 执行时自动提醒，用户可随时在「设置 → Agent 接入」中手动同步或解绑。
 - **独立分享与交付导出**
   - 支持本机只读评审窗口分享（可设有效期与随时撤销）、独立可运行原型 ZIP 导出、评审包导出及工作区完整备份/恢复。
-- **现代桌面体验**
+- **首次运行产品引导与现代桌面体验**
+  - 首次启动提供 3 步快速上手导览（可跳过，并可在设置中随时重新打开）。
   - 可折叠左侧导航栏（`204px` 展开 / `60px` 图标栏，记住偏好，窄窗自动收拢）与全高右侧工作区。
   - 支持**浅色 / 深色 / 跟随系统**主题、**简体中文 / English 实时切换**（含 Electron 顶部原生菜单栏同步）及叠石冷启动动画。
 
@@ -119,6 +121,7 @@ node scripts/build-release.mjs --windows `
 ## 相关文档
 
 - [使用说明](docs/StoneMark-使用说明.md)
+- [首次引导与 Agent 统一绑定设计](docs/StoneMark-首次引导与Agent统一绑定设计.md)
 - [产品功能与架构设计](docs/StoneMark-产品功能与架构设计.md)
 - [方案 A 详细软件架构设计](docs/StoneMark-方案A详细软件架构设计.md)
 - [本地评审详细交互设计](docs/StoneMark-本地评审详细交互设计.md)

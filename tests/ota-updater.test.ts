@@ -426,8 +426,7 @@ test('原生菜单中英双平台包含「检查更新」入口，preload 暴露
   }
 
   const settingsSource = readFileSync('src/desktop/views/settings.js', 'utf8');
-  assert.match(settingsSource, /enhanceSelect\(sourceSelect,\s*\{\s*size:\s*'md',\s*className:\s*'c-dropdown-block'\s*\}\)/u);
-  assert.match(settingsSource, /enhanceSelect\(channelSelect,\s*\{\s*size:\s*'md',\s*className:\s*'c-dropdown-block'\s*\}\)/u);
+  assert.equal(settingsSource.includes('c-update-prefs'), false, '设置页关于卡片不应再渲染自动检查与高级更新源配置区');
   assert.equal(settingsSource.includes('c-update-mode-pill'), false, '设置页关于卡片不应再渲染更新模式标签');
   assert.equal(settingsSource.includes('macOS DMG 引导更新'), false, '设置页关于卡片不应再显示 macOS DMG 引导更新标签');
 });

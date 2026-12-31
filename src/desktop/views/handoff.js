@@ -13,14 +13,14 @@ const stateNames = {
   interrupted: ['已中断', 'draft'], unknown: ['等待确认', 'review'], failed: ['启动失败', 'draft'], stopped: ['已停止', 'draft'],
 };
 const runStatusLabels = {
-  starting: '正在启动 AI 宿主',
-  running: 'AI 宿主运行中',
+  starting: '正在启动 Agent',
+  running: 'Agent 运行中',
   waitingApproval: '等待权限确认',
-  stopping: '正在停止宿主任务',
-  succeeded: '宿主进程已结束',
-  failed: '宿主启动或运行失败',
-  stopped: '宿主任务已停止',
-  unknown: '宿主状态未知（等待确认）',
+  stopping: '正在停止 Agent 任务',
+  succeeded: 'Agent 进程已结束',
+  failed: 'Agent 启动或运行失败',
+  stopped: 'Agent 任务已停止',
+  unknown: 'Agent 状态未知（等待确认）',
 };
 const labelState = (value) => stateNames[value] || ['待处理', 'draft'];
 const apiMethod = (names) => names.find((name) => typeof window.stonemarkDesktop?.[name] === 'function');
@@ -206,7 +206,7 @@ export async function mountHandoff(root, params = {}, ctx = {}) {
     projectSelectDropdown,
   ]);
   const hostFilterGroup = h('div', { class: 'c-handoff-filter-group' }, [
-    h('span', { class: 'c-handoff-filter-label', text: 'AI 工具' }),
+    h('span', { class: 'c-handoff-filter-label', text: 'Agent' }),
     hostTabsEl,
   ]);
   const toolbar = h('div', { class: 'c-handoff-toolbar', dataset: { handoffToolbar: '' }, hidden: true }, [
@@ -215,6 +215,7 @@ export async function mountHandoff(root, params = {}, ctx = {}) {
   ]);
   page.append(head, toolbar, content); root.replaceChildren(page);
   let batches = []; let selected = null; let details = null; let batchInstruction = ''; let runs = []; let hostDiscovery = null; let host = 'codex'; let busy = false;
+  let agentAlert = null;
   let refreshSerial = 0;
   let pollTimer = null;
   let viewState = null;
@@ -560,15 +561,30 @@ export async function mountHandoff(root, params = {}, ctx = {}) {
     }
   }
 
-  async function startHost(previousRunId = null) {
+  async function startHost(previousRunId = null, options = {}) {
     if (!selected?.batchId || busy) return;
     const fn = apiMethod(['startAIHostRun', 'startAIHost']); if (!fn) return openAI();
     const normalizedPreviousRunId = typeof previousRunId === 'string' && previousRunId.trim()
       ? previousRunId.trim()
       : null;
     const targetHost = details?.host || selected?.host || host;
+    const skipReadinessCheck = Boolean(options?.skipReadinessCheck);
     busy = true; render();
     try {
+      if (!skipReadinessCheck && typeof window.stonemarkDesktop?.checkAgentLaunchReadiness === 'function') {
+        const readiness = await window.stonemarkDesktop.checkAgentLaunchReadiness(targetHost).catch(() => null);
+        if (readiness && readiness.needsReminder && readiness.needsReminder !== 'none') {
+          agentAlert = {
+            ...readiness,
+            targetHost,
+            previousRunId: normalizedPreviousRunId,
+          };
+          setMessage(readiness.reminderMessage || '请先前往「设置 → Agent 接入」检查并手动同步 Agent。', true);
+          toast(readiness.reminderTitle || '请先同步本机 Agent', { tone: 'warn' });
+          return;
+        }
+      }
+      agentAlert = null;
       await syncPreconfiguredHostBeforeStart(targetHost);
       const requestId = globalThis.crypto?.randomUUID?.() || `handoff-${Date.now()}`;
       await window.stonemarkDesktop[fn]({
@@ -577,12 +593,12 @@ export async function mountHandoff(root, params = {}, ctx = {}) {
         previousRunId: normalizedPreviousRunId,
       });
       setMessage(normalizedPreviousRunId
-        ? '已发起续接上次 AI 会话，正在连接并领取批次…'
-        : '已发起 AI 宿主启动，正在连接并领取批次…');
+        ? '已发起续接上次 Agent 会话，正在连接并领取批次…'
+        : '已发起 Agent 启动，正在连接并领取批次…');
       await selectBatch(selected.batchId, { silent: true });
     } catch (error) {
       const detail = cleanIpcError(error);
-      setMessage(detail ? `AI 宿主未能启动：${detail}` : 'AI 宿主未能启动。请检查宿主配置后重试。', true);
+      setMessage(detail ? `Agent 未能启动：${detail}` : 'Agent 未能启动。请前往「设置 → Agent 接入」检查配置或手动同步后重试。', true);
     } finally {
       busy = false;
       if (ctx.isCurrent?.()) render();
@@ -595,12 +611,12 @@ export async function mountHandoff(root, params = {}, ctx = {}) {
     busy = true; render();
     try {
       await window.stonemarkDesktop[fn](run.runId);
-      setMessage('已确认外部 AI 宿主已结束，现在可重新启动或续接会话。');
+      setMessage('已确认外部 Agent 已结束，现在可重新启动或续接会话。');
       batches = await fetchBatchesList().catch(() => batches);
       await selectBatch(selected.batchId, { silent: true });
     } catch (error) {
       const detail = cleanIpcError(error);
-      setMessage(detail ? `确认外部宿主结束失败：${detail}` : '确认外部宿主结束失败，请重试。', true);
+      setMessage(detail ? `确认外部 Agent 结束失败：${detail}` : '确认外部 Agent 结束失败，请重试。', true);
     } finally {
       busy = false;
       if (ctx.isCurrent?.()) render();
@@ -623,8 +639,8 @@ export async function mountHandoff(root, params = {}, ctx = {}) {
       if (!hasActiveRun) {
         const resumable = findLatestResumableRun(selected.batchId, details?.host || selected?.host || host);
         setMessage(resumable
-          ? '已准备继续剩余问题，可点击「启动 AI 宿主」或「续接上次会话」继续处理。'
-          : '已准备继续剩余问题，可点击「启动 AI 宿主」继续处理。');
+          ? '已准备继续剩余问题，可点击「启动 Agent」或「续接上次会话」继续处理。'
+          : '已准备继续剩余问题，可点击「启动 Agent」继续处理。');
       } else {
         setMessage('已准备继续剩余问题。');
       }
@@ -709,7 +725,7 @@ export async function mountHandoff(root, params = {}, ctx = {}) {
         }
         toast('补充说明已保存，请刷新或使用上方交接指令让 AI 续接处理。');
       } else {
-        toast('补充说明已保存，可继续补充其他条目或点击上方「续接上次会话 / 启动 AI 宿主」。');
+        toast('补充说明已保存，可继续补充其他条目或点击上方「续接上次会话 / 启动 Agent」。');
         setMessage('补充说明已保存。AI 下次领取当前批次时，将仅处理剩余待处理问题并读取最新补充说明。');
       }
       await selectBatch(selected.batchId, { silent: true });
@@ -753,10 +769,10 @@ export async function mountHandoff(root, params = {}, ctx = {}) {
   }
 
   function buildRunBannerInfo(state, activeRun, latestRun) {
-    const hostLabel = hostNames[host] || host || 'AI';
+    const hostLabel = hostNames[host] || host || 'Agent';
     if (activeRun) {
-      const title = `${runStatusLabels[activeRun.status] || '宿主运行中'}（${hostLabel}）`;
-      const text = activeRun.message || '宿主已启动，等待通过 MCP 领取批次并汇报处理进度。';
+      const title = `${runStatusLabels[activeRun.status] || 'Agent 运行中'}（${hostLabel}）`;
+      const text = activeRun.message || 'Agent 已启动，等待通过 MCP 领取批次并汇报处理进度。';
       return {
         key: `active|${title}|${text}`,
         node: h('div', { class: 'c-handoff-run-banner c-run-active', role: 'status' }, [
@@ -766,10 +782,10 @@ export async function mountHandoff(root, params = {}, ctx = {}) {
       };
     }
     if (latestRun && ['failed', 'stopped', 'unknown'].includes(latestRun.status)) {
-      const title = `${runStatusLabels[latestRun.status] || '宿主任务异常'}（${hostLabel}）`;
+      const title = `${runStatusLabels[latestRun.status] || 'Agent 任务异常'}（${hostLabel}）`;
       const defaultHint = latestRun.status === 'unknown' && !latestRun.owned
-        ? '检测到未由当前窗口托管的宿主运行记录。如确认外部宿主进程已结束，请点击「确认外部宿主已结束」解除当前状态。'
-        : '宿主未能完成本次批次处理。请检查「配置 AI 接入」中的可执行文件路径，或点击「复制交接指令」在当前 AI 对话中继续。';
+        ? '检测到未由当前窗口托管的 Agent 运行记录。如确认外部 Agent 进程已结束，请点击「确认外部 Agent 已结束」解除当前状态。'
+        : 'Agent 未能完成本次批次处理。请检查「配置 Agent 接入」中的可执行文件路径或手动同步绑定，或点击「复制交接指令」在当前对话中继续。';
       const text = latestRun.message || defaultHint;
       return {
         key: `error|${title}|${text}`,
@@ -780,10 +796,10 @@ export async function mountHandoff(root, params = {}, ctx = {}) {
       };
     }
     if (state === 'queued') {
-      const title = '批次已创建，等待 AI 领取';
+      const title = '批次已创建，等待 Agent 领取';
       const cliNote = hostDiscovery?.available
-        ? `已检测到本机 ${hostLabel} 命令：点击「启动 AI 宿主」可自动开始处理；也可以点击「复制交接指令」直接发给正在使用的 AI 对话。`
-        : `${hostDiscovery?.message || `尚未检测到本机 ${hostLabel} CLI 命令。`}推荐直接点击「复制交接指令」发给当前 AI 对话处理，或先前往「配置 AI 接入」指定命令路径。`;
+        ? `已检测到本机 ${hostLabel} 命令：点击「启动 Agent」可自动开始处理；也可以点击「复制交接指令」直接发给正在使用的 Agent 对话。`
+        : `${hostDiscovery?.message || `尚未检测到本机 ${hostLabel} CLI 命令。`}推荐直接点击「复制交接指令」发给当前对话处理，或先前往「配置 Agent 接入」手动同步与指定命令路径。`;
       return {
         key: `queued|${title}|${cliNote}`,
         node: h('div', { class: 'c-handoff-run-banner', role: 'status' }, [
@@ -803,9 +819,9 @@ export async function mountHandoff(root, params = {}, ctx = {}) {
     addEvent(batchCreated, '待领取：问题已加入交接批次');
     const orderedRuns = [...runs].sort((a, b) => new Date(a.createdAt || a.startedAt || a.updatedAt || 0).getTime() - new Date(b.createdAt || b.startedAt || b.updatedAt || 0).getTime());
     for (const run of orderedRuns) {
-      addEvent(run.createdAt || run.startedAt, `${hostNames[run.host] || 'AI'}：已发起宿主启动`);
+      addEvent(run.createdAt || run.startedAt, `${hostNames[run.host] || 'Agent'}：已发起 Agent 启动`);
       if (run.approval?.createdAt || run.approval?.requestedAt || run.approvalAt) {
-        addEvent(run.approval?.createdAt || run.approval?.requestedAt || run.approvalAt, '授权：宿主权限已请求');
+        addEvent(run.approval?.createdAt || run.approval?.requestedAt || run.approvalAt, '授权：Agent 权限已请求');
       }
       if (['failed', 'stopped', 'unknown'].includes(run.status)) {
         addEvent(run.updatedAt || run.completedAt || run.finishedAt, `${hostNames[run.host] || 'AI'}：${run.message || runStatusLabels[run.status]}`);
@@ -894,7 +910,7 @@ export async function mountHandoff(root, params = {}, ctx = {}) {
 
   function renderActionsInto(vs, state, activeRun, latestRun) {
     const canStart = !activeRun && !['running', 'processing', 'inProgress', 'done', 'finished'].includes(state);
-    const startLabel = latestRun?.status === 'failed' ? '重新启动 AI 宿主' : '启动 AI 宿主';
+    const startLabel = latestRun?.status === 'failed' ? '重新启动 Agent' : '启动 Agent';
     const currentBatchId = selected?.batchId || details?.batchId || null;
     const currentHost = details?.host || selected?.host || host;
     const resumableRun = canStart ? findLatestResumableRun(currentBatchId, currentHost) : null;
@@ -914,7 +930,7 @@ export async function mountHandoff(root, params = {}, ctx = {}) {
     vs.actionsKey = nextKey;
     const buttons = [
       button([iconEl('copy'), h('span', { text: '复制交接指令' })], { tone: 'primary', title: '复制交接指令到剪贴板', onClick: copyInstruction }),
-      button([iconEl('settings'), h('span', { text: '配置 AI 接入' })], { title: '配置 AI 宿主与 MCP 接入', onClick: () => navigate('/settings?tab=ai') }),
+      button([iconEl('settings'), h('span', { text: '配置 Agent 接入' })], { title: '配置本机 Agent 绑定与 MCP 接入', onClick: () => navigate('/settings?tab=ai') }),
     ];
     if (canStart) {
       buttons.push(button([iconEl('play'), h('span', { text: startLabel })], {
@@ -933,16 +949,16 @@ export async function mountHandoff(root, params = {}, ctx = {}) {
       }));
     }
     if (canConfirmUnknownExit) {
-      buttons.push(button([iconEl('check'), h('span', { text: '确认外部宿主已结束' })], {
-        title: '确认外部宿主进程已退出并解除等待确认状态',
+      buttons.push(button([iconEl('check'), h('span', { text: '确认外部 Agent 已结束' })], {
+        title: '确认外部 Agent 进程已退出并解除等待确认状态',
         dataset: { handoffConfirmExit: unknownRun.runId },
         onClick: () => void confirmUnknownExit(unknownRun),
         disabled: busy,
       }));
     }
     if (canStop) {
-      buttons.push(button([iconEl('stop'), h('span', { text: '停止任务' })], { title: '停止当前 AI 宿主任务', onClick: async () => {
-        try { await window.stonemarkDesktop.stopAIHostRun(activeRun.runId); setMessage('已请求停止 AI 宿主任务。'); }
+      buttons.push(button([iconEl('stop'), h('span', { text: '停止任务' })], { title: '停止当前 Agent 任务', onClick: async () => {
+        try { await window.stonemarkDesktop.stopAIHostRun(activeRun.runId); setMessage('已请求停止 Agent 任务。'); }
         catch (error) { const detail = cleanIpcError(error); setMessage(detail ? `停止任务失败：${detail}` : '停止任务失败，请重试。', true); }
       } }));
     }
@@ -960,14 +976,73 @@ export async function mountHandoff(root, params = {}, ctx = {}) {
 
   function renderBannerInto(vs, state, activeRun, latestRun) {
     const banner = buildRunBannerInfo(state, activeRun, latestRun);
-    if (vs.bannerKey === banner.key) return;
-    vs.bannerKey = banner.key;
-    if (banner.node) {
-      vs.bannerSlot.hidden = false;
-      vs.bannerSlot.replaceChildren(banner.node);
-    } else {
-      vs.bannerSlot.hidden = true;
-      vs.bannerSlot.replaceChildren();
+    if (vs.bannerKey !== banner.key) {
+      vs.bannerKey = banner.key;
+      if (banner.node) {
+        vs.bannerSlot.hidden = false;
+        vs.bannerSlot.replaceChildren(banner.node);
+      } else {
+        vs.bannerSlot.hidden = true;
+        vs.bannerSlot.replaceChildren();
+      }
+    }
+    const alertKey = agentAlert
+      ? `${agentAlert.needsReminder}|${agentAlert.targetHost || ''}|${agentAlert.reminderTitle || ''}|${agentAlert.reminderMessage || ''}`
+      : 'none';
+    if (vs.agentAlertKey !== alertKey) {
+      vs.agentAlertKey = alertKey;
+      if (!agentAlert) {
+        vs.agentAlertSlot.hidden = true;
+        vs.agentAlertSlot.replaceChildren();
+      } else {
+        const currentAlert = agentAlert;
+        const alertActions = [];
+        if (
+          ['target_not_bound', 'target_outdated'].includes(currentAlert.needsReminder)
+          && typeof window.stonemarkDesktop?.bindAgent === 'function'
+        ) {
+          alertActions.push(button('同步并继续启动', {
+            size: 'sm',
+            tone: 'primary',
+            dataset: { handoffSyncAndStart: '' },
+            onClick: async () => {
+              const res = await window.stonemarkDesktop.bindAgent(currentAlert.targetHost).catch(() => null);
+              if (res?.ok) {
+                agentAlert = null;
+                toast('Agent 绑定已同步', { tone: 'success' });
+                await startHost(currentAlert.previousRunId, { skipReadinessCheck: true });
+              } else {
+                setMessage(res?.error || '同步失败，请前往「设置 → Agent 接入」手动检查。', true);
+              }
+            },
+          }));
+        }
+        alertActions.push(button('前往设置手动同步', {
+          size: 'sm',
+          tone: ['no_agent_found', 'target_not_installed'].includes(currentAlert.needsReminder) ? 'primary' : undefined,
+          dataset: { handoffOpenAgentSettings: '' },
+          onClick: () => navigate('/settings?tab=ai'),
+        }));
+        alertActions.push(button('知道了', {
+          size: 'sm',
+          class: 'c-ghost',
+          dataset: { handoffDismissAgentAlert: '' },
+          onClick: () => {
+            agentAlert = null;
+            render();
+          },
+        }));
+        vs.agentAlertSlot.hidden = false;
+        vs.agentAlertSlot.replaceChildren(h('div', {
+          class: 'c-handoff-agent-alert',
+          role: 'alert',
+          dataset: { handoffAgentAlert: currentAlert.needsReminder },
+        }, [
+          h('strong', { text: currentAlert.reminderTitle || '未检测到可用的本机 Agent' }),
+          h('p', { text: currentAlert.reminderMessage || '请前往「设置 → Agent 接入」手动同步本机 Agent。' }),
+          h('div', { class: 'c-handoff-agent-alert-actions' }, alertActions),
+        ]));
+      }
     }
   }
 
@@ -1043,7 +1118,7 @@ export async function mountHandoff(root, params = {}, ctx = {}) {
         size: 'sm',
         class: 'c-handoff-clarify-btn',
         disabled: Boolean(activeRun),
-        title: activeRun ? 'AI 宿主正在运行，请等待结束后再补充' : '原地补充具体修改要求并续接 AI 处理',
+        title: activeRun ? 'Agent 正在运行，请等待结束后再补充' : '原地补充具体修改要求并续接 Agent 处理',
         dataset: { clarifyIssue: issueId },
         onClick: () => {
           if (expandedClarifyIds.has(issueId)) expandedClarifyIds.delete(issueId);
@@ -1197,7 +1272,7 @@ export async function mountHandoff(root, params = {}, ctx = {}) {
         const key = nextKeys[index];
         const issueId = item.reviewId || item.id || '';
         const [label, tone] = itemStatus(item);
-        const noteText = item.report?.note || (activeRun ? 'AI 宿主已启动，等待领取并处理' : '等待 AI 领取并回报');
+        const noteText = item.report?.note || (activeRun ? 'Agent 已启动，等待领取并处理' : '等待 Agent 领取并回报');
         const titleEl = h('strong', { text: item.title || item.draft?.fields?.expected || '问题' });
         const noteEl = h('p', { class: 'c-muted', text: noteText });
         const clarifiedBannerEl = h('p', { class: 'c-handoff-clarified-note', hidden: true });
@@ -1247,7 +1322,7 @@ export async function mountHandoff(root, params = {}, ctx = {}) {
       entry.rowEl.classList.toggle('c-is-blocked', Boolean(isBlockedClarificationItem(item) && !clarifiedNotes.has(issueId)));
       const nextTitle = item.title || item.draft?.fields?.expected || '问题';
       if (entry.titleEl.textContent !== nextTitle) entry.titleEl.textContent = nextTitle;
-      const nextNote = item.report?.note || (activeRun ? 'AI 宿主已启动，等待领取并处理' : '等待 AI 领取并回报');
+      const nextNote = item.report?.note || (activeRun ? 'Agent 已启动，等待领取并处理' : '等待 Agent 领取并回报');
       if (entry.noteEl.textContent !== nextNote) entry.noteEl.textContent = nextNote;
       const [label, tone] = itemStatus(item);
       const nextStatusKey = `${label}|${tone}`;
@@ -1396,6 +1471,7 @@ export async function mountHandoff(root, params = {}, ctx = {}) {
       h('div', { class: 'c-handoff-progress-track' }, [progressFillEl]),
     ]);
     const actionsEl = h('div', { class: 'c-actions' });
+    const agentAlertSlot = h('div', { class: 'c-handoff-agent-alert-slot', hidden: true });
     const bannerSlot = h('div', { class: 'c-handoff-banner-slot', hidden: true });
     const instructionWrap = h('div', { class: 'c-handoff-instruction-wrap', hidden: true });
     const overviewCard = card([
@@ -1406,6 +1482,7 @@ export async function mountHandoff(root, params = {}, ctx = {}) {
       ]),
       progressEl,
       actionsEl,
+      agentAlertSlot,
       bannerSlot,
       instructionWrap,
     ], { class: 'c-handoff-card' });
@@ -1441,6 +1518,8 @@ export async function mountHandoff(root, params = {}, ctx = {}) {
       progressFillEl,
       actionsEl,
       actionsKey: '',
+      agentAlertSlot,
+      agentAlertKey: '',
       bannerSlot,
       bannerKey: '',
       instructionWrap,

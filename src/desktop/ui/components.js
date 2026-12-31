@@ -586,7 +586,7 @@ export function hostDisplayName(host) {
 export function hostSelectControl({
   value = getDefaultAIHost(),
   onChange = () => {},
-  ariaLabel = '选择 AI 宿主',
+  ariaLabel = '选择 Agent',
   className = 'c-wb-select c-host-select',
   size = 'sm',
   placement = 'bottom-start',

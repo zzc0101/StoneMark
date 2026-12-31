@@ -123,7 +123,7 @@ test('应用全局偏好向后兼容旧版 app-preferences.json 并严格校验 
   assert.equal(DEFAULT_APP_PREFERENCES.startupPage, 'home');
   assert.equal(DEFAULT_APP_PREFERENCES.defaultExportDir, null);
 
-  // 2) 旧版偏好文件（不含 startupPage、defaultExportDir 与 update）自动补齐默认值
+  // 2) 旧版偏好文件（不含 startupPage、defaultExportDir、update 与 onboarding）自动补齐默认值
   const legacy = parseAppPreferences({
     defaultViewport: { mode: 'desktop', width: 1440, height: 900, zoom: 75 },
     defaultAIHost: 'claude-code',
@@ -140,9 +140,14 @@ test('应用全局偏好向后兼容旧版 app-preferences.json 并严格校验 
       customFeedUrl: '',
       skippedVersion: null,
     },
+    onboarding: {
+      completed: false,
+      completedVersion: null,
+      completedAt: null,
+    },
   });
 
-  // 3) 增量更新 startupPage 与 defaultExportDir，保留原有字段
+  // 3) 增量更新 startupPage、defaultExportDir 与 onboarding，保留原有字段
   const updated = mergeAppPreferences(legacy, {
     startupPage: 'projects',
     defaultExportDir: '  /Users/demo/Exports  ',
@@ -159,7 +164,19 @@ test('应用全局偏好向后兼容旧版 app-preferences.json 并严格校验 
       customFeedUrl: '',
       skippedVersion: null,
     },
+    onboarding: {
+      completed: false,
+      completedVersion: null,
+      completedAt: null,
+    },
   });
+
+  const onboardingDone = mergeAppPreferences(updated, {
+    onboarding: { completed: true, completedVersion: '0.1.0', completedAt: '2026-12-31T00:00:00.000Z' },
+  });
+  assert.equal(onboardingDone.onboarding.completed, true);
+  assert.equal(onboardingDone.onboarding.completedVersion, '0.1.0');
+  assert.equal(onboardingDone.startupPage, 'projects');
 
   // 4) 未传 defaultExportDir / startupPage 时增量更新其他字段不覆盖既有值
   const partial = mergeAppPreferences(updated, { defaultAIHost: 'antigravity' });
@@ -474,4 +491,81 @@ test('preload.cjs 暴露全部新增与扩展设置 IPC，main.ts 正确注册�
   assert.match(mainSource, /ipcMain\.handle\('d15:restart-service'[\s\S]*?recoverStaleWorkspaceServiceEndpoint[\s\S]*?ensureWorkspaceServiceReady[\s\S]*?requestWorkspaceContext[\s\S]*?d05:product-preview-signal[\s\S]*?type:\s*'service-ready'/u);
   assert.match(mainSource, /ipcMain\.handle\('d15:settings-get', async \(event, rawWorkspaceId\?: unknown\)/u);
   assert.match(mainSource, /ipcMain\.handle\('d15:settings-save', async \(event, input, expectedWorkspaceId, rawOptions\)/u);
+});
+
+test('Agent 启动就绪判定与 d18:* 绑定 IPC 通道完整贯通', async () => {
+  const { evaluateAgentLaunchReadiness } = await loadMainExportsWithElectronMock();
+  const { api, invocations } = loadPreloadApi();
+
+  assert.equal(typeof api.listAgentBindings, 'function');
+  assert.equal(typeof api.syncAllAgentBindings, 'function');
+  assert.equal(typeof api.bindAgent, 'function');
+  assert.equal(typeof api.unbindAgent, 'function');
+  assert.equal(typeof api.checkAgentLaunchReadiness, 'function');
+  assert.equal(typeof api.onAgentBindingsChanged, 'function');
+
+  await api.listAgentBindings();
+  await api.syncAllAgentBindings();
+  await api.bindAgent('codex');
+  await api.unbindAgent('codex');
+  await api.checkAgentLaunchReadiness('claude-code');
+
+  assert.deepEqual(invocations.map((item) => item.channel), [
+    'd18:list-agent-bindings',
+    'd18:sync-all-agents',
+    'd18:bind-agent',
+    'd18:unbind-agent',
+    'd18:check-agent-launch-readiness',
+  ]);
+  assert.deepEqual(invocations[4]?.args, ['claude-code']);
+
+  const baseAgent = {
+    agent: 'codex' as const,
+    label: 'Codex',
+    installed: false,
+    executableAvailable: false,
+    command: null,
+    discoveryMessage: '未找到 codex',
+    status: 'not_installed' as const,
+    mcpState: 'unbound' as const,
+    skillState: 'unbound' as const,
+    anchorState: 'unbound' as const,
+    mcpPath: '/tmp/.codex/config.toml',
+    skillLinkPath: '/tmp/.codex/skills/stonemark-ui-workflow',
+    canonicalSkillPath: '/tmp/.agents/skills/stonemark-ui-workflow/SKILL.md',
+    anchorPath: '/tmp/.codex/AGENTS.md',
+    userUnbound: false,
+    lastSyncedAt: null,
+    message: '未检测到本机安装该 Agent',
+  };
+  const emptyOverview = {
+    agents: [baseAgent],
+    summary: {
+      total: 1,
+      installedCount: 0,
+      executableCount: 0,
+      boundCount: 0,
+      outdatedCount: 0,
+      anyInstalled: false,
+      anyExecutable: false,
+      anyBound: false,
+      canonicalSkillDir: '/tmp/.agents/skills/stonemark-ui-workflow',
+      canonicalSkillPath: '/tmp/.agents/skills/stonemark-ui-workflow/SKILL.md',
+      bundleVersion: 1,
+    },
+  };
+  const noAgent = evaluateAgentLaunchReadiness(emptyOverview, 'codex');
+  assert.equal(noAgent.needsReminder, 'no_agent_found');
+
+  const unboundOverview = {
+    agents: [{ ...baseAgent, installed: true, executableAvailable: true, status: 'unbound' as const }],
+    summary: { ...emptyOverview.summary, installedCount: 1, executableCount: 1, anyInstalled: true, anyExecutable: true },
+  };
+  assert.equal(evaluateAgentLaunchReadiness(unboundOverview, 'codex').needsReminder, 'target_not_bound');
+
+  const boundOverview = {
+    agents: [{ ...baseAgent, installed: true, executableAvailable: true, status: 'bound' as const, mcpState: 'bound' as const, skillState: 'bound' as const, anchorState: 'bound' as const }],
+    summary: { ...emptyOverview.summary, installedCount: 1, executableCount: 1, boundCount: 1, anyInstalled: true, anyExecutable: true, anyBound: true },
+  };
+  assert.equal(evaluateAgentLaunchReadiness(boundOverview, 'codex').needsReminder, 'none');
 });

@@ -148,7 +148,7 @@ export function mountUpdateBanner(host, options = {}) {
       );
     } else if (snap.status === 'checking_guard') {
       title = en ? 'Checking workspace safety…' : '正在检查工作区与任务空闲状态…';
-      subtitle = en ? 'Ensuring no recording, export, or AI host task is interrupted.' : '正在确认无录制、导出或 AI 宿主任务运行。';
+      subtitle = en ? 'Ensuring no recording, export, or Agent task is interrupted.' : '正在确认无录制、导出或 Agent 任务运行。';
     } else if (snap.status === 'blocked') {
       title = en ? 'Update paused by active tasks' : '存在活动任务，已暂缓安装更新';
       subtitle = snap.blockers?.[0]?.message || (en ? 'Finish active tasks and try again.' : '请先结束当前活动任务后重试。');

@@ -47,6 +47,15 @@ import { aiHostConfigurationPayloadSchema, aiHostRunCreateInputSchema, aiHostRun
 import { getAIHostConfiguration, saveAIHostConfiguration, listAIHostRuns, getAIHostRun, createAIHostRun, updateAIHostRun, confirmAIHostRunExit } from '../workspace-service/client.js';
 import { AIHostRuntime, type AIHostRuntimeState, type HostExit, type HostApproval, createAIHostRunOnce, stableAIHostRunId } from './ai-host-runtime.js';
 import { discoverHostCommand, launchAIHost } from './ai-host-adapters.js';
+import {
+  bindAgent,
+  inspectAllAgentBindings,
+  syncDetectedAgents,
+  unbindAgent,
+  type AgentBindingsOverview,
+  type AgentBindingStatus,
+  type AgentId,
+} from './agent-bindings.js';
 import { canResumeFrom } from './ai-host-runtime.js';
 import { sendPreviewTestInput } from './preview-test-input.js';
 import { closeComparisonResources, comparisonAnchor, comparisonScroll, comparisonTarget, comparisonWindowTitle, ComparisonOperationTracker, openCurrentComparisonResource, ReviewComparison } from './review-comparison.js';
@@ -79,6 +88,7 @@ const themePreferencePath = () => path.join(app.getPath('userData'), 'preference
 const appPreferencesPath = () => path.join(app.getPath('userData'), 'app-preferences.json');
 const shareSessionsPath = () => path.join(app.getPath('userData'), 'share-sessions.json');
 const recentDeliveriesPath = () => path.join(app.getPath('userData'), 'recent-deliveries.json');
+const agentBindingsManifestPath = () => path.join(app.getPath('userData'), 'agent-bindings.json');
 const themePreferenceSchema = z.enum(['system', 'light', 'dark']);
 const localePreferenceSchema = z.enum(['zh-CN', 'en-US']);
 const defaultExportDirSchema = z.union([
@@ -90,6 +100,17 @@ const defaultExportDirSchema = z.union([
       return trimmed.length === 0 ? null : trimmed;
     }),
 ]).default(null);
+const appOnboardingPreferencesSchema = z.object({
+  completed: z.boolean().default(false),
+  completedVersion: z.string().nullable().default(null),
+  completedAt: z.string().nullable().default(null),
+}).default({ completed: false, completedVersion: null, completedAt: null });
+export type AppOnboardingPreferences = z.infer<typeof appOnboardingPreferencesSchema>;
+export const DEFAULT_APP_ONBOARDING_PREFERENCES: AppOnboardingPreferences = {
+  completed: false,
+  completedVersion: null,
+  completedAt: null,
+};
 const appPreferencesSchema = z.object({
   defaultViewport: z.object({
     mode: z.enum(['responsive', 'desktop', 'mobile', 'custom']).default('responsive'),
@@ -101,6 +122,7 @@ const appPreferencesSchema = z.object({
   startupPage: z.enum(['home', 'projects']).default('home'),
   defaultExportDir: defaultExportDirSchema,
   update: appUpdatePreferencesSchema.default({ ...DEFAULT_APP_UPDATE_PREFERENCES }),
+  onboarding: appOnboardingPreferencesSchema,
 });
 export type AppPreferences = z.infer<typeof appPreferencesSchema>;
 export const DEFAULT_APP_PREFERENCES: AppPreferences = {
@@ -109,6 +131,7 @@ export const DEFAULT_APP_PREFERENCES: AppPreferences = {
   startupPage: 'home',
   defaultExportDir: null,
   update: { ...DEFAULT_APP_UPDATE_PREFERENCES },
+  onboarding: { ...DEFAULT_APP_ONBOARDING_PREFERENCES },
 };
 export type WorkspaceServiceStatusWithLatency = WorkspaceServiceStatus & { latencyMs: number };
 export type OpenDataDirectoryResult = { ok: boolean; path: string; error?: string };
@@ -130,6 +153,13 @@ export function mergeAppPreferences(current: AppPreferences, value: unknown): Ap
     }
     nextUpdate = { ...current.update, ...(input.update as Record<string, unknown>) };
   }
+  let nextOnboarding: unknown = current.onboarding;
+  if (Object.hasOwn(input, 'onboarding') && input.onboarding !== undefined) {
+    if (input.onboarding === null || typeof input.onboarding !== 'object' || Array.isArray(input.onboarding)) {
+      throw new Error('首次引导偏好参数无效');
+    }
+    nextOnboarding = { ...current.onboarding, ...(input.onboarding as Record<string, unknown>) };
+  }
   return appPreferencesSchema.parse({
     defaultViewport: input.defaultViewport !== undefined ? input.defaultViewport : current.defaultViewport,
     defaultAIHost: input.defaultAIHost !== undefined ? input.defaultAIHost : current.defaultAIHost,
@@ -138,6 +168,7 @@ export function mergeAppPreferences(current: AppPreferences, value: unknown): Ap
       ? input.defaultExportDir
       : current.defaultExportDir,
     update: nextUpdate,
+    onboarding: nextOnboarding,
   });
 }
 export type SuggestedParentProject = {
@@ -524,6 +555,133 @@ function dispatchCheckForUpdates(): void {
   }
 }
 
+export type AgentLaunchReadiness = {
+  anyInstalled: boolean;
+  anyExecutable: boolean;
+  anyBound: boolean;
+  targetAgent: AgentBindingStatus | null;
+  needsReminder: 'none' | 'no_agent_found' | 'target_not_installed' | 'target_not_bound' | 'target_outdated';
+  reminderTitle: string;
+  reminderMessage: string;
+  overview: AgentBindingsOverview;
+};
+
+export function evaluateAgentLaunchReadiness(
+  overview: AgentBindingsOverview,
+  targetAgentId?: AgentId | null,
+): AgentLaunchReadiness {
+  const targetAgent = targetAgentId
+    ? overview.agents.find((item) => item.agent === targetAgentId) ?? null
+    : null;
+  if (!overview.summary.anyInstalled) {
+    return {
+      anyInstalled: false,
+      anyExecutable: false,
+      anyBound: false,
+      targetAgent,
+      needsReminder: 'no_agent_found',
+      reminderTitle: '未检测到本机可用的 Agent',
+      reminderMessage: '当前电脑上尚未检测到受支持的 Agent（Codex、Claude Code、Antigravity、DSH）。请先安装任意 Agent，或在「设置 → Agent 接入」中手动配置与同步。',
+      overview,
+    };
+  }
+  if (targetAgent && !targetAgent.installed && !targetAgent.executableAvailable) {
+    return {
+      anyInstalled: overview.summary.anyInstalled,
+      anyExecutable: overview.summary.anyExecutable,
+      anyBound: overview.summary.anyBound,
+      targetAgent,
+      needsReminder: 'target_not_installed',
+      reminderTitle: `未检测到 ${targetAgent.label}`,
+      reminderMessage: `当前批次指定的 Agent（${targetAgent.label}）未在本机检测到。请安装 ${targetAgent.label}，或前往「设置 → Agent 接入」手动指定命令路径并同步绑定。`,
+      overview,
+    };
+  }
+  if (targetAgent && targetAgent.status === 'unbound') {
+    return {
+      anyInstalled: overview.summary.anyInstalled,
+      anyExecutable: overview.summary.anyExecutable,
+      anyBound: overview.summary.anyBound,
+      targetAgent,
+      needsReminder: 'target_not_bound',
+      reminderTitle: `${targetAgent.label} 尚未绑定 StoneMark`,
+      reminderMessage: `已检测到 ${targetAgent.label}，但尚未同步 StoneMark 的 MCP 与全局 Skill 配置。可点击下方「同步并继续」，或前往「设置 → Agent 接入」手动同步。`,
+      overview,
+    };
+  }
+  if (targetAgent && (targetAgent.status === 'outdated' || targetAgent.status === 'error')) {
+    return {
+      anyInstalled: overview.summary.anyInstalled,
+      anyExecutable: overview.summary.anyExecutable,
+      anyBound: overview.summary.anyBound,
+      targetAgent,
+      needsReminder: 'target_outdated',
+      reminderTitle: `${targetAgent.label} 绑定配置需要更新`,
+      reminderMessage: `${targetAgent.label} 的 StoneMark 绑定配置已过期或不完整。建议先同步最新配置再启动执行，或在「设置 → Agent 接入」中手动同步。`,
+      overview,
+    };
+  }
+  return {
+    anyInstalled: overview.summary.anyInstalled,
+    anyExecutable: overview.summary.anyExecutable,
+    anyBound: overview.summary.anyBound,
+    targetAgent,
+    needsReminder: 'none',
+    reminderTitle: '',
+    reminderMessage: '',
+    overview,
+  };
+}
+
+let startupAgentBindTimer: NodeJS.Timeout | null = null;
+let agentBindOperation: Promise<unknown> = Promise.resolve();
+
+function makeGlobalAgentMcpServer(): HandoffServer {
+  return handoffServer({
+    execPath: process.execPath,
+    appRoot,
+    pipe: workspaceEndpoint(),
+    dataDirectory: process.env.STONEMARK_DATA_DIR,
+  });
+}
+
+function buildAgentBindingOptions() {
+  return {
+    mcpServer: makeGlobalAgentMcpServer(),
+    manifestPath: agentBindingsManifestPath(),
+    appVersion: applicationVersion(),
+  };
+}
+
+function broadcastAgentBindingsChanged(overview: AgentBindingsOverview): void {
+  if (!windowRef || windowRef.isDestroyed()) return;
+  try {
+    windowRef.webContents.send('d18:agent-bindings-changed', overview);
+  } catch { /* 窗口尚未就绪或已销毁时忽略 */ }
+}
+
+function runSerializedAgentBinding<T>(operation: () => Promise<T>): Promise<T> {
+  const next = agentBindOperation.catch(() => undefined).then(operation);
+  agentBindOperation = next.catch(() => undefined);
+  return next;
+}
+
+function scheduleStartupAgentBindingSync(): void {
+  if (process.env.STONEMARK_DISABLE_AUTO_AGENT_BIND === '1') return;
+  if (startupAgentBindTimer) clearTimeout(startupAgentBindTimer);
+  startupAgentBindTimer = setTimeout(() => {
+    startupAgentBindTimer = null;
+    if (quittingCleanly) return;
+    void runSerializedAgentBinding(async () => {
+      const result = await syncDetectedAgents({ ...buildAgentBindingOptions(), autoMode: true });
+      broadcastAgentBindingsChanged(result.overview);
+    }).catch((error) => {
+      logWorkspaceService(`启动自动同步 Agent 绑定失败：${error instanceof Error ? error.message : String(error)}`);
+    });
+  }, 1200);
+  startupAgentBindTimer.unref?.();
+}
+
 function scheduleStartupUpdateCheck(): void {
   const manager = ensureUpdateManager();
   void manager.initialize().catch(() => undefined);
@@ -564,6 +722,7 @@ async function readAppPreferences(): Promise<AppPreferences> {
       ...DEFAULT_APP_PREFERENCES,
       defaultViewport: { ...DEFAULT_APP_PREFERENCES.defaultViewport },
       update: { ...DEFAULT_APP_PREFERENCES.update },
+      onboarding: { ...DEFAULT_APP_ONBOARDING_PREFERENCES },
     };
   }
 }
@@ -3966,7 +4125,7 @@ function registerIpc(): void {
       assertAIHostLaunchAllowed(owner, runId);
       const discovery = await discoverHostCommand(configuration);
       assertAIHostLaunchAllowed(owner, runId);
-      if (!discovery.available || !discovery.command) throw new Error(discovery.message || '未找到可用的 AI 宿主命令');
+      if (!discovery.available || !discovery.command) throw new Error(discovery.message || '未找到可用的 Agent 命令，请先安装对应 Agent 或前往「设置 → Agent 接入」手动配置与同步');
       const pipe = workspaceEndpoint();
       const mcpServer = handoffServer({ execPath: process.execPath, appRoot, workspaceId: owner, pipe, dataDirectory: process.env.STONEMARK_DATA_DIR });
       const mcpConfigPath = await writeAIHostMcpConfiguration(owner, createdResult.run, mcpServer);
@@ -4851,6 +5010,40 @@ function registerIpc(): void {
     await ensureUpdateManager().openReleasePage();
     return true;
   });
+  ipcMain.handle('d18:list-agent-bindings', async (event) => {
+    senderIsShell(event);
+    return await runSerializedAgentBinding(() => inspectAllAgentBindings(buildAgentBindingOptions()));
+  });
+  ipcMain.handle('d18:sync-all-agents', async (event) => {
+    senderIsShell(event);
+    const result = await runSerializedAgentBinding(() => syncDetectedAgents({ ...buildAgentBindingOptions(), autoMode: false }));
+    broadcastAgentBindingsChanged(result.overview);
+    return result;
+  });
+  ipcMain.handle('d18:bind-agent', async (event, rawAgent: unknown) => {
+    senderIsShell(event);
+    const agent = feedbackHostSchema.parse(rawAgent);
+    const result = await runSerializedAgentBinding(() => bindAgent(agent, buildAgentBindingOptions()));
+    const overview = await runSerializedAgentBinding(() => inspectAllAgentBindings(buildAgentBindingOptions()));
+    broadcastAgentBindingsChanged(overview);
+    return { ...result, overview };
+  });
+  ipcMain.handle('d18:unbind-agent', async (event, rawAgent: unknown) => {
+    senderIsShell(event);
+    const agent = feedbackHostSchema.parse(rawAgent);
+    const result = await runSerializedAgentBinding(() => unbindAgent(agent, buildAgentBindingOptions()));
+    const overview = await runSerializedAgentBinding(() => inspectAllAgentBindings(buildAgentBindingOptions()));
+    broadcastAgentBindingsChanged(overview);
+    return { ...result, overview };
+  });
+  ipcMain.handle('d18:check-agent-launch-readiness', async (event, rawAgent?: unknown) => {
+    senderIsShell(event);
+    const targetAgent = rawAgent === undefined || rawAgent === null || rawAgent === ''
+      ? null
+      : feedbackHostSchema.parse(rawAgent);
+    const overview = await runSerializedAgentBinding(() => inspectAllAgentBindings(buildAgentBindingOptions()));
+    return evaluateAgentLaunchReadiness(overview, targetAgent);
+  });
   ipcMain.handle('d04:history', async (event, workspaceId, offset) => { senderIsShell(event); return requestRevisionHistory(requireWorkspaceId(workspaceId), Number.isSafeInteger(offset) && offset >= 0 ? offset : 0); });
   ipcMain.handle('d04:info', async (event, workspaceId, revisionId) => { senderIsShell(event); return requestRevisionInfo(requireWorkspaceId(workspaceId), requireRevisionId(revisionId)); });
   ipcMain.handle('d04:changes', async (event, workspaceId, revisionId, fromRevisionId, offset = 0) => { senderIsShell(event); if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('变更分页参数无效'); return requestRevisionChanges(requireWorkspaceId(workspaceId), requireRevisionId(revisionId), fromRevisionId === null ? null : typeof fromRevisionId === 'string' ? requireRevisionId(fromRevisionId) : undefined, offset); });
@@ -5483,6 +5676,7 @@ app.whenReady().then(async () => {
     activeStartupBootstrap = bootstrapPromise;
     await ensureMainWindow();
     scheduleStartupUpdateCheck();
+    scheduleStartupAgentBindingSync();
     return;
   }
 
@@ -5518,6 +5712,7 @@ app.whenReady().then(async () => {
   await ensureMainWindow();
   if (!process.argv.includes('--d02-check') && !process.argv.includes('--d01-smoke') && !d03Check) {
     scheduleStartupUpdateCheck();
+    scheduleStartupAgentBindingSync();
   }
   if (process.argv.includes('--d02-check')) {
     if (workspace.kind !== 'workspace') throw new Error('D02 check 要求 STONEMARK_WORKSPACE_ID 对应已授权的非 demo 工作区');

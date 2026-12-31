@@ -682,9 +682,9 @@ test('P2 设置页无项目可预配 AI 宿主并弹出底部「未保存更改�
     });
     await tick(8);
 
-    // 切换到 AI 接入页签（无项目下不禁用）
-    const aiTab = env.root.querySelectorAll('[role="tab"]').find((el) => el.textContent.includes('AI'));
-    assert.ok(aiTab, '设置页应包含 AI 接入页签');
+    // 切换到 Agent 接入页签（无项目下不禁用）
+    const aiTab = env.root.querySelectorAll('[role="tab"]').find((el) => el.getAttribute('data-tab') === 'ai' || el.textContent.includes('Agent') || el.textContent.includes('AI'));
+    assert.ok(aiTab, '设置页应包含 Agent 接入页签');
     aiTab!.click();
     await tick(8);
 
