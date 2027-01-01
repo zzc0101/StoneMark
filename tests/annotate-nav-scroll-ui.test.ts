@@ -1508,4 +1508,378 @@ test('IPC 契约守卫：preload.cjs、renderer.js、main.ts 正确暴露并同�
   assert.match(mainSrc, /ipcMain\.handle\('d06:set-annotate-adjust-mode'/u);
   assert.match(mainSrc, /ipcMain\.on\('d06:annotate-adjust-key'/u);
   assert.match(mainSrc, /mainView\.webContents\.send\('d06:annotate-adjust-mode'/u);
+  assert.match(mainSrc, /sourceUrl:url/u, 'beginReviewCapture 应透传 sourceUrl 以识别 SPA hash/query 路由切页');
+});
+
+test('跨页图钉归属算法 matchesPinPageIdentity 与 normalizeRouteUrl：拦截跨页、未登记页与 SPA 路由串页', async () => {
+  const env = installMiniDom();
+  try {
+    const mod = await import(pathToFileURL(path.resolve('src/desktop/views/annotate.js')).href) as any;
+
+    assert.equal(mod.normalizePagePath('/modules/a.html'), 'modules/a.html');
+    assert.equal(
+      mod.normalizeRouteUrl('http://127.0.0.1:4321/app.html?stonemarkScenario=s1&tab=a#detail'),
+      '/app.html?tab=a#detail',
+      'normalizeRouteUrl 应保留路径/查询参数/hash 并忽略 stonemarkScenario',
+    );
+
+    assert.equal(
+      mod.matchesPinPageIdentity({ pageId: 'p1', pagePath: 'a.html' }, { pageId: 'p2', pagePath: 'b.html' }),
+      false,
+      '不同 pageId 不得匹配',
+    );
+    assert.equal(
+      mod.matchesPinPageIdentity({ pageId: 'p1', pagePath: 'a.html' }, { pageId: null, pagePath: 'extra.html' }),
+      false,
+      '已登记页切到未登记页时不得串页',
+    );
+    assert.equal(
+      mod.matchesPinPageIdentity({ pageId: null, pagePath: 'a.html' }, { pageId: null, pagePath: 'b.html' }),
+      false,
+      '两个未登记页 path 不同时不得串页',
+    );
+    assert.equal(
+      mod.matchesPinPageIdentity(
+        { pageId: 'p1', pagePath: 'spa.html', routeUrl: 'http://127.0.0.1/spa.html#/a' },
+        { pageId: 'p1', pagePath: 'spa.html', routeUrl: 'http://127.0.0.1/spa.html#/b' },
+      ),
+      false,
+      'SPA 同 HTML 不同 hash 路由不得串页',
+    );
+    assert.equal(
+      mod.matchesPinPageIdentity(
+        { pageId: 'p1', pagePath: 'spa.html', routeUrl: 'http://127.0.0.1/spa.html?stonemarkScenario=s1#/a' },
+        { pageId: 'p1', pagePath: 'spa.html', routeUrl: 'http://127.0.0.1/spa.html?stonemarkScenario=s2#/a' },
+      ),
+      true,
+      '同一路由仅场景参数不同时仍应匹配',
+    );
+  } finally {
+    env.restore();
+  }
+});
+
+test('回归：A 页面标注后通过抓手切换到 B 页面，B 页面不显示 A 页面问题序号，顶栏/切回/退出均同步为 B 页面', async () => {
+  const env = installMiniDom();
+  try {
+    const { mountAnnotate } = await import(pathToFileURL(path.resolve('src/desktop/views/annotate.js')).href) as any;
+    const wsId = `ws-hand-page-switch-${Date.now()}`;
+    const pages = [
+      { pageId: 'page-a', name: 'A 页面', path: 'page-a.html', status: 'present' },
+      { pageId: 'page-b', name: 'B 页面', path: 'page-b.html', status: 'present' },
+    ];
+    let currentPage = pages[0];
+    let captureSeq = 0;
+    const openedPages: string[] = [];
+    const savedDrafts: any[] = [];
+    const bridgeListeners = new Set<(snap: any) => void>();
+
+    const makeSnapshot = () => ({
+      workspaceId: wsId,
+      context: { kind: 'workspace', workspaceId: wsId },
+      index: { project: { name: '多页切页回归', entryPageId: 'page-a' }, pages },
+      preview: {
+        workspaceId: wsId,
+        revisionId: 'R1',
+        pageId: currentPage.pageId,
+        pageName: currentPage.name,
+        pagePath: currentPage.path,
+      },
+      history: { latestRevisionId: 'R1', revisions: [{ revisionId: 'R1' }] },
+    });
+
+    const emitSnapshot = () => {
+      const snap = makeSnapshot();
+      for (const listener of bridgeListeners) listener(snap);
+    };
+
+    env.win.stonemarkViewBridge = {
+      snapshot: makeSnapshot,
+      subscribe(listener: (snap: any) => void) {
+        bridgeListeners.add(listener);
+        listener(makeSnapshot());
+        return () => bridgeListeners.delete(listener);
+      },
+      bindCanvas: async () => {},
+      flushCanvasBounds: async () => {},
+    };
+    env.win.stonemarkReviewCanvas = {
+      suspend: async () => {},
+      restore: async () => {},
+    };
+    env.win.stonemarkDesktop = {
+      platform: 'darwin',
+      beginReview: async () => {
+        captureSeq += 1;
+        const isPageA = currentPage.pageId === 'page-a';
+        return {
+          editorId: `ed-switch-${captureSeq}`,
+          sourceUrl: `http://127.0.0.1:4100/${currentPage.path}`,
+          image: { width: 1440, height: 900, dataUrl: `data:image/png;base64,CAP_${currentPage.pageId}_${captureSeq}` },
+          candidates: isPageA
+            ? [{ id: 'cand-a1', kind: 'element', stonemarkId: 'sm-a1', label: 'A页提交按钮', rect: { x: 0.2, y: 0.3, width: 0.2, height: 0.08 } }]
+            : [{ id: 'cand-b1', kind: 'element', stonemarkId: 'sm-b1', label: 'B页标题按钮', rect: { x: 0.2, y: 0.3, width: 0.2, height: 0.08 } }],
+          captureEvidence: {
+            revisionId: 'R1',
+            pageId: currentPage.pageId,
+            path: currentPage.path,
+            scenarioId: null,
+            viewport: { width: 1440, height: 900 },
+            scroll: { x: 0, y: 0 },
+          },
+        };
+      },
+      endReview: async () => true,
+      openPage: async (_ws: string, _rev: string, _sc: string | null, targetPageId: string) => {
+        openedPages.push(targetPageId);
+        const found = pages.find((p) => p.pageId === targetPageId);
+        if (found) currentPage = found;
+        emitSnapshot();
+        return true;
+      },
+      saveReviewDraft: async (input: any) => {
+        const rid = `rv-${savedDrafts.length + 1}`;
+        const isPageA = currentPage.pageId === 'page-a';
+        const target = input.selection?.kind === 'region'
+          ? {
+            kind: 'region',
+            rect: {
+              x: input.selection.rect.x * 1440,
+              y: input.selection.rect.y * 900,
+              width: input.selection.rect.width * 1440,
+              height: input.selection.rect.height * 900,
+            },
+          }
+          : {
+            kind: 'element',
+            stonemarkId: isPageA ? 'sm-a1' : 'sm-b1',
+            name: isPageA ? 'A页提交按钮' : 'B页标题按钮',
+            rect: { x: 288, y: 270, width: 288, height: 72 },
+          };
+        savedDrafts.push({
+          reviewId: rid,
+          status: 'draft',
+          draft: {
+            version: 1,
+            fields: { ...input.fields },
+            evidence: {
+              revisionId: 'R1',
+              pageId: currentPage.pageId,
+              path: currentPage.path,
+              viewport: { width: 1440, height: 900 },
+              scroll: { x: 0, y: 0 },
+              target,
+            },
+          },
+        });
+        return { reviewId: rid, version: 1 };
+      },
+      listFeedbackIssues: async () => ({ items: [...savedDrafts], nextOffset: null }),
+    };
+
+    const cleanups: Array<() => void> = [];
+    let active = true;
+    await mountAnnotate(env.root, {}, {
+      isCurrent: () => active,
+      search: new URLSearchParams(),
+      signal: new AbortController().signal,
+      cleanup: (fn: () => void) => cleanups.push(fn),
+    });
+    await tick(10);
+
+    // 1. 在 A 页面标注一个元素并保存 -> A 页面画布应显示序号 #1
+    const candA = env.root.querySelector('[data-candidate="cand-a1"]')!;
+    assert.ok(candA, 'A 页面应渲染候选元素 cand-a1');
+    candA.click();
+    const expectedInput = env.root.querySelector('[name="expected"]')!;
+    expectedInput.value = 'A页面按钮配色不对';
+    expectedInput.dispatchEvent({ type: 'input' });
+    env.root.querySelector('[data-save-annotate]')!.click();
+    await tick(12);
+    assert.equal(env.root.querySelectorAll('.c-annotate-pin').length, 1, 'A 页面应显示 1 个问题序号图钉');
+    assert.equal(env.root.querySelector('[data-pin-review-id="rv-1"]')?.textContent, '1');
+
+    // 2. 点击抓手图标进入实时抓手浏览，在原型中点击跳转到 B 页面
+    env.root.querySelector('[data-canvas-hand]')!.click();
+    await tick(8);
+    currentPage = pages[1];
+    emitSnapshot();
+    await tick(4);
+    assert.equal(
+      env.root.querySelector('.c-tab.c-on')?.getAttribute('data-page-tab'),
+      'page-b',
+      '抓手实时浏览跳到 B 页面时，顶栏页签应立即同步为 B 页面',
+    );
+
+    // 3. 按 Enter 完成并冻结 B 页面：B 页面画布上不得显示 A 页面的任何问题序号图钉
+    env.doc.dispatchKey('keydown', { key: 'Enter' });
+    await tick(12);
+    assert.equal(env.root.querySelectorAll('.c-annotate-pin').length, 0, '切到 B 页面后不得显示 A 页面的问题序号图钉');
+    assert.equal(env.root.querySelector('[data-pin-review-id="rv-1"]'), null, 'A 页面的 rv-1 图钉必须隐藏');
+    assert.equal(env.root.querySelector('.c-annotate-issue-num'), null, '右侧列表中 A 页面问题不应再显示当前画布序号徽章');
+
+    // 4. 在 B 页面继续保存 1 条标注 -> 仅显示 B 页面的 #1（rv-2）
+    const candB = env.root.querySelector('[data-candidate="cand-b1"]')!;
+    assert.ok(candB, 'B 页面应渲染候选元素 cand-b1');
+    candB.click();
+    const expectedInputB = env.root.querySelector('[name="expected"]')!;
+    expectedInputB.value = 'B页面标题字号偏小';
+    expectedInputB.dispatchEvent({ type: 'input' });
+    env.root.querySelector('[data-save-annotate]')!.click();
+    await tick(12);
+    assert.equal(env.root.querySelectorAll('.c-annotate-pin').length, 1, 'B 页面应仅显示 B 页面自己的 1 个问题序号');
+    assert.equal(env.root.querySelector('[data-pin-review-id="rv-1"]'), null, 'A 页面的 rv-1 仍不得出现在 B 页面');
+    assert.equal(env.root.querySelector('[data-pin-review-id="rv-2"]')?.textContent, '1', 'B 页面的 rv-2 应编号为 1');
+
+    // 5. 顶栏点击 A 页面页签必须可以正常切回 A 页面（不能因为旧 activePageId 被短路）
+    const tabA = env.root.querySelector('[data-page-tab="page-a"]')!;
+    assert.ok(tabA, '顶栏应存在 A 页面页签');
+    tabA.click();
+    await tick(12);
+    assert.deepEqual(openedPages, ['page-a'], '从抓手进入 B 页面后点击顶栏 A 页面页签必须触发切回 page-a');
+    assert.equal(env.root.querySelectorAll('.c-annotate-pin').length, 1, '切回 A 页面后应仅显示 A 页面的 1 个图钉');
+    assert.ok(env.root.querySelector('[data-pin-review-id="rv-1"]'), '切回 A 页面后应恢复显示 rv-1');
+    assert.equal(env.root.querySelector('[data-pin-review-id="rv-2"]'), null, '切回 A 页面后不应显示 B 页面的 rv-2');
+
+    // 6. 再次通过抓手切到 B 页面并退出标注回到工作台，handoff.pageId 必须是 page-b
+    env.root.querySelector('[data-canvas-hand]')!.click();
+    await tick(8);
+    currentPage = pages[1];
+    emitSnapshot();
+    env.doc.dispatchKey('keydown', { key: 'Enter' });
+    await tick(12);
+    env.root.querySelector('[data-mode-browse]')!.click();
+    await tick(8);
+    assert.equal(env.win.__stonemarkStageHandoff?.pageId, 'page-b', '从 B 页面退出标注回到工作台时 handoff.pageId 应为 page-b');
+
+    active = false;
+    for (const fn of cleanups) fn();
+    await tick();
+  } finally {
+    env.restore();
+  }
+});
+
+test('回归：同 HTML 单页原型（SPA hash 切页与纯 JS Tab 视图切换）抓手切页后不串显旧视图问题序号', async () => {
+  const env = installMiniDom();
+  try {
+    const { mountAnnotate } = await import(pathToFileURL(path.resolve('src/desktop/views/annotate.js')).href) as any;
+    const wsId = `ws-spa-switch-${Date.now()}`;
+    let currentHash = '#/view-a';
+    let currentView: 'a' | 'b' = 'a';
+    let captureSeq = 0;
+    const savedDrafts: any[] = [];
+
+    env.win.stonemarkViewBridge = {
+      snapshot: () => ({
+        workspaceId: wsId,
+        context: { kind: 'workspace', workspaceId: wsId },
+        index: {
+          project: { name: 'SPA 原型', entryPageId: 'spa-root' },
+          pages: [{ pageId: 'spa-root', name: '应用主页', path: 'spa.html', status: 'present' }],
+        },
+        preview: { workspaceId: wsId, revisionId: 'R1', pageId: 'spa-root', pagePath: 'spa.html' },
+        history: { latestRevisionId: 'R1', revisions: [{ revisionId: 'R1' }] },
+      }),
+      bindCanvas: async () => {},
+      flushCanvasBounds: async () => {},
+    };
+    env.win.stonemarkReviewCanvas = { suspend: async () => {}, restore: async () => {} };
+    env.win.stonemarkDesktop = {
+      platform: 'darwin',
+      beginReview: async () => {
+        captureSeq += 1;
+        return {
+          editorId: `ed-spa-${captureSeq}`,
+          sourceUrl: `http://127.0.0.1:4100/spa.html${currentHash}`,
+          image: { width: 1440, height: 900, dataUrl: `data:image/png;base64,SPA_${currentView}_${captureSeq}` },
+          candidates: currentView === 'a'
+            ? [{ id: 'spa-a-btn', kind: 'element', stonemarkId: 'sm-spa-a', label: 'A视图按钮', rect: { x: 0.2, y: 0.3, width: 0.2, height: 0.08 } }]
+            : [{ id: 'spa-b-btn', kind: 'element', stonemarkId: 'sm-spa-b', label: 'B视图按钮', rect: { x: 0.2, y: 0.3, width: 0.2, height: 0.08 } }],
+          captureEvidence: {
+            revisionId: 'R1',
+            pageId: 'spa-root',
+            path: 'spa.html',
+            scenarioId: null,
+            viewport: { width: 1440, height: 900 },
+            scroll: { x: 0, y: 0 },
+          },
+        };
+      },
+      endReview: async () => true,
+      saveReviewDraft: async (input: any) => {
+        const rid = `rv-spa-${savedDrafts.length + 1}`;
+        savedDrafts.push({
+          reviewId: rid,
+          status: 'draft',
+          draft: {
+            version: 1,
+            fields: { ...input.fields },
+            evidence: {
+              revisionId: 'R1',
+              pageId: 'spa-root',
+              path: 'spa.html',
+              viewport: { width: 1440, height: 900 },
+              scroll: { x: 0, y: 0 },
+              target: input.selection?.kind === 'page'
+                ? { kind: 'page' }
+                : { kind: 'element', stonemarkId: 'sm-spa-a', name: 'A视图按钮', rect: { x: 288, y: 270, width: 288, height: 72 } },
+            },
+          },
+        });
+        return { reviewId: rid, version: 1 };
+      },
+      listFeedbackIssues: async () => ({ items: [...savedDrafts], nextOffset: null }),
+    };
+
+    const cleanups: Array<() => void> = [];
+    let active = true;
+    await mountAnnotate(env.root, {}, {
+      isCurrent: () => active,
+      search: new URLSearchParams(),
+      signal: new AbortController().signal,
+      cleanup: (fn: () => void) => cleanups.push(fn),
+    });
+    await tick(10);
+
+    // 1. 在 A 视图保存 1 条元素标注和 1 条整页标注
+    env.root.querySelector('[data-candidate="spa-a-btn"]')!.click();
+    const expectedEl = env.root.querySelector('[name="expected"]')!;
+    expectedEl.value = 'A视图按钮文案需调整';
+    expectedEl.dispatchEvent({ type: 'input' });
+    env.root.querySelector('[data-save-annotate]')!.click();
+    await tick(10);
+
+    env.root.querySelector('[data-target-kind="page"]')!.click();
+    const expectedPage = env.root.querySelector('[name="expected"]')!;
+    expectedPage.value = 'A视图整体留白过多';
+    expectedPage.dispatchEvent({ type: 'input' });
+    env.root.querySelector('[data-save-annotate]')!.click();
+    await tick(10);
+    assert.equal(env.root.querySelectorAll('.c-annotate-pin').length, 2, 'A 视图应显示 2 个图钉');
+
+    // 2. 通过抓手切换 SPA hash 路由到 #/view-b -> 元素与整页图钉均隐藏
+    env.root.querySelector('[data-canvas-hand]')!.click();
+    await tick(8);
+    currentHash = '#/view-b';
+    currentView = 'b';
+    env.doc.dispatchKey('keydown', { key: 'Enter' });
+    await tick(12);
+    assert.equal(env.root.querySelectorAll('.c-annotate-pin').length, 0, 'SPA 切换 hash 路由到 B 视图后不得显示 A 视图图钉');
+
+    // 3. 纯 JS Tab 切换（URL hash 仍与 A 相同，但 DOM candidates 已切为 B 视图）-> A 视图的元素标注图钉也应自动隐藏
+    env.root.querySelector('[data-canvas-hand]')!.click();
+    await tick(8);
+    currentHash = '#/view-a';
+    currentView = 'b';
+    env.doc.dispatchKey('keydown', { key: 'Enter' });
+    await tick(12);
+    assert.equal(env.root.querySelector('[data-pin-review-id="rv-spa-1"]'), null, '无 URL 变化的纯 JS Tab 切换后，不在当前视口 DOM 中的元素图钉应隐藏');
+
+    active = false;
+    for (const fn of cleanups) fn();
+    await tick();
+  } finally {
+    env.restore();
+  }
 });

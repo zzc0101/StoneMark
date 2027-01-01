@@ -2632,7 +2632,7 @@ function installPreviewStateListeners(view: WebContentsView): void {
   syncAnnotateAdjustModeView();
 }
 type ReviewMode='annotate'|'quick'|'relocate'|'edit';
-type ReviewCapture = { editorId:string; mode:ReviewMode; evidence: import('../contracts/index.js').Evidence; captureEvidence:import('../contracts/index.js').Evidence; image:{dataUrl:string;width:number;height:number}; candidates:ReviewCandidate[]; restoreFocus:boolean; draft?:Awaited<ReturnType<typeof getReviewDraft>> };
+type ReviewCapture = { editorId:string; mode:ReviewMode; evidence: import('../contracts/index.js').Evidence; captureEvidence:import('../contracts/index.js').Evidence; sourceUrl?:string; image:{dataUrl:string;width:number;height:number}; candidates:ReviewCandidate[]; restoreFocus:boolean; draft?:Awaited<ReturnType<typeof getReviewDraft>> };
 let reviewCapture: {editorId:string; mode:ReviewMode; workspaceId:string; reviewId?:string; evidence:import('../contracts/index.js').Evidence; capturedEvidence:import('../contracts/index.js').Evidence; image:Buffer; width:number; height:number; candidates:ReviewCandidate[]; attachments:Map<string,{fileName:string;bytes:Buffer}>; existingAttachments:Map<string,{fileName:string;sizeBytes:number}>; sourceUrl?:string; sourceFrame?:Electron.WebFrameMain; expectedVersion:number|null; draft?:Awaited<ReturnType<typeof getReviewDraft>>; relocation?:ReviewDraftPayload['relocation']; resumeRecordingAfter:boolean } | null = null;
 let reviewCaptureBusy=false;
 async function beginReviewCapture(mode:'annotate'|'quick'|'relocate', restoreFocus:boolean, reviewId?:string):Promise<ReviewCapture> {
@@ -2664,7 +2664,7 @@ async function beginReviewCapture(mode:'annotate'|'quick'|'relocate', restoreFoc
   const candidates=limitReviewCandidates(Array.isArray(sample.candidates)?sample.candidates:[]);
   const editorId=randomUUID(); reviewCapture={editorId,mode,workspaceId,reviewId:draft?.reviewId??reviewId,evidence:draft?.evidence??evidence,capturedEvidence:evidence,image:Buffer.from(png),width:pixelWidth,height:pixelHeight,candidates,attachments:new Map(),existingAttachments:new Map(draft?.attachments.map(a=>[a.evidenceId,{fileName:a.fileName,sizeBytes:a.sizeBytes}])??[]),sourceUrl:url,sourceFrame:frame,expectedVersion:draft?.version??null,draft: draft??undefined,resumeRecordingAfter:pausedRecording};
   captureCreated=true;
-  return {editorId,mode,evidence:draft?.evidence??evidence,captureEvidence:evidence,image:{dataUrl:`data:image/png;base64,${png.toString('base64')}`,width:pixelWidth,height:pixelHeight},candidates,restoreFocus,draft: draft??undefined};
+  return {editorId,mode,evidence:draft?.evidence??evidence,captureEvidence:evidence,sourceUrl:url,image:{dataUrl:`data:image/png;base64,${png.toString('base64')}`,width:pixelWidth,height:pixelHeight},candidates,restoreFocus,draft: draft??undefined};
   } finally {if(pausedRecording&&!captureCreated)recordingRuntime.resumeAfterAnnotation(true);reviewCaptureBusy=false;}
 }
 async function quickReviewCapture(restoreFocus:boolean):Promise<void>{

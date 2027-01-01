@@ -88,6 +88,69 @@ function makePageKey(workspaceId, pageIdOrPath, reviewId) {
   return `${workspaceId || 'none'}:${pageIdOrPath || 'none'}:${reviewId || 'new'}`;
 }
 
+export function normalizePagePath(value) {
+  if (typeof value !== 'string') return null;
+  const normalized = value.trim().replace(/^\/+/, '');
+  return normalized || null;
+}
+
+export function normalizeRouteUrl(url) {
+  if (typeof url !== 'string' || !url.trim()) return null;
+  try {
+    const parsed = new URL(url, 'http://stonemark.local');
+    parsed.searchParams.delete('stonemarkScenario');
+    const search = parsed.searchParams.toString();
+    const pathname = decodeURIComponent(parsed.pathname || '/');
+    return `${pathname}${search ? `?${search}` : ''}${parsed.hash || ''}`;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 判断问题图钉归属的页面身份是否与当前画布页面一致。
+ * 同时校验 routeUrl（区分 SPA hash/query 路由）、pageId 与 pagePath，
+ * 避免抓手切页、未登记页或 SPA 路由切换后把旧页图钉错画到新页。
+ */
+export function matchesPinPageIdentity(pinIdentity, currentIdentity) {
+  const pinPageId = pinIdentity?.pageId || null;
+  const pinPagePath = normalizePagePath(pinIdentity?.pagePath);
+  const pinRouteUrl = normalizeRouteUrl(pinIdentity?.routeUrl);
+  const curPageId = currentIdentity?.pageId || null;
+  const curPagePath = normalizePagePath(currentIdentity?.pagePath);
+  const curRouteUrl = normalizeRouteUrl(currentIdentity?.routeUrl);
+
+  if (pinRouteUrl && curRouteUrl && pinRouteUrl !== curRouteUrl) return false;
+  if (pinPageId && curPageId && pinPageId !== curPageId) return false;
+  if (pinPagePath && curPagePath && pinPagePath !== curPagePath) return false;
+  if ((pinPageId && !curPageId) || (!pinPageId && curPageId)) {
+    return Boolean(pinPagePath && curPagePath && pinPagePath === curPagePath);
+  }
+  return true;
+}
+
+function findMatchingCandidate(candidates, target) {
+  if (!Array.isArray(candidates) || !candidates.length || !target) return null;
+  if (target.stonemarkId) {
+    const byId = candidates.filter((c) => c.stonemarkId === target.stonemarkId);
+    if (byId.length === 1) return byId[0];
+    if (byId.length > 1) {
+      const scoped = target.scope ? byId.find((c) => c.scope === target.scope) : null;
+      return scoped || byId[0];
+    }
+  }
+  const targetName = target.name || target.targetName || null;
+  if (targetName) {
+    const byName = candidates.filter((c) => c.label === targetName && (!target.kind || c.kind === target.kind));
+    if (byName.length === 1) return byName[0];
+    if (byName.length > 1) {
+      const scoped = target.scope ? byName.find((c) => c.scope === target.scope) : null;
+      return scoped || byName[0];
+    }
+  }
+  return null;
+}
+
 function clamp(value, min, max) {
   return Math.max(min, Math.min(max, value));
 }
@@ -543,7 +606,8 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
   }
 
   let activePageId = snapshot.preview?.pageId || handoffStage?.pageId || null;
-  let pageKey = makePageKey(snapshot.workspaceId, activePageId || snapshot.preview?.pagePath, reviewId);
+  let activePagePath = normalizePagePath(snapshot.preview?.pagePath || handoffStage?.pagePath || null);
+  let pageKey = makePageKey(snapshot.workspaceId, activePageId || activePagePath, reviewId);
   let retained = cloneRetained(retainedDrafts.get(pageKey));
 
   let editor = null;
@@ -754,6 +818,41 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
 
   const currentSnapshot = () => window.stonemarkViewBridge?.snapshot?.() || snapshot;
 
+  const resolvePageIdByPath = (pagePath, snap = currentSnapshot()) => {
+    const normalized = normalizePagePath(pagePath);
+    if (!normalized) return null;
+    const pages = snap?.index?.pages || [];
+    const matched = pages.find((item) => normalizePagePath(item.path) === normalized);
+    return matched?.pageId || null;
+  };
+
+  const resolveCurrentPageIdentity = (captured = editor, snap = currentSnapshot()) => {
+    const ev = captured?.captureEvidence || null;
+    const preview = snap?.preview || null;
+    const evPath = normalizePagePath(ev?.path);
+    const previewPath = normalizePagePath(preview?.pagePath);
+    const routeUrl = normalizeRouteUrl(captured?.sourceUrl);
+
+    if (ev && (ev.pageId || evPath)) {
+      const matchedPageId = ev.pageId
+        || resolvePageIdByPath(evPath, snap)
+        || (evPath && previewPath && evPath === previewPath ? (preview?.pageId || null) : null);
+      return {
+        pageId: matchedPageId || null,
+        pagePath: evPath || previewPath || null,
+        routeUrl,
+      };
+    }
+
+    const fallbackPath = previewPath || activePagePath || null;
+    const fallbackPageId = preview?.pageId || resolvePageIdByPath(fallbackPath, snap) || activePageId || null;
+    return {
+      pageId: fallbackPageId,
+      pagePath: fallbackPath,
+      routeUrl,
+    };
+  };
+
   const workbenchNav = createWorkbenchNav({
     container: frame,
     getState: () => {
@@ -764,7 +863,7 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
         index: snap.index || null,
         project: snap.project || null,
         pages: pageItems,
-        activePageId: activePageId || snap.preview?.pageId || '',
+        activePageId: activePageId ?? (activePagePath ? (resolvePageIdByPath(activePagePath, snap) || '') : (snap.preview?.pageId || '')),
         disabled: saving || capturing || switching || exiting,
         emptyTabText: '当前页面',
       };
@@ -1333,15 +1432,30 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
   };
 
   const resolveIssuePinPosition = (item, fallbackIndex) => {
-    const snap = currentSnapshot();
-    const curPageId = activePageId || snap.preview?.pageId || null;
-    const curPagePath = editor?.captureEvidence?.path || snap.preview?.pagePath || null;
+    const curIdentity = resolveCurrentPageIdentity();
     const curViewport = editor?.captureEvidence?.viewport || null;
     const curScroll = editor?.captureEvidence?.scroll || { x: 0, y: 0 };
 
     const cached = sessionPinMeta.get(item.reviewId);
     if (cached) {
-      if (cached.pageId && curPageId && cached.pageId !== curPageId) return null;
+      if (!matchesPinPageIdentity(cached, curIdentity)) return null;
+      if ((cached.targetKind === 'element' || cached.targetKind === 'text') && (cached.stonemarkId || cached.targetName) && editor?.candidates?.length) {
+        const matched = findMatchingCandidate(editor.candidates, {
+          kind: cached.targetKind,
+          stonemarkId: cached.stonemarkId,
+          name: cached.targetName,
+          scope: cached.targetScope,
+        });
+        if (matched?.rect) {
+          return {
+            rect: matched.rect,
+            x: clamp(matched.rect.x + matched.rect.width * 0.5, 0.03, 0.96),
+            y: clamp(matched.rect.y, 0.04, 0.94),
+            label: cached.label || matched.label || '页面目标',
+          };
+        }
+        return null;
+      }
       if (cached.isPage) {
         return {
           rect: cached.rect,
@@ -1369,18 +1483,18 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
 
     const evidence = item.draft?.relocation?.target ? item.draft.relocation : item.draft?.evidence;
     if (evidence) {
-      const evPageId = evidence.pageId || null;
-      const evPath = evidence.path || null;
-      if (evPageId && curPageId && evPageId !== curPageId) return null;
-      if (!evPageId && evPath && curPagePath && evPath !== curPagePath) return null;
+      const evIdentity = {
+        pageId: evidence.pageId || null,
+        pagePath: evidence.path || null,
+        routeUrl: null,
+      };
+      if (!matchesPinPageIdentity(evIdentity, curIdentity)) return null;
 
       const target = evidence.target;
       if (target) {
+        const isDomTarget = (target.kind === 'element' || target.kind === 'text') && Boolean(target.stonemarkId || target.name);
         if (editor?.candidates?.length && (target.stonemarkId || target.name)) {
-          const matched = editor.candidates.find((c) => (
-            (target.stonemarkId && c.stonemarkId === target.stonemarkId)
-            || (target.name && c.label === target.name && c.kind === target.kind)
-          ));
+          const matched = findMatchingCandidate(editor.candidates, target);
           if (matched?.rect) {
             return {
               rect: matched.rect,
@@ -1388,6 +1502,12 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
               y: clamp(matched.rect.y, 0.04, 0.94),
               label: target.name || matched.label || '页面目标',
             };
+          }
+          const sameRevision = !evidence.revisionId
+            || !editor?.captureEvidence?.revisionId
+            || evidence.revisionId === editor.captureEvidence.revisionId;
+          if (isDomTarget && sameRevision) {
+            return null;
           }
         }
         const vp = curViewport || item.draft?.evidence?.viewport;
@@ -1538,21 +1658,24 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
       return;
     }
     const targetPageId = item.draft?.relocation?.pageId || item.draft?.evidence?.pageId || null;
-    const targetPath = item.draft?.relocation?.path || item.draft?.evidence?.path || null;
+    const targetPath = normalizePagePath(item.draft?.relocation?.path || item.draft?.evidence?.path || null);
     const snap = currentSnapshot();
-    const curPageId = activePageId || snap.preview?.pageId || null;
-    const curPagePath = editor?.captureEvidence?.path || snap.preview?.pagePath || null;
+    const curIdentity = resolveCurrentPageIdentity();
+    const curPageId = curIdentity.pageId;
+    const curPagePath = curIdentity.pagePath;
     const pages = snap.index?.pages || [];
-    if (targetPageId && targetPageId !== curPageId) {
-      const targetPage = pages.find((p) => p.pageId === targetPageId);
-      if (targetPage) {
-        activePinReviewId = item.reviewId;
-        await switchPage(targetPage);
-        renderPins();
-        syncQueuePinBadges();
-        syncIssueRowHighlight();
-        return;
-      }
+    const targetPage = (targetPageId && targetPageId !== curPageId)
+      ? pages.find((p) => p.pageId === targetPageId)
+      : (targetPath && curPagePath && targetPath !== curPagePath)
+        ? pages.find((p) => normalizePagePath(p.path) === targetPath)
+        : null;
+    if (targetPage) {
+      activePinReviewId = item.reviewId;
+      await switchPage(targetPage);
+      renderPins();
+      syncQueuePinBadges();
+      syncIssueRowHighlight();
+      return;
     }
 
     const isSamePage = Boolean(
@@ -1905,12 +2028,13 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
       syncAnnotateAdjustMode(false, false);
       updateRetained();
       const snap = currentSnapshot();
+      const currentIdentity = resolveCurrentPageIdentity();
       const returnViewport = handoffStage?.viewport || viewportInfo || null;
-      if (destination === '/workbench' && (returnViewport || activePageId || handoffStage)) {
+      if (destination === '/workbench' && (returnViewport || currentIdentity.pageId || handoffStage)) {
         window.__stonemarkStageHandoff = {
           direction: 'to-workbench',
           workspaceId: snap.workspaceId || handoffStage?.workspaceId || null,
-          pageId: activePageId || snap.preview?.pageId || handoffStage?.pageId || null,
+          pageId: currentIdentity.pageId || snap.preview?.pageId || handoffStage?.pageId || null,
           viewport: returnViewport ? { ...returnViewport } : null,
           createdAt: Date.now(),
         };
@@ -1930,6 +2054,31 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
   const renderPageTabs = () => {
     workbenchNav.renderBreadcrumb();
     workbenchNav.renderTabs();
+  };
+
+  const syncPageContext = ({ pageId = null, pagePath = null, preserveRetained = true } = {}) => {
+    const snap = currentSnapshot();
+    const nextPagePath = normalizePagePath(pagePath);
+    const nextPageId = pageId || (nextPagePath ? resolvePageIdByPath(nextPagePath, snap) : null) || null;
+    const prevKeyId = activePageId || null;
+    const prevKeyPath = activePagePath || null;
+    const idChanged = Boolean(nextPageId !== prevKeyId && (nextPageId || prevKeyId));
+    const pathChanged = Boolean(nextPagePath && prevKeyPath && nextPagePath !== prevKeyPath);
+    const pageChanged = idChanged || pathChanged;
+    if (!pageChanged) {
+      if (!activePagePath && nextPagePath) activePagePath = nextPagePath;
+      return false;
+    }
+    if (preserveRetained) updateRetained();
+    activePageId = nextPageId;
+    activePagePath = nextPagePath || null;
+    activePinReviewId = null;
+    hoveredPinReviewId = null;
+    pageKey = makePageKey(snap.workspaceId, activePageId || activePagePath, reviewId);
+    retained = cloneRetained(retainedDrafts.get(pageKey));
+    renderPageTabs();
+    renderContextBadges();
+    return true;
   };
 
   const renderEvidenceStrip = (dataUrl = '') => {
@@ -2008,7 +2157,7 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
   const switchPage = async (page) => {
     if (saving || capturing || switching || exiting) return;
     const snap = currentSnapshot();
-    const currentId = activePageId || snap.preview?.pageId || null;
+    const currentId = resolveCurrentPageIdentity().pageId;
     if (page.pageId === currentId || !snap.workspaceId || !snap.preview?.revisionId) return;
     workbenchNav.closePagePopover();
     clearAdjustPageUi();
@@ -2017,9 +2166,10 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
     try {
       updateRetained();
       activePageId = page.pageId;
+      activePagePath = normalizePagePath(page.path);
       activePinReviewId = null;
       hoveredPinReviewId = null;
-      pageKey = makePageKey(snap.workspaceId, activePageId, reviewId);
+      pageKey = makePageKey(snap.workspaceId, activePageId || activePagePath, reviewId);
       retained = cloneRetained(retainedDrafts.get(pageKey));
       renderPageTabs();
       renderContextBadges();
@@ -2710,6 +2860,8 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
     }
     // 新截图就绪并挂起实时预览后，再清理调整态 UI 并切为 c-has-capture 等比收敛，杜绝闪白与空容器坍缩
     clearAdjustPageUi({ syncIpc: true });
+    const capturedIdentity = resolveCurrentPageIdentity(editor, currentSnapshot());
+    syncPageContext({ pageId: capturedIdentity.pageId, pagePath: capturedIdentity.pagePath, preserveRetained: true });
     shot.replaceChildren(h('img', { class: 'c-annotate-image', src: editor.image.dataUrl, alt: '标注时的页面截图', draggable: false }));
     shot.classList.add('c-has-capture');
     marks = [];
@@ -2825,8 +2977,10 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
   };
 
   const currentSelectionPinMeta = () => {
-    const snap = currentSnapshot();
-    const curPageId = activePageId || snap.preview?.pageId || null;
+    const curIdentity = resolveCurrentPageIdentity();
+    const curPageId = curIdentity.pageId;
+    const curPagePath = curIdentity.pagePath;
+    const curRouteUrl = curIdentity.routeUrl;
     const curVp = editor?.captureEvidence?.viewport || null;
     const curScroll = editor?.captureEvidence?.scroll
       ? { x: Number(editor.captureEvidence.scroll.x) || 0, y: Number(editor.captureEvidence.scroll.y) || 0 }
@@ -2842,20 +2996,33 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
 
     if (selection?.kind === 'region' && selection.rect) {
       const rect = { ...selection.rect };
-      return { pageId: curPageId, rect, docRect: toDocRect(rect), scroll: curScroll, isPage: false, label: '框选区域' };
+      return { pageId: curPageId, pagePath: curPagePath, routeUrl: curRouteUrl, targetKind: 'region', rect, docRect: toDocRect(rect), scroll: curScroll, isPage: false, label: '框选区域' };
     }
     if (selectedCandidate) {
       const cand = editor?.candidates?.find((c) => c.id === selectedCandidate);
       if (cand?.rect) {
         const rect = { ...cand.rect };
-        return { pageId: curPageId, rect, docRect: toDocRect(rect), scroll: curScroll, isPage: false, label: cand.label || '页面目标' };
+        return {
+          pageId: curPageId,
+          pagePath: curPagePath,
+          routeUrl: curRouteUrl,
+          targetKind: cand.kind || 'element',
+          stonemarkId: cand.stonemarkId || null,
+          targetName: cand.label || null,
+          targetScope: cand.scope || null,
+          rect,
+          docRect: toDocRect(rect),
+          scroll: curScroll,
+          isPage: false,
+          label: cand.label || '页面目标',
+        };
       }
     }
     if (selection?.kind === 'page') {
       const idx = pagePins.length;
       const x = clamp(0.08 + (idx % 6) * 0.06, 0.05, 0.92);
       const y = clamp(0.08 + Math.floor(idx / 6) * 0.08, 0.06, 0.9);
-      return { pageId: curPageId, rect: { x, y, width: 0.02, height: 0.02 }, docRect: null, scroll: curScroll, isPage: true, label: '整页' };
+      return { pageId: curPageId, pagePath: curPagePath, routeUrl: curRouteUrl, targetKind: 'page', rect: { x, y, width: 0.02, height: 0.02 }, docRect: null, scroll: curScroll, isPage: true, label: '整页' };
     }
     return null;
   };
@@ -3692,6 +3859,22 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
     renderToolbar();
   });
 
+  let viewBridgeReady = false;
+  const unsubViewBridge = typeof window.stonemarkViewBridge?.subscribe === 'function'
+    ? window.stonemarkViewBridge.subscribe((nextSnap) => {
+      if (!viewBridgeReady) {
+        viewBridgeReady = true;
+        return;
+      }
+      if (!ctx.isCurrent?.() || !adjustingPage || switching || capturing || exiting) return;
+      const preview = nextSnap?.preview;
+      if (!preview) return;
+      if (syncPageContext({ pageId: preview.pageId || null, pagePath: preview.pagePath || null, preserveRetained: true })) {
+        renderEditor();
+      }
+    })
+    : null;
+
   const subscribeAdjustKey = window.stonemarkViewBridge?.onAnnotateAdjustKey || window.stonemarkDesktop?.onAnnotateAdjustKey;
   const unsubAnnotateAdjustKey = typeof subscribeAdjustKey === 'function'
     ? subscribeAdjustKey((payload) => {
@@ -3720,6 +3903,7 @@ export async function mountAnnotate(root, params = {}, ctx = {}) {
     window.removeEventListener('stonemark:delayed-capture', onDelayedCaptureEvent);
     stageResizeObserver?.disconnect?.();
     unsubLocale?.();
+    unsubViewBridge?.();
     unsubAnnotateAdjustKey?.();
     delaySelectDropdown?.destroy?.();
     delaySelectDropdown = null;
